@@ -1,0 +1,18 @@
+# Rust build output
+src/target/
+**/*.rs.bk
+
+# KDCP project caches and outputs (generated, large)
+**/cache/
+*.kdcp-cache
+
+# Secrets: private keys, certificates and real KDMs never go in git
+**/*.pem
+**/*.key
+**/keys.kdcp
+!src/testdata/certs/*.pem
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
