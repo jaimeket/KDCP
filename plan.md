@@ -1151,6 +1151,13 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 ### Phase 8+ — After v1 (backlog, not ordered)
 - [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) for
       network encode servers: the engine distributes frames to other KDCP nodes.
+- [ ] **Verifier Bv2.1 gaps** found by comparing with dcpverify on the official Tears of Steel
+      4K DCP (2026-10-08):
+  - PKL/CPL AnnotationText must match ContentTitleText.
+  - CPL assets must carry `<Hash>`.
+  - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
+  - QCD/quantisation checks.
+  Also run dcpverify and our verifier side by side on several real DCPs.
 - [ ] Optional grok encoder plugin (AGPL, separate download). (GPU and native encoders
       moved to Phase 2.5.)
 - [ ] **Quality-control report** (idea from EasyDCP's QC):
