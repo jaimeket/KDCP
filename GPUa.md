@@ -17,7 +17,7 @@
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** 2.5d (GPU front end), then 2.5e (GPU Tier-1). **Next action:** see "Resume here" at the bottom.
+**Current step:** **2.5e spike, GPU Tier-1 first** (risk first), then the 2.5d front end. **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
@@ -83,6 +83,10 @@ waits):
 - 2026-10-08: **2.5c stops at OpenJPEG parity; 2.5d/e (GPU) next.** On CPU, Tier-1 is about
   77% of native time. The remaining CPU wins are micro-optimisations worth tens of percent;
   the 3× goal needs the GPU. CPU tuning can resume later (ideas listed under Resume here).
+- 2026-10-08: **Do the GPU Tier-1 spike before the GPU front end.** Tier-1 is the risk and
+  about 80% of the time; GPU ICT/DWT can win at most about 10% now. The spike uploads
+  CPU-quantised coefficients, codes every block in a WGSL kernel (one invocation per block),
+  checks byte-identity against `t1::encode_block(…, None)`, and times it. Go/no-go for GPU T1.
 - 2026-10-08: **Early stop defaults: margin 0.5 × previous-frame λ, decay 0.25** (env overrides
   `KDCP_J2K_SKIP_MARGIN`, `KDCP_J2K_DECAY`; `KDCP_J2K_STATS=1` prints per-frame stats).
 - 2026-10-08: `-mcpu=apple-m1` for vendored C, set in `src/.cargo/config.toml`. It's the
