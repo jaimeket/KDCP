@@ -8,6 +8,45 @@ KDCP's design-token approach (`crates/kdcp-ui/src/theme.rs`) follows FilmCraft's
 it. The accent and background colours are KDCP's own brand palette. "ArtCraft" and
 "FilmCraft" names and logos are trademarks of their owners and are not used by KDCP.
 
+## asdcplib (BSD 3-Clause style licence)
+<https://github.com/cinecert/asdcplib>. Copyright (c) 2003-2012, John Hurst. All rights reserved.
+
+`crates/kdcp-mxf` follows asdcplib's behaviour. Two parts re-implement logic or data read from
+its source:
+- **Encryption (`crypto.rs`):** the ST 429-6 details (check value, padding, FIPS 186-2 MIC key
+  derivation, integrity pack), from `AS_DCP_AES.cpp`, `KM_prng.cpp` and `h__Writer.cpp`.
+- **MCA label table (`mca.rs`):** channel symbols, names and dictionary labels, from `MDD.cpp`
+  and `MXF.cpp`.
+
+Its licence, verbatim from asdcplib `COPYING`:
+
+```text
+AS-DCP Lib is Copyright (c) 2003-2012, John Hurst
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Planned bundled components (added when they land)
 - Inter and JetBrains Mono fonts (SIL Open Font License 1.1)
 - FFmpeg libraries (LGPL 2.1+, dynamically linked)
