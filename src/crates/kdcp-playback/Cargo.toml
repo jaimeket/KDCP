@@ -1,0 +1,14 @@
+[package]
+name = "kdcp-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "DCP playback: read, decrypt, decode, audio output and A/V clock."
+
+[dependencies]
+kdcp-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "kdcp-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Shared render engine: commands, job queue, scheduler, progress events."
+
+[dependencies]
+kdcp-core.workspace = true
+
+[lints]
+workspace = true

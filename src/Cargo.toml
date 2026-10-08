@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+authors = ["Ketcom"]
+
+[workspace.dependencies]
+# internal
+kdcp-core = { path = "crates/kdcp-core" }
+kdcp-project = { path = "crates/kdcp-project" }
+kdcp-media = { path = "crates/kdcp-media" }
+kdcp-image = { path = "crates/kdcp-image" }
+kdcp-audio = { path = "crates/kdcp-audio" }
+kdcp-j2k = { path = "crates/kdcp-j2k" }
+kdcp-mxf = { path = "crates/kdcp-mxf" }
+kdcp-crypto = { path = "crates/kdcp-crypto" }
+kdcp-dcp = { path = "crates/kdcp-dcp" }
+kdcp-subs = { path = "crates/kdcp-subs" }
+kdcp-pipeline = { path = "crates/kdcp-pipeline" }
+kdcp-kdm = { path = "crates/kdcp-kdm" }
+kdcp-engine = { path = "crates/kdcp-engine" }
+kdcp-playback = { path = "crates/kdcp-playback" }
+kdcp-ui = { path = "crates/kdcp-ui" }
+kdcp-mode-editor = { path = "crates/kdcp-mode-editor" }
+kdcp-mode-player = { path = "crates/kdcp-mode-player" }
+kdcp-mode-batch = { path = "crates/kdcp-mode-batch" }
+kdcp-mode-kdm = { path = "crates/kdcp-mode-kdm" }
+kdcp-testkit = { path = "crates/kdcp-testkit" }
+
+# foundation
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ui
+egui = "0.36"
+eframe = "0.36"
+resvg = "0.48"
+
+# cli
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+too_many_arguments = "allow"
+
+[profile.dev.package."*"]
+# Dependencies (image, resvg, later OpenJPEG) are far too slow unoptimised.
+opt-level = 2

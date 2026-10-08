@@ -168,11 +168,13 @@ the default and the only one required for v1):
 - **Text:** `text` `#D1D1D1`, `text_dim` `#B0B0B0`, `text_faint` `#6E6E6E` (FilmCraft greys),
   and `text_strong` `#FFFFFF`. **Text on accent is always `#1A171B`**, never white, because
   white on yellow fails contrast.
-- **Status colours:** `danger` `#DC513D`, success `#2D9D78`. The warning colour is `#F0A93B`,
+- **Status colours:** `danger` `#E8664F` (FilmCraft's `#DC513D` is only 4.47:1 on brand
+  black, so it was lightened), success `#2D9D78`. The warning colour is `#F0A93B`,
   an orange chosen so warnings don't blend with the yellow accent.
 - **Contrast:** `#EFC041` on `#1A171B` is about 10:1, and `#1A171B` on `#EFC041` is too. Both
-  pass WCAG AA. Add a unit test in `kdcp-ui` that asserts every text/background token pair is
-  at least 4.5:1.
+  pass WCAG AA. A unit test in `kdcp-ui::theme` enforces 4.5:1 for text. Status colours are
+  checked on base backgrounds only, because selected rows use normal text colours. Faint
+  (disabled) text must reach 3:1.
 - **Header bar:** on the left, the `logo-simple` glyph tinted `#EFC041` at 20 px, then the
   wordmark "KDCP" in Inter SemiBold, white. In the centre, the four **mode tabs** (§7.0); the
   active tab gets a yellow underline. On the right, the job progress mini-indicator.
@@ -726,23 +728,23 @@ first playable DCP.
 - [x] `git init` at the repo root (`/Users/jaimerodriguez/Developer/KDCP`). Add a `.gitignore`
       that ignores `src/target/`, `*.kdcp-cache`, `**/cache/`, `**/*.pem` except
       `src/testdata/certs/*`, and `.DS_Store`.
-- [ ] Create the `src/Cargo.toml` workspace (resolver 3, edition 2024, `[workspace.package]`
+- [x] Create the `src/Cargo.toml` workspace (resolver 3, edition 2024, `[workspace.package]`
       with `license = "MIT"`, `[workspace.dependencies]` from §6). Lints:
       `unsafe_code = "deny"` (FFI crates `kdcp-media` and `kdcp-j2k` may `allow` it locally),
       clippy warnings.
-- [ ] Add `rust-toolchain.toml` (stable), `rustfmt.toml`, `README.md`, `LICENSE` (MIT,
+- [x] Add `rust-toolchain.toml` (stable), `rustfmt.toml`, `README.md`, `LICENSE` (MIT,
       "Copyright (c) 2026 Ketcom") and `ATTRIBUTION.md`.
-- [ ] Copy `../image/logo.svg`, `../image/logo-simple.svg` and `../image/color.md` into
+- [x] Copy `../image/logo.svg`, `../image/logo-simple.svg` and `../image/color.md` into
       `src/assets/brand/`.
-- [ ] Scaffold **all** crates from §5.2 and the single `apps/kdcp` binary as empty compiling
+- [x] Scaffold **all** crates from §5.2 and the single `apps/kdcp` binary as empty compiling
       stubs with a one-line doc comment each.
-- [ ] Make `apps/kdcp` open an empty eframe window with the header bar: the tinted logo glyph,
+- [x] Make `apps/kdcp` open an empty eframe window with the header bar: the tinted logo glyph,
       "KDCP", and four placeholder mode tabs that switch between empty `Mode` stubs. Use the
       brand tokens from §2.5. This proves the egui, wgpu and resvg setup works on day one.
-- [ ] `kdcp-core`: `Rational`, `FrameRate` (24/25/30/48/50/60 + parse), `DcpTime` (frames at
+- [x] `kdcp-core`: `Rational`, `FrameRate` (24/25/30/48/50/60 + parse), `DcpTime` (frames at
       the DCP rate), `Timecode` (HH:MM:SS:FF), an `Error` enum, `tracing` init helper, and
       `IdGen` (UUID v4, injectable for tests). Add unit tests.
-- [ ] Add CI script `xtask ci` (fmt, clippy, test). Optional: a GitHub Actions workflow.
+- [x] Add CI script `xtask ci` (fmt, clippy, test). Optional: a GitHub Actions workflow.
 - **Acceptance:** `cargo build --workspace && cargo test --workspace` pass. The tree matches
   §5.2. `cargo run -p kdcp` shows the branded window with four switchable (empty) modes.
 
@@ -1028,6 +1030,7 @@ first playable DCP.
 | 2026-10-08 | One in-process engine per app (`LocalEngine`) shared by all modes; persisted queue; IPC/remote engine moved to Phase 8+ | Follows from single app; still satisfies brief item 5 (one render engine all parts connect to) |
 | 2026-10-08 | macOS-only v1 (13+, Apple Silicon first, universal binary at packaging) | User decision |
 | 2026-10-08 | SMPTE primary, Interop kept as a variant | User decision |
+| 2026-10-08 | `danger` token `#E8664F` instead of FilmCraft's `#DC513D` | Contrast test: 4.47:1 on brand black fails AA |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
 ## 14. Progress log
@@ -1040,3 +1043,16 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
 - 2026-10-08 — Phase 0 / git init — done — local repo on `main` with `.gitignore` and an
   initial commit. There is no remote yet: `gh` is not installed, and the private GitHub repo
   still needs creating (see the README or ask the user).
+- 2026-10-08 — Phase 0 — **done** — toolchain updated to rustc 1.99.
+  - The workspace has 20 crates, plus `apps/kdcp` and `xtask`.
+  - `kdcp-core` covers Rational, FrameRate (incl. `best_for`), DcpTime, Timecode, IdGen
+    (Random and Sequential) and tracing init, with 15 tests.
+  - `kdcp-ui` has the brand Tokens with a contrast test, resvg logo rendering, the header bar
+    with mode tabs, and the `Mode` trait, `AppContext` and `NavRequest`.
+  - The four mode crates are placeholder empty states.
+  - `kdcp` opens a branded window (header, mode tabs, ⌘1–⌘4, status bar, app icon), and
+    `kdcp gui --mode <m>` works. `cargo xtask ci` passes (fmt, clippy -D warnings, tests).
+  - Notes: egui 0.36 uses `App::ui(&mut self, ui, frame)` and `egui::Panel::top/bottom(..).show(ui, ..)`.
+    Fonts are still egui defaults; Inter and JetBrains Mono come with `xtask fetch-fonts` in
+    Phase 4. AppContext has no engine or config yet (Phase 4).
+  - **Next:** Phase 1. Install FFmpeg first: `brew install ffmpeg pkg-config openjpeg`.

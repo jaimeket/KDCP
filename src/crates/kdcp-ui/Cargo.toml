@@ -1,0 +1,16 @@
+[package]
+name = "kdcp-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "KDCP app shell pieces: brand theme tokens, logo rendering, header bar, Mode trait."
+
+[dependencies]
+kdcp-core.workspace = true
+egui.workspace = true
+resvg.workspace = true
+
+[lints]
+workspace = true

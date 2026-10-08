@@ -1,0 +1,14 @@
+[package]
+name = "kdcp-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The transcoder: Film to frames to JPEG2000 to MXF to DCP."
+
+[dependencies]
+kdcp-core.workspace = true
+
+[lints]
+workspace = true

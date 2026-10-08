@@ -1,0 +1,14 @@
+[package]
+name = "kdcp-mxf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "MXF writer/reader for DCP track files, with SMPTE 429-6 encryption."
+
+[dependencies]
+kdcp-core.workspace = true
+
+[lints]
+workspace = true

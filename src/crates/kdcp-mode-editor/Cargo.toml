@@ -1,0 +1,15 @@
+[package]
+name = "kdcp-mode-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "KDCP Editor mode."
+
+[dependencies]
+kdcp-ui.workspace = true
+egui.workspace = true
+
+[lints]
+workspace = true

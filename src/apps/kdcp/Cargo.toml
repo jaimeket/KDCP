@@ -1,0 +1,23 @@
+[package]
+name = "kdcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "KDCP: the single app (GUI by default, CLI with subcommands)."
+
+[dependencies]
+kdcp-core.workspace = true
+kdcp-ui.workspace = true
+kdcp-mode-editor.workspace = true
+kdcp-mode-player.workspace = true
+kdcp-mode-batch.workspace = true
+kdcp-mode-kdm.workspace = true
+egui.workspace = true
+eframe.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true
