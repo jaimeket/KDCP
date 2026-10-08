@@ -48,8 +48,11 @@ unsafe fn encode(image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
     let mut cp: opj::opj_cparameters_t = unsafe { std::mem::zeroed() };
     unsafe { opj::opj_set_default_encoder_parameters(&mut cp) };
     cp.rsiz = params.profile.rsiz();
-    cp.max_cs_size = params.max_codestream_bytes() as i32;
-    cp.max_comp_size = params.max_component_bytes() as i32;
+    // OpenJPEG's rate control can overshoot its limits by a few bytes (measured: +4 bytes on
+    // real footage), so aim slightly below the DCI budget.
+    const MARGIN: usize = 1024;
+    cp.max_cs_size = (params.max_codestream_bytes() - MARGIN) as i32;
+    cp.max_comp_size = (params.max_component_bytes() - MARGIN) as i32;
     cp.tcp_numlayers = 1;
     cp.tcp_rates[0] = 0.0; // rate is driven by max_cs_size
     cp.cp_disto_alloc = 1;

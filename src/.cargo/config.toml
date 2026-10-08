@@ -9,3 +9,6 @@ PKG_CONFIG = "/opt/homebrew/bin/pkg-config"
 PKG_CONFIG_PATH = "/opt/homebrew/lib/pkgconfig"
 KDCP_FFMPEG = "/opt/homebrew/bin/ffmpeg"
 KDCP_OPJ_DECOMPRESS = "/opt/homebrew/bin/opj_decompress"
+# Vendored C (OpenJPEG via openjpeg-sys): tune for Apple Silicon. apple-m1 is the baseline ISA
+# of every Apple Silicon Mac, so binaries still run on M1–M5. Measured +5% (GPUa.md).
+CFLAGS_aarch64_apple_darwin = "-mcpu=apple-m1"

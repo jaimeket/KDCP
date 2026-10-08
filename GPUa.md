@@ -9,7 +9,7 @@
 
 | Step | Status | Notes |
 |---|---|---|
-| 2.5a Baseline + test material | in progress | |
+| 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | not started | |
 | 2.5c Native CPU encoder: speed | not started | |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
@@ -17,15 +17,18 @@
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** 2.5a. **Next action:** see "Resume here" at the bottom.
+**Current step:** 2.5b. **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
 - **Conformance:** zero findings from ClairMeta, dcpverify and our verifier. Every frame decodes
   in OpenJPEG.
 - **Quality:** PSNR within 0.3 dB of OpenJPEG at the same byte budget.
-- **Speed (M1, 2K Flat, 150 Mbit/s, real footage):** ≥3× the OpenJPEG all-core baseline, with
-  a stretch goal of ≥24 fps.
+- **Speed (M1, real footage, rescaled 2026-10-08 after measuring the real baseline):**
+  - **2K Scope at 150 Mbit/s: ≥57 fps** (3× the 19.1 fps OpenJPEG baseline).
+  - **4K Scope at 250 Mbit/s: ≥19.5 fps** (3× 6.5).
+  - **Stretch goal: real-time 4K, ≥24 fps.** The original "≥24 fps 2K" stretch was
+    already nearly met by OpenJPEG on real footage, so it isn't meaningful.
 - **Fallback rule:** if GPU Tier-1 isn't faster than CPU Tier-1, ship the hybrid. If <2×
   OpenJPEG overall, ship the fastest working encoder and move on to Phase 3.
 
@@ -42,26 +45,84 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 
 | Date | Encoder | Material | Res | Mbit/s | fps | Notes |
 |---|---|---|---|---|---|---|
-| 2026-10-08 | OpenJPEG 2.5.3 (vendored, cc opt 2) | synthetic noise (worst case) | 2K Flat | 150 | 5.9 | Phase 1 bench; 0.85 s/frame single core |
+| 2026-10-08 | OpenJPEG 2.5.3 (vendored, cc opt 2) | synthetic noise (worst case) | 2K Flat | 150 | 5.9 | Phase 1 bench; 0.85 s/frame single core. Not representative. |
+| 2026-10-08 | OpenJPEG (release, -O3) | Tears of Steel 1080p, 48 frames from 15/45/75% | 2K Scope 2048×858 | 150 | 17.8 | 751/762 KB, PSNR 66.11 dB, 0 violations |
+| 2026-10-08 | OpenJPEG (release, -O3) | ToS | 2K Scope | 250 | 17.4 | 1263/1271 KB, PSNR 73.88 dB |
+| 2026-10-08 | OpenJPEG (release, -O3) | ToS | 2K Flat 1998×1080 (letterboxed) | 150 | 18.3 | PSNR 67.24 dB |
+| 2026-10-08 | OpenJPEG (release, -O3) | ToS upscaled ×2 | 4K Scope 4096×1716 | 250 | 6.4 | 24 frames, PSNR 67.77 dB |
+| 2026-10-08 | **OpenJPEG + `-mcpu=apple-m1`** (now default) | ToS | **2K Scope** | 150 | **19.1** | **the baseline for 2.5 targets** |
+| 2026-10-08 | **OpenJPEG + `-mcpu=apple-m1`** | ToS upscaled | **4K Scope** | 250 | **6.5** | **4K baseline** |
+
+**Command:**
+`cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
+PSNR is X'Y'Z' 12-bit (peak 4095), our decode vs the encoder input.
+
+**Profile of the OpenJPEG encode** (macOS `sample`, 8 s, 2K Scope 150 Mbit/s, excluding thread
+waits):
+- `opj_t1_cblk_encode_processor` (Tier-1 coding passes + MQ): **73.9%**, plus
+  `opj_mqc_byteout` 1.4%.
+- `opj_tcd_makelayer` (rate control): 7.7%.
+- DWT (`opj_dwt_encode_*`): about 6%.
+- Tier-2 (`opj_t2_encode_packet`, tag trees): about 4%.
+- ICT (`opj_mct_encode_real`): 0.3%.
 
 ## Decisions
 
 - 2026-10-08: The encoder lives in `kdcp-j2k` (`native` + `gpu` modules) behind `J2kEncoder`.
   GPU via wgpu/WGSL on Metal.
 - 2026-10-08: HTJ2K (Part 15) is not allowed (DCI requires Part 1).
+- 2026-10-08: Speed targets rescaled to the real-footage baseline (see Targets).
+- 2026-10-08: `-mcpu=apple-m1` for vendored C, set in `src/.cargo/config.toml`. It's the
+  baseline ISA for all Apple Silicon, so it's safe to ship.
+- 2026-10-08: Test media lives on the user's external drive at
+  **`/Volumes/PortableSSD/KDCPtest`** (user request). `~/.local/kdcp-tools/media` is a
+  symlink to it, so media tests skip when the drive isn't mounted. The internal disk has only
+  about 26 GB free, so don't download large files there.
 
 ## Findings / gotchas
 
+- **Tier-1 is the whole game** (about 75%). The GPU wavelet alone would win at most about
+  6%. Steps 2.5d (GPU front end) only pay off together with 2.5e (GPU Tier-1), or by freeing
+  CPU time for Tier-1.
+- **Big algorithmic win available:** OpenJPEG codes *all* bit planes of every code block, then
+  rate control discards the low planes to hit the budget (at 150 Mbit/s most of the coded
+  data is thrown away). Our encoder should estimate the truncation point first (rate model /
+  slope prediction from a quick pass or the previous frame) and stop coding passes early.
+  This applies to the CPU and GPU paths alike. Keep a safety margin plus a re-code loop for
+  the rare overshoot.
+- **OpenJPEG overshoots `max_cs_size` by a few bytes** (+4 bytes measured), which would
+  violate the DCI limit at 250 Mbit/s. Fixed in `openjpeg.rs` with a 1 KiB margin. Our own
+  encoder must do *exact* rate control.
+- Real footage encodes about 3× faster than random noise. Always benchmark on real footage.
+- Tears of Steel is 1920×800 (2.40:1), so Scope (2048×858, Fill) is its natural container.
+
 - JPEG2000 for DCI must have **MCT = 1** (the ICT on X'Y'Z'). libdcp's verifier rejects MCT = 0.
   Learned in Phase 2.
+
+## Test material (`/Volumes/PortableSSD/KDCPtest`, CC-BY Blender Foundation; see README.txt there)
+
+- `tears_of_steel_1080p.mov`: H.264 1920×800, 24 fps, 12:14. Used for all benchmarks so far.
+- Downloading (started 2026-10-08): the Tears of Steel 4K master (`tearsofsteel_4k.mov`), the
+  official **Tears of Steel 4K DCP** (`ToS_4k_DCP/`, a real third-party DCP, also useful for
+  Phase 5 Player tests), and `Sintel.2010.1080p.mkv`. Check the folder: if a `.zip` is still
+  there, the unzip didn't finish (rerun with `curl -C -` to resume).
 
 ## File map (what exists for this phase)
 
 - `src/crates/kdcp-j2k/src/openjpeg.rs`: the current encoder (FFI to OpenJPEG).
 - `src/crates/kdcp-j2k/src/inspect.rs`: codestream parser + DCI checks (reuse for our encoder).
-- `src/crates/kdcp-j2k/benches/encode.rs`: criterion benchmark.
+- `src/crates/kdcp-j2k/benches/encode.rs`: criterion benchmark (synthetic).
+- `src/crates/kdcp-testkit/examples/bench_encoders.rs`: **the** real-footage benchmark
+  (encoders are selected by name in `encoder()`; add `native`/`gpu` there when they exist).
 
 ## Resume here
 
-1. 2.5a: write `cargo xtask fetch-media`, download CC-BY footage, benchmark OpenJPEG on real
-   footage at 2K/4K and 150/250 Mbit/s, and try `-O3`/`-mcpu=native` for OpenJPEG.
+1. 2.5b: start `kdcp_j2k::native` (pure-Rust Part 1 encoder). Order of work:
+   1. Codestream writer + bit I/O.
+   2. ICT + 9/7 DWT with inverse round-trip tests.
+   3. Quantisation with DCI step sizes (match OpenJPEG's QCD so decoders agree).
+   4. MQ coder (test against the standard's test sequence).
+   5. Tier-1 passes (verify by decoding single code blocks with OpenJPEG).
+   6. Tier-2 CPRL + tag trees.
+   7. Exact PCRD rate control.
+   8. Add `native` to `bench_encoders` and the oracle tests.
