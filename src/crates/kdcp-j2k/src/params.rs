@@ -1,0 +1,101 @@
+use kdcp_core::FrameRate;
+
+/// DCI JPEG2000 profile (ISO/IEC 15444-1 Amd 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Profile {
+    /// Up to 2048×1080, Rsiz = 3.
+    Cinema2K,
+    /// Up to 4096×2160, Rsiz = 4.
+    Cinema4K,
+}
+
+impl Profile {
+    pub const fn rsiz(self) -> u16 {
+        match self {
+            Profile::Cinema2K => 3,
+            Profile::Cinema4K => 4,
+        }
+    }
+
+    pub const fn max_size(self) -> (u32, u32) {
+        match self {
+            Profile::Cinema2K => (2048, 1080),
+            Profile::Cinema4K => (4096, 2160),
+        }
+    }
+
+    /// Wavelet decomposition levels: 5 for 2K, 6 for 4K (one extra level holds the 4K detail).
+    pub const fn decomposition_levels(self) -> u8 {
+        match self {
+            Profile::Cinema2K => 5,
+            Profile::Cinema4K => 6,
+        }
+    }
+}
+
+/// Everything that controls a frame's encoding. Part of the encode-cache key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct J2kParams {
+    pub profile: Profile,
+    /// Target bit rate in Mbit/s (DCP-o-matic's "JPEG2000 bandwidth"). Capped at 250.
+    pub bitrate_mbps: u32,
+    pub frame_rate: FrameRate,
+}
+
+/// DCI ceiling on picture bit rate.
+pub const MAX_BITRATE_MBPS: u32 = 250;
+/// Ratio of the per-component limit to the whole-codestream limit: 1 041 666 / 1 302 083.
+const COMPONENT_FRACTION: f64 = 0.8;
+
+impl J2kParams {
+    pub fn cinema_2k(bitrate_mbps: u32, frame_rate: FrameRate) -> Self {
+        J2kParams {
+            profile: Profile::Cinema2K,
+            bitrate_mbps,
+            frame_rate,
+        }
+    }
+
+    pub fn cinema_4k(bitrate_mbps: u32, frame_rate: FrameRate) -> Self {
+        J2kParams {
+            profile: Profile::Cinema4K,
+            bitrate_mbps,
+            frame_rate,
+        }
+    }
+
+    /// Byte budget for one frame's codestream at the target bit rate.
+    pub fn max_codestream_bytes(&self) -> usize {
+        let bits = self.bitrate_mbps.min(MAX_BITRATE_MBPS) as f64 * 1_000_000.0;
+        (bits / 8.0 / self.frame_rate.fps() as f64).floor() as usize
+    }
+
+    /// Byte budget for any single component.
+    pub fn max_component_bytes(&self) -> usize {
+        (self.max_codestream_bytes() as f64 * COMPONENT_FRACTION).floor() as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dci_limits_at_250_mbps_24fps() {
+        let p = J2kParams::cinema_2k(250, FrameRate::FPS_24);
+        assert_eq!(p.max_codestream_bytes(), 1_302_083);
+        assert_eq!(p.max_component_bytes(), 1_041_666);
+    }
+
+    #[test]
+    fn bitrate_is_capped() {
+        let p = J2kParams::cinema_2k(400, FrameRate::FPS_24);
+        assert_eq!(p.max_codestream_bytes(), 1_302_083);
+    }
+
+    #[test]
+    fn default_150_mbps() {
+        let p = J2kParams::cinema_2k(150, FrameRate::FPS_25);
+        assert_eq!(p.max_codestream_bytes(), 750_000);
+    }
+}

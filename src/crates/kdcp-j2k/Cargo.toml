@@ -9,6 +9,17 @@ description = "JPEG2000 encode/decode (OpenJPEG backend) with DCI cinema profile
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-image.workspace = true
+thiserror.workspace = true
+openjpeg-sys.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+rayon.workspace = true
+
+[[bench]]
+name = "encode"
+harness = false

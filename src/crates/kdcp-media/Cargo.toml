@@ -9,6 +9,14 @@ description = "Media decoding: MediaSource trait, FFmpeg and image-sequence back
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-image.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ffmpeg-next.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

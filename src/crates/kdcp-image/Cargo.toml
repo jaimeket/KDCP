@@ -9,6 +9,14 @@ description = "Image buffers, crop, fit/scale, colour conversion to 12-bit XYZ."
 
 [dependencies]
 kdcp-core.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+rayon.workspace = true
+fast_image_resize.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

@@ -1,2 +1,11 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Native (arm64) Homebrew lives in /opt/homebrew on Apple Silicon. This machine also has an
+# Intel Homebrew in /usr/local earlier in PATH, whose x86_64 libraries cannot link into an
+# arm64 build, so point build scripts and tests at the native one explicitly.
+[env]
+PKG_CONFIG = "/opt/homebrew/bin/pkg-config"
+PKG_CONFIG_PATH = "/opt/homebrew/lib/pkgconfig"
+KDCP_FFMPEG = "/opt/homebrew/bin/ffmpeg"
+KDCP_OPJ_DECOMPRESS = "/opt/homebrew/bin/opj_decompress"

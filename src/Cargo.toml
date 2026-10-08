@@ -42,6 +42,21 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# processing
+rayon = "1"
+fast_image_resize = { version = "6", features = ["rayon"] }
+bytemuck = "1"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }
+rubato = "5"
+ebur128 = "0.1"
+openjpeg-sys = "1"
+ffmpeg-next = "9"
+
+# testing
+proptest = "1"
+criterion = "0.8"
+tempfile = "3"
+
 # ui
 egui = "0.36"
 eframe = "0.36"

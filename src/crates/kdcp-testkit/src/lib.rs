@@ -1,1 +1,202 @@
-//! Test helpers: media generators, certificate fixtures, oracle runners.
+//! Test helpers shared across KDCP crates: test-media generators and external "oracle" tools.
+//!
+//! Tools are found through environment variables first (set for this repo in
+//! `src/.cargo/config.toml`, pointing at the native Homebrew on Apple Silicon), then `PATH`.
+//! Tests that need a missing tool should call [`require`] and return early, so the suite still
+//! passes on machines without them (plan §9, oracle tests).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, bail};
+
+/// An external program used to generate or check media.
+#[derive(Clone, Copy, Debug)]
+pub enum Tool {
+    Ffmpeg,
+    OpjDecompress,
+}
+
+impl Tool {
+    fn env_var(self) -> &'static str {
+        match self {
+            Tool::Ffmpeg => "KDCP_FFMPEG",
+            Tool::OpjDecompress => "KDCP_OPJ_DECOMPRESS",
+        }
+    }
+
+    fn default_name(self) -> &'static str {
+        match self {
+            Tool::Ffmpeg => "ffmpeg",
+            Tool::OpjDecompress => "opj_decompress",
+        }
+    }
+
+    /// The tool's path, if it can be found.
+    pub fn path(self) -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os(self.env_var()).map(PathBuf::from)
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        let name = self.default_name();
+        std::env::var_os("PATH")?
+            .to_str()?
+            .split(':')
+            .map(|dir| Path::new(dir).join(name))
+            .find(|p| p.is_file())
+    }
+}
+
+/// Returns the tool's path, or prints why the calling test is being skipped.
+pub fn require(tool: Tool) -> Option<PathBuf> {
+    let path = tool.path();
+    if path.is_none() {
+        eprintln!(
+            "skipping: {} not found (set {})",
+            tool.default_name(),
+            tool.env_var()
+        );
+    }
+    path
+}
+
+fn run(program: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("running {}", program.display()))?;
+    if !out.status.success() {
+        bail!(
+            "{} failed: {}",
+            program.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
+
+/// What test clip to generate.
+#[derive(Clone, Debug)]
+pub struct ClipSpec {
+    pub width: u32,
+    pub height: u32,
+    /// FFmpeg rate string, e.g. "25" or "24000/1001".
+    pub frame_rate: String,
+    pub seconds: f64,
+    /// `None` for a silent clip; otherwise a tone on each channel (1 kHz, 2 kHz, …).
+    pub audio_channels: Option<u32>,
+    pub audio_rate: u32,
+    /// FFmpeg video source; `testsrc2` (bars, moving pattern, frame counter) by default.
+    pub source: String,
+}
+
+impl Default for ClipSpec {
+    fn default() -> Self {
+        ClipSpec {
+            width: 1920,
+            height: 1080,
+            frame_rate: "25".into(),
+            seconds: 2.0,
+            audio_channels: Some(2),
+            audio_rate: 48_000,
+            source: "testsrc2".into(),
+        }
+    }
+}
+
+/// Writes an H.264 (BT.709, limited range) + PCM `.mov` clip to `dir` and returns its path.
+pub fn generate_clip(dir: &Path, name: &str, spec: &ClipSpec) -> anyhow::Result<PathBuf> {
+    let ffmpeg = Tool::Ffmpeg.path().context("ffmpeg not found")?;
+    let out = dir.join(name);
+    // `testsrc2` takes options after `=`; `color=c=red` already has some, so append with `:`.
+    let sep = if spec.source.contains('=') { ':' } else { '=' };
+    let video = format!(
+        "{}{sep}size={}x{}:rate={}:duration={}",
+        spec.source, spec.width, spec.height, spec.frame_rate, spec.seconds
+    );
+    let mut args: Vec<String> = vec![
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        &video,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    if let Some(ch) = spec.audio_channels {
+        // One sine per channel at a distinct frequency, merged into one multichannel stream.
+        for c in 0..ch {
+            args.extend([
+                "-f".into(),
+                "lavfi".into(),
+                "-i".into(),
+                format!(
+                    "sine=frequency={}:sample_rate={}:duration={}",
+                    1000 * (c + 1),
+                    spec.audio_rate,
+                    spec.seconds
+                ),
+            ]);
+        }
+        let inputs: String = (1..=ch).map(|i| format!("[{i}:a]")).collect();
+        args.extend([
+            "-filter_complex".into(),
+            format!("{inputs}amerge=inputs={ch}[a]"),
+            "-map".into(),
+            "0:v".into(),
+            "-map".into(),
+            "[a]".into(),
+            "-c:a".into(),
+            "pcm_s24le".into(),
+        ]);
+    }
+    args.extend(
+        [
+            // Convert from RGB with an explicit BT.709 matrix. Without this, sources such as
+            // `color` emit BT.601 YUV that the tags below would mislabel as BT.709.
+            "-vf",
+            "format=gbrp,scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-color_range", "tv",
+        ]
+        .map(String::from),
+    );
+    args.push(out.to_string_lossy().into_owned());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&ffmpeg, &refs)?;
+    Ok(out)
+}
+
+/// Decodes a `.j2c` codestream with OpenJPEG's command-line tool, as an independent check.
+///
+/// Returns the samples planar (all X, then all Y, then all Z), one `u16` per sample.
+pub fn opj_decompress(j2c: &Path, out_dir: &Path) -> anyhow::Result<Vec<u16>> {
+    let tool = Tool::OpjDecompress
+        .path()
+        .context("opj_decompress not found")?;
+    let stem = j2c.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+    let out = out_dir.join(format!("{stem}.rawl")); // raw, little-endian, planar
+    run(
+        &tool,
+        &[
+            "-i",
+            &j2c.to_string_lossy(),
+            "-o",
+            &out.to_string_lossy(),
+            "-quiet",
+        ],
+    )?;
+    let bytes = std::fs::read(&out)?;
+    Ok(bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect())
+}

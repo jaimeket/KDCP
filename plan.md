@@ -250,9 +250,9 @@ The **validation oracles** are only used in tests and CI, never at runtime:
 3. Multiply by the 3×3 RGB→XYZ matrix for the source primaries and white
 4. Encode: `CV = round(4095 * clamp((48 * v) / 52.37, 0, 1) ^ (1/2.6))` for v ∈ {X, Y, Z},
    with Y=1 meaning peak white
-5. Write 12-bit values. Test vectors go in `kdcp-image` unit tests. For example, Rec.709 D65 white
-   (1,1,1) → XYZ (0.9505, 1.0, 1.089) → X'Y'Z' ≈ (3883, 3960, 4092). Also check these numbers
-   against DCP-o-matic output.
+5. Write 12-bit values. Test vectors in `kdcp-image::colour` were verified with numpy:
+   Rec.709 white → (3883, 3960, 4092); Rec.709 red → (2817, 2183, 868); DCI-P3 white (or
+   709 white Bradford-adapted to DCI white) → (3794, 3960, 3890).
 
 **Sound:**
 - Linear PCM, 24-bit, 48 kHz (96 kHz optional), little-endian, up to 16 channels in one MXF
@@ -497,13 +497,21 @@ reorder buffer → [MXF picture writer] → hash
 | Subtitles | `ab_glyph` or `cosmic-text` (render), `png` |
 | Tests | `insta` (golden snapshots), `proptest`, `tempfile`, `egui_kittest` (UI tests) |
 
-System setup on macOS (this machine: Apple M1, 8 cores, rustc 1.93; FFmpeg not yet installed):
+System setup on macOS (this machine: Apple M1, 8 cores):
 ```bash
-rustup update stable                       # edition 2024 needs ≥1.85; latest is preferred
-brew install ffmpeg pkg-config openjpeg    # openjpeg tools (opj_*) are useful for checks
-pip3 install clairmeta                     # DCP conformance oracle (tests/CI only)
-brew install asdcplib xmlsec1              # oracles (asdcplib may need a tap or a source build)
+rustup update stable                                      # done: rustc 1.99
+/opt/homebrew/bin/brew install ffmpeg pkgconf openjpeg    # done: FFmpeg 9.0.2, OpenJPEG 2.5.4
+pip3 install clairmeta                                    # Phase 2 (tests/CI only)
+/opt/homebrew/bin/brew install asdcplib xmlsec1           # Phase 2 oracles (asdcplib may need a source build)
 ```
+**Two Homebrews on this Mac.** `/usr/local` is the Intel (Rosetta) Homebrew and comes first in
+the user's PATH. Its x86_64 libraries **cannot** link into our arm64 build, so KDCP uses the
+native `/opt/homebrew` instead. `src/.cargo/config.toml` sets `PKG_CONFIG`,
+`PKG_CONFIG_PATH`, `KDCP_FFMPEG` and `KDCP_OPJ_DECOMPRESS` to `/opt/homebrew`, so `cargo`
+commands work without changing the user's shell. Always install new native dependencies with
+`/opt/homebrew/bin/brew`. The JPEG2000 encoder doesn't need system OpenJPEG at all
+(`openjpeg-sys` vendors 2.5.3); the brew OpenJPEG only provides the `opj_*` checking tools.
+
 **Target platform: macOS only for v1.** Support macOS 13 Ventura and later, Apple Silicon
 first. A universal binary (adding `x86_64-apple-darwin`) is a packaging task in Phase 7.
 Windows and Linux are after v1. Keep platform-specific code behind `#[cfg(target_os = "macos")]`
@@ -748,32 +756,45 @@ first playable DCP.
 - **Acceptance:** `cargo build --workspace && cargo test --workspace` pass. The tree matches
   §5.2. `cargo run -p kdcp` shows the branded window with four switchable (empty) modes.
 
-### Phase 1 — Engine foundations: image, audio, J2K (≈3–4 days)
-- [ ] `kdcp-image`: an `Image<T>` buffer type (RGB f32 and u16 planar), crop, and
-      `fit::compute_placement` (§7.3) with proptests. Resize via `fast_image_resize` (Lanczos3).
-      Container placement with black fill.
-- [ ] `kdcp-image::colour`: primaries and white definitions, RGB→XYZ matrix derivation (from
-      xy chromaticities), EOTFs (sRGB, BT.1886, gamma), the DCDM encode (§4), and a LUT-based
-      fast path. Test vectors from §4.
-- [ ] `kdcp-j2k`: OpenJPEG backend via `openjpeg-sys`. `J2kParams::cinema_2k(bitrate, fps)` and
-      `cinema_4k(...)`. Encode from `Xyz12Image` and decode. A codestream inspector that parses
-      SIZ, COD and QCD markers and checks Rsiz, components, levels, code block, progression and
-      size limits.
-- [ ] `kdcp-j2k` benchmark (`criterion`): 2K frame encode time per core. Record the result in
-      the progress log.
-- [ ] `kdcp-audio`: resampler (rubato, to 48k), `ChannelMap` matrix (N in × 16 out with gains),
-      gain/delay, f32→24-bit LE packing, and a frame-aligned block splitter (samples per edit
-      unit). LUFS/peak analysis.
-- [ ] `kdcp-media`: the `MediaSource` trait, the FFmpeg backend (open, probe, decode video to
-      RGB48 via swscale with correct colour-matrix tags, decode audio to f32), and the
-      image-sequence backend.
-- [ ] `kdcp-testkit`: generators (SMPTE colour bars + frame counter overlay, a 1 kHz tone per
-      channel, sync "pip" frames) that write test media with FFmpeg or in-process.
-- **Acceptance:**
-  - Generate a 48-frame bars clip.
-  - Decode it, fit it to Flat 2K, convert to XYZ, and encode J2K.
-  - `opj_decompress` decodes the frames, and our inspector reports the CINEMA2K profile.
-  - All unit and proptests pass.
+### Phase 1 — Engine foundations: image, audio, J2K (≈3–4 days) — DONE 2026-10-08
+- [x] `kdcp-image`: an `Image<T>` buffer type, crop, and `fit::compute_placement` (§7.3) with
+      proptests. Resize via `fast_image_resize` (Lanczos3). Container placement with black fill.
+      *As built:* buffers are **interleaved** RGB (not planar), because that's what FFmpeg and
+      the resizer use. `place::process_frame` is the whole crop → fit → resize → place → XYZ
+      chain, shared by the pipeline and the preview.
+- [x] `kdcp-image::colour`: primaries (709, 2020, DCI-P3, P3-D65), RGB→XYZ matrix derivation,
+      EOTFs (sRGB, inverse BT.709 OETF, gamma, linear), Bradford adaptation to DCI white, and
+      the DCDM encode. Test vectors were computed independently with numpy.
+      *As built:* linearisation uses a 65 536-entry LUT. The DCDM encode uses `powf` because
+      it isn't the bottleneck. The default preset "Rec.709" uses the inverse BT.709 OETF to
+      match DCP-o-matic.
+- [x] `kdcp-j2k`: OpenJPEG backend via `openjpeg-sys` (vendored OpenJPEG 2.5.3, static).
+      `J2kParams::cinema_2k/4k`. Encode and decode (with `reduce`).
+      *As built:* the codestream inspector parses SOC, SIZ and COD and checks Rsiz,
+      components, 12-bit unsigned, single tile, CPRL, 1 layer, no MCT, levels, 32×32 code
+      blocks, 9/7 wavelet and the byte budget. QCD parsing moved to the Phase 2 verifier.
+- [x] `kdcp-j2k` benchmark (`cargo bench -p kdcp-j2k`). Results are in the progress log.
+- [x] `kdcp-audio`: streaming resampler (rubato 5 FFT, exact output length, startup delay
+      trimmed, speed changes via adjusted input rate), `ChannelMap` matrix with gain,
+      f32→24-bit LE packing, `FrameBlocker`, and EBU R128 loudness + sample/true peak.
+      *Not done:* audio **delay** (ms offset). Do it in the Phase 3 pipeline as a sample offset
+      when laying content on the timeline.
+- [x] `kdcp-media`: `MediaSource`/`MediaBackend` traits, the FFmpeg backend (probe; RGB48 via
+      swscale with the right YUV matrix and range, so untagged HD = 709 and SD = 601;
+      f32 audio from any sample format; accurate seek), and the image-sequence backend
+      (PNG/TIFF/JPEG, natural sort).
+- [x] `kdcp-testkit`: `generate_clip` (testsrc2 bars or any lavfi source, a tone per channel,
+      H.264 BT.709 limited range + 24-bit PCM) and tool lookup with skip-if-missing.
+      *Not done:* sync "pip" frames. Add them in Phase 5, where the Player A/V-sync test
+      needs them.
+- **Acceptance** (`crates/kdcp-testkit/tests/phase1.rs`), all met:
+  - A 48-frame 1080p24 clip is decoded, fitted to Flat 2K, converted to XYZ and encoded.
+  - Every frame passes the DCI inspector.
+  - `opj_decompress` output matches our decoder **sample for sample**.
+  - Stereo 44.1 kHz audio becomes 48 blocks of 2000×6 samples (5.1) with tones on L/R only.
+- **Gotcha for test media:** FFmpeg's `-colorspace bt709` only *tags* a file. The
+  `generate_clip` filter chain converts from RGB with an explicit BT.709 matrix. Without
+  that, `color=` sources are BT.601 YUV mislabelled as 709, about 2–3 codes off.
 
 ### Phase 2 — DCP writing core: MXF, XML, hashing, signing (≈5–7 days)
 - [ ] `kdcp-mxf` writer: header partition, primer pack, preface, identification, content
@@ -1031,6 +1052,11 @@ first playable DCP.
 | 2026-10-08 | macOS-only v1 (13+, Apple Silicon first, universal binary at packaging) | User decision |
 | 2026-10-08 | SMPTE primary, Interop kept as a variant | User decision |
 | 2026-10-08 | `danger` token `#E8664F` instead of FilmCraft's `#DC513D` | Contrast test: 4.47:1 on brand black fails AA |
+| 2026-10-08 | Use native `/opt/homebrew` (arm64) via `src/.cargo/config.toml` env, not the Intel `/usr/local` brew | x86_64 libs can't link into arm64 builds; don't change the user's shell |
+| 2026-10-08 | FFmpeg 9.0.2 + `ffmpeg-next` 9; OpenJPEG vendored by `openjpeg-sys` (2.5.3) | Current versions; static OpenJPEG means no runtime dep for encoding |
+| 2026-10-08 | Image buffers interleaved RGB, not planar | Matches FFmpeg output and `fast_image_resize`; fewer copies |
+| 2026-10-08 | Default colour preset Rec.709 = inverse BT.709 OETF | Parity with DCP-o-matic's Rec.709 preset |
+| 2026-10-08 | JPEG2000 encoded single-threaded per frame, frames in parallel (rayon) | Scales better than OpenJPEG's internal threads; matches DCP-o-matic |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
 ## 14. Progress log
@@ -1056,3 +1082,22 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     Fonts are still egui defaults; Inter and JetBrains Mono come with `xtask fetch-fonts` in
     Phase 4. AppContext has no engine or config yet (Phase 4).
   - **Next:** Phase 1. Install FFmpeg first: `brew install ffmpeg pkg-config openjpeg`.
+- 2026-10-08 — Phase 1 — **done** — 75 tests pass; `cargo xtask ci` is clean.
+  - Crates built: `kdcp-image` (25 tests), `kdcp-audio` (13), `kdcp-j2k` (10),
+    `kdcp-media` (2 unit + 3 integration against real FFmpeg clips), `kdcp-testkit`
+    (Phase 1 acceptance).
+  - **Benchmark** (`cargo bench -p kdcp-j2k`, release, M1 4P+4E, 2K Flat 150 Mbit/s,
+    synthetic noisy content, which is J2K's worst case): **0.85 s/frame on one core;
+    48 frames in 8.1 s on all cores, about 5.9 fps** (5.1× speedup on 8 cores).
+    - A 90-minute feature would take about 6 h at this rate. Measure real footage in
+      Phase 3 (expected faster).
+    - If it's still slow: grok plugin / own encoder / GPU (Phase 8), and check OpenJPEG
+      build flags (the vendored C is compiled by `cc` at opt-level 2; try 3 + `-mcpu=native`).
+  - Bugs found by tests and fixed:
+    - Float rounding in resampler length (44100×48000/44100 → 48001); now integer maths.
+    - Test media mislabelled 601 as 709 (see the Phase 1 gotcha).
+    - FilmCraft's red failing contrast (Phase 0).
+  - Moved: audio delay → Phase 3; sync pips → Phase 5; QCD parsing → Phase 2 verifier.
+  - **Next:** Phase 2 (MXF writer, CPL/PKL/ASSETMAP, signing). First install the oracles:
+    `pip3 install clairmeta` and `/opt/homebrew/bin/brew install xmlsec1` (asdcplib may need
+    a source build).

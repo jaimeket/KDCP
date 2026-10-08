@@ -9,6 +9,15 @@ description = "Test helpers: media generators, certificate fixtures, oracle runn
 
 [dependencies]
 kdcp-core.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+kdcp-media.workspace = true
+kdcp-image.workspace = true
+kdcp-j2k.workspace = true
+kdcp-audio.workspace = true
+tempfile.workspace = true
+rayon.workspace = true
 
 [lints]
 workspace = true
