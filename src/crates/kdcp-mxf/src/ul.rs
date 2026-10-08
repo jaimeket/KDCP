@@ -1,0 +1,86 @@
+//! SMPTE Universal Labels used in DCP track files, as written by the reference implementation.
+
+pub type Ul = [u8; 16];
+
+const fn ul(hex: u128) -> Ul {
+    hex.to_be_bytes()
+}
+
+// Partition packs and structural keys.
+pub const HEADER_CLOSED_COMPLETE: Ul = ul(0x060e2b34_02050101_0d010201_01020400);
+pub const BODY_CLOSED_COMPLETE: Ul = ul(0x060e2b34_02050101_0d010201_01030400);
+pub const FOOTER_COMPLETE: Ul = ul(0x060e2b34_02050101_0d010201_01040400);
+pub const PRIMER: Ul = ul(0x060e2b34_02050101_0d010201_01050100);
+pub const RIP: Ul = ul(0x060e2b34_02050101_0d010201_01110100);
+pub const FILL: Ul = ul(0x060e2b34_01010102_03010210_01000000);
+pub const INDEX_SEGMENT: Ul = ul(0x060e2b34_02530101_0d010201_01100100);
+
+// Header metadata sets (local sets, 2-byte tags and lengths).
+pub const PREFACE: Ul = ul(0x060e2b34_02530101_0d010101_01012f00);
+pub const IDENTIFICATION: Ul = ul(0x060e2b34_02530101_0d010101_01013000);
+pub const CONTENT_STORAGE: Ul = ul(0x060e2b34_02530101_0d010101_01011800);
+pub const ESSENCE_CONTAINER_DATA: Ul = ul(0x060e2b34_02530101_0d010101_01012300);
+pub const MATERIAL_PACKAGE: Ul = ul(0x060e2b34_02530101_0d010101_01013600);
+pub const SOURCE_PACKAGE: Ul = ul(0x060e2b34_02530101_0d010101_01013700);
+pub const TRACK: Ul = ul(0x060e2b34_02530101_0d010101_01013b00);
+pub const STATIC_TRACK: Ul = ul(0x060e2b34_02530101_0d010101_01013a00);
+pub const SEQUENCE: Ul = ul(0x060e2b34_02530101_0d010101_01010f00);
+pub const TIMECODE_COMPONENT: Ul = ul(0x060e2b34_02530101_0d010101_01011400);
+pub const SOURCE_CLIP: Ul = ul(0x060e2b34_02530101_0d010101_01011100);
+pub const DM_SEGMENT: Ul = ul(0x060e2b34_02530101_0d010101_01014100);
+pub const RGBA_DESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01012900);
+pub const J2K_SUBDESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01015a00);
+pub const WAVE_DESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01014800);
+pub const CRYPTO_FRAMEWORK: Ul = ul(0x060e2b34_02530101_0d010401_02010000);
+pub const CRYPTO_CONTEXT: Ul = ul(0x060e2b34_02530101_0d010401_02020000);
+
+// Labels used as values.
+pub const OP_ATOM: Ul = ul(0x060e2b34_04010102_0d010201_10000000);
+/// Generic container, generic (listed alongside the specific container in partitions).
+pub const GC_MULTIPLE: Ul = ul(0x060e2b34_04010103_0d010301_027f0100);
+pub const GC_JPEG2000: Ul = ul(0x060e2b34_04010107_0d010301_020c0100);
+pub const GC_WAVE: Ul = ul(0x060e2b34_04010101_0d010301_02060100);
+pub const GC_ENCRYPTED: Ul = ul(0x060e2b34_04010107_0d010301_020b0100);
+pub const DM_CRYPTO_SCHEME: Ul = ul(0x060e2b34_04010107_0d010401_02010100);
+pub const J2K_2K_PROFILE: Ul = ul(0x060e2b34_04010109_04010202_03010103);
+pub const J2K_4K_PROFILE: Ul = ul(0x060e2b34_04010109_04010202_03010104);
+pub const DATA_DEF_TIMECODE: Ul = ul(0x060e2b34_04010101_01030201_01000000);
+pub const DATA_DEF_PICTURE: Ul = ul(0x060e2b34_04010101_01030202_01000000);
+pub const DATA_DEF_SOUND: Ul = ul(0x060e2b34_04010101_01030202_02000000);
+pub const DATA_DEF_DESCRIPTIVE: Ul = ul(0x060e2b34_04010101_01030201_10000000);
+pub const CIPHER_AES128_CBC: Ul = ul(0x060e2b34_04010107_02090201_01000000);
+pub const MIC_HMAC_SHA1: Ul = ul(0x060e2b34_04010107_02090202_01000000);
+/// SMPTE 429-2 channel assignment: 5.1 (configuration 1).
+pub const CHANNELS_51: Ul = ul(0x060e2b34_0401010b_04020210_03010100);
+/// SMPTE 429-2 channel assignment: 7.1 DS (configuration 4).
+pub const CHANNELS_71DS: Ul = ul(0x060e2b34_0401010b_04020210_03010400);
+
+// Essence element keys (frame wrapping). The last four bytes are also the track number.
+pub const ESSENCE_J2K: Ul = ul(0x060e2b34_01020101_0d010301_15010801);
+pub const ESSENCE_WAVE: Ul = ul(0x060e2b34_01020101_0d010301_16010101);
+pub const ENCRYPTED_TRIPLET: Ul = ul(0x060e2b34_02040101_0d010301_027e0100);
+
+/// Property ULs for dynamically tagged properties (tags assigned per file in the primer).
+pub mod dynamic {
+    use super::{Ul, ul};
+    pub const SUB_DESCRIPTORS: Ul = ul(0x060e2b34_01010109_06010104_06100000);
+    pub const J2K_RSIZE: Ul = ul(0x060e2b34_0101010a_04010603_01000000);
+    pub const J2K_XSIZE: Ul = ul(0x060e2b34_0101010a_04010603_02000000);
+    pub const J2K_YSIZE: Ul = ul(0x060e2b34_0101010a_04010603_03000000);
+    pub const J2K_XOSIZE: Ul = ul(0x060e2b34_0101010a_04010603_04000000);
+    pub const J2K_YOSIZE: Ul = ul(0x060e2b34_0101010a_04010603_05000000);
+    pub const J2K_XTSIZE: Ul = ul(0x060e2b34_0101010a_04010603_06000000);
+    pub const J2K_YTSIZE: Ul = ul(0x060e2b34_0101010a_04010603_07000000);
+    pub const J2K_XTOSIZE: Ul = ul(0x060e2b34_0101010a_04010603_08000000);
+    pub const J2K_YTOSIZE: Ul = ul(0x060e2b34_0101010a_04010603_09000000);
+    pub const J2K_CSIZE: Ul = ul(0x060e2b34_0101010a_04010603_0a000000);
+    pub const J2K_COMPONENT_SIZING: Ul = ul(0x060e2b34_0101010a_04010603_0b000000);
+    pub const J2K_CODING_STYLE: Ul = ul(0x060e2b34_0101010a_04010603_0c000000);
+    pub const J2K_QUANTIZATION: Ul = ul(0x060e2b34_0101010a_04010603_0d000000);
+    pub const CRYPTO_CONTEXT_SR: Ul = ul(0x060e2b34_01010109_06010104_020d0000);
+    pub const CRYPTO_CONTEXT_ID: Ul = ul(0x060e2b34_01010109_01011511_00000000);
+    pub const CRYPTO_SOURCE_CONTAINER: Ul = ul(0x060e2b34_01010109_06010102_02000000);
+    pub const CRYPTO_CIPHER: Ul = ul(0x060e2b34_01010109_02090301_01000000);
+    pub const CRYPTO_MIC: Ul = ul(0x060e2b34_01010109_02090302_01000000);
+    pub const CRYPTO_KEY_ID: Ul = ul(0x060e2b34_01010109_02090301_02000000);
+}

@@ -1,1 +1,37 @@
-//! MXF writer/reader for DCP track files, with SMPTE 429-6 encryption.
+//! MXF track files for DCPs (SMPTE ST 429-3/4/6, ST 377-1, ST 382 sound).
+//!
+//! Writes and reads OP-Atom, frame-wrapped track files with the same partition layout as the
+//! reference implementation (asdcplib): a closed-complete header partition padded to 16 KiB,
+//! one body partition with the essence, a footer partition holding the index table, and a
+//! random index pack. Encryption follows ST 429-6 (AES-128-CBC + HMAC-SHA1 MIC).
+//!
+//! See `crates/kdcp-mxf/README.md` for how the layout was verified.
+
+mod crypto;
+mod klv;
+mod metadata;
+mod reader;
+pub mod ul;
+mod writer;
+
+pub use crypto::{ContentKey, mic_key};
+pub use reader::{Descriptor, TrackFile};
+pub use writer::{Essence, PictureInfo, SoundInfo, Summary, TrackFileWriter, WriterOptions};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("invalid MXF: {0}")]
+    Invalid(String),
+    #[error("frame {frame} failed its integrity check (wrong key or corrupt file)")]
+    Integrity { frame: u64 },
+    #[error("frame {0} is out of range")]
+    FrameOutOfRange(u64),
+    #[error("this track file is encrypted; a content key is needed")]
+    NeedsKey,
+    #[error("header metadata is {0} bytes, larger than the 16 KiB header partition")]
+    HeaderTooLarge(usize),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;

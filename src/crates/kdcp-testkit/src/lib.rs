@@ -15,6 +15,13 @@ use anyhow::{Context, bail};
 pub enum Tool {
     Ffmpeg,
     OpjDecompress,
+    AsdcpWrap,
+    AsdcpUnwrap,
+    AsdcpInfo,
+    Klvwalk,
+    /// Wrapper script that runs ClairMeta with the other tools on its PATH.
+    ClairMeta,
+    Xmlsec1,
 }
 
 impl Tool {
@@ -22,6 +29,12 @@ impl Tool {
         match self {
             Tool::Ffmpeg => "KDCP_FFMPEG",
             Tool::OpjDecompress => "KDCP_OPJ_DECOMPRESS",
+            Tool::AsdcpWrap => "KDCP_ASDCP_WRAP",
+            Tool::AsdcpUnwrap => "KDCP_ASDCP_UNWRAP",
+            Tool::AsdcpInfo => "KDCP_ASDCP_INFO",
+            Tool::Klvwalk => "KDCP_KLVWALK",
+            Tool::ClairMeta => "KDCP_CLAIRMETA",
+            Tool::Xmlsec1 => "KDCP_XMLSEC1",
         }
     }
 
@@ -29,6 +42,12 @@ impl Tool {
         match self {
             Tool::Ffmpeg => "ffmpeg",
             Tool::OpjDecompress => "opj_decompress",
+            Tool::AsdcpWrap => "asdcp-wrap",
+            Tool::AsdcpUnwrap => "asdcp-unwrap",
+            Tool::AsdcpInfo => "asdcp-info",
+            Tool::Klvwalk => "klvwalk",
+            Tool::ClairMeta => "kdcp-clairmeta",
+            Tool::Xmlsec1 => "xmlsec1",
         }
     }
 
@@ -40,10 +59,15 @@ impl Tool {
             return Some(p);
         }
         let name = self.default_name();
-        std::env::var_os("PATH")?
-            .to_str()?
-            .split(':')
-            .map(|dir| Path::new(dir).join(name))
+        // Tools we build ourselves (asdcplib, the ClairMeta wrapper) live in
+        // ~/.local/kdcp-tools/bin; see plan.md §6.
+        let local = std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/kdcp-tools/bin"));
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        local
+            .into_iter()
+            .chain(std::env::split_paths(&path))
+            .chain([PathBuf::from("/opt/homebrew/bin")])
+            .map(|dir| dir.join(name))
             .find(|p| p.is_file())
     }
 }
@@ -59,6 +83,27 @@ pub fn require(tool: Tool) -> Option<PathBuf> {
         );
     }
     path
+}
+
+/// Runs a tool and returns its stdout; fails with its stderr if it exits non-zero.
+pub fn run_tool(tool: Tool, args: &[&str]) -> anyhow::Result<String> {
+    let program = tool
+        .path()
+        .with_context(|| format!("{} not found", tool.default_name()))?;
+    let out = Command::new(&program)
+        .args(args)
+        .output()
+        .with_context(|| format!("running {}", program.display()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        bail!(
+            "{} failed: {}{}",
+            program.display(),
+            stdout,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(stdout)
 }
 
 fn run(program: &Path, args: &[&str]) -> anyhow::Result<()> {

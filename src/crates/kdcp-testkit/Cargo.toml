@@ -16,6 +16,7 @@ kdcp-media.workspace = true
 kdcp-image.workspace = true
 kdcp-j2k.workspace = true
 kdcp-audio.workspace = true
+kdcp-mxf.workspace = true
 tempfile.workspace = true
 rayon.workspace = true
 

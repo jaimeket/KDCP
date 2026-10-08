@@ -8,6 +8,7 @@ mod ids;
 mod logging;
 mod rational;
 mod time;
+mod timestamp;
 
 pub use error::{Error, Result};
 pub use frame_rate::FrameRate;
@@ -15,4 +16,5 @@ pub use ids::{IdGen, RandomIds, SequentialIds};
 pub use logging::init_tracing;
 pub use rational::Rational;
 pub use time::{DcpTime, Timecode};
+pub use timestamp::Timestamp;
 pub use uuid::Uuid;

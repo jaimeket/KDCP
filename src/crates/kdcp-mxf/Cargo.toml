@@ -9,6 +9,16 @@ description = "MXF writer/reader for DCP track files, with SMPTE 429-6 encryptio
 
 [dependencies]
 kdcp-core.workspace = true
+thiserror.workspace = true
+aes.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+kdcp-j2k.workspace = true
+kdcp-image.workspace = true
 
 [lints]
 workspace = true

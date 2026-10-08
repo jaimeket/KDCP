@@ -52,6 +52,13 @@ ebur128 = "0.1"
 openjpeg-sys = "1"
 ffmpeg-next = "9"
 
+# crypto (RustCrypto: keep these on matching digest/cipher generations)
+aes = "0.9"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+rand = "0.10"
+
 # testing
 proptest = "1"
 criterion = "0.8"
