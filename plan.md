@@ -134,8 +134,11 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   resume. (DCP-o-matic does the same.)
 - Image scaling uses `fast_image_resize` (SIMD). The colour conversion to XYZ uses a
   precomputed 3×3 matrix and LUTs for the gamma curves.
-- Later options: the grok encoder (faster, but AGPL, so only as an optional plugin), our own
-  Rust JPEG2000 encoder, GPU DWT via wgpu, and remote encode servers.
+- **GPU encoding on Apple Silicon is Phase 2.5** (user decision 2026-10-08). The measured
+  OpenJPEG baseline on the M1 is about 5.9 fps (2K, all cores), which is too slow for
+  features. See Phase 2.5 for the design, targets and fallback rule.
+- Later options: the grok encoder (AGPL, so only as an optional plugin) and remote encode
+  servers.
 
 ### 2.5 Branding (from `./image`, supplied by the user)
 **Source files** (repo root `image/`). Copy them to `src/assets/brand/` and treat `image/` as
@@ -884,6 +887,110 @@ first playable DCP.
   - The CPL `MainSoundConfiguration` must match the MXF MCA labels
     (`Soundfield::cpl_configuration`).
 
+### Phase 2.5 — GPU-accelerated JPEG2000 encoder for Apple Silicon (focus phase)
+**Goal:** encode DCI-compliant JPEG2000 several times faster than OpenJPEG on every Apple
+Silicon Mac (M1 to M5 and their Pro/Max/Ultra variants), using the GPU. This phase has the
+whole team's focus until its acceptance criteria are met or the fallback rule below fires.
+Phase 3 waits for it.
+
+**Why it's feasible, and where the risk is (research, 2026-10-08):**
+- **No existing encoder to reuse.** There is no public JPEG2000 encoder for Metal/Apple GPUs.
+  Published GPU encoders (CUDA research, Comprimato, Fastvideo, NVIDIA nvJPEG2000) are
+  NVIDIA-only, so we write our own.
+- **What helps us:**
+  - Apple Silicon has unified memory: no PCIe copies between CPU and GPU, so a hybrid
+    GPU + CPU pipeline is cheap.
+  - GPU size scales from 7–8 cores (M1) to 40 cores (Max) and 80 (Ultra).
+  - A 2K frame has about 6 300 independent 32×32 code blocks, plenty of parallel work.
+- **Where the time goes:**
+  - The colour transform, 9/7 wavelet (DWT) and quantisation parallelise very well on GPUs.
+  - Tier-1 (EBCOT bit-plane coding + MQ arithmetic coder) is 60–80% of encode time and is
+    sequential *within* each code block. Research reports only about 1.4–5× GPU speed-ups
+    for Tier-1 ([hgpu.org](https://hgpu.org/?p=8597),
+    [Sample-Parallel EBCOT](https://science.ulysseus.eu/records/zvey4-gb380)).
+  - **Risk:** Tier-1 on the GPU may not beat a well-optimised multi-core CPU Tier-1. The
+    design therefore lets each stage run on GPU or CPU, and we keep whichever is faster.
+- **Not usable:** HTJ2K (JPEG2000 Part 15, the fast "high-throughput" variant). DCI DCPs
+  require Part 1 codestreams.
+
+**Design.** It lives in `kdcp-j2k`, behind the existing `J2kEncoder` trait:
+- `kdcp_j2k::native`: **our own pure-Rust Part 1 encoder**. It's the CPU reference and the
+  fallback, and it shares all bitstream logic with the GPU path.
+  - Stages: ICT, 9/7 lifting DWT (5 levels for 2K, 6 for 4K), deadzone quantisation with DCI
+    step sizes, 32×32 code blocks.
+  - Tier-1: significance, refinement and clean-up passes, plus the MQ coder.
+  - Tier-2: CPRL, one layer, precincts as OpenJPEG writes them.
+  - **Rate control:** PCRD-opt truncation to the per-frame and per-component byte budgets
+    (`J2kParams::max_codestream_bytes` / `max_component_bytes`).
+  - Markers (`SOC SIZ COD QCD [TLM] SOT SOD EOC`) and tile-parts like OpenJPEG's cinema
+    mode: one tile-part per component (check what dcpverify/ClairMeta expect for 2K and
+    4K).
+  - Implement from ISO/IEC 15444-1 and use OpenJPEG (BSD) only as a behaviour reference. No
+    code is copied.
+- `kdcp_j2k::gpu`: **wgpu compute shaders (WGSL) on the Metal backend.** wgpu is already in
+  our stack via eframe and keeps a path to Vulkan/DX12 for Windows and Linux later. Drop to
+  `metal`/`objc2-metal` only if a needed feature (e.g. SIMD-group operations) is missing.
+  - GPU stages: upload of 12-bit X'Y'Z' → ICT → DWT → quantisation → code-block layout,
+    then **Tier-1 per code block** (one workgroup or thread per block, depending on what
+    profiling shows).
+  - CPU stages: Tier-2, rate control and codestream assembly, overlapped with the GPU on the
+    *next* frames.
+  - Several frames in flight (double/triple buffering) so the GPU never waits.
+- `GpuEncoder` picks stage placement at start-up from a quick self-benchmark. It falls back
+  to `native` or OpenJPEG if no GPU adapter is available. Preferences gets an
+  "Encoder: Auto / GPU / CPU / OpenJPEG" setting.
+
+**Tasks** (in order; each step is measured before the next starts):
+- [ ] **2.5a Baseline and test material.**
+  - `cargo xtask fetch-media` downloads CC-BY test footage (e.g. Blender's *Tears of Steel*
+    and *Sintel* 1080p/4K) to `~/.local/kdcp-tools/media`, outside the repo; credit it in the
+    test docs.
+  - Benchmark OpenJPEG on 2K and 4K real footage at 150 and 250 Mbit/s (fps, all cores).
+  - Try OpenJPEG build flags (`-O3`, `-mcpu=native`) for a fair baseline.
+  - Record everything in the progress log.
+- [ ] **2.5b Native CPU encoder, correctness first.**
+  - Implement the stages above with unit tests per stage: DWT inverse round-trip, MQ coder
+    against the standard's test sequence, Tier-1 decoded by OpenJPEG.
+  - **Acceptance:**
+    - Every frame decodes in OpenJPEG.
+    - Our inspector, dcpverify and ClairMeta are clean on DCPs made with it.
+    - PSNR is within 0.3 dB of OpenJPEG at the same byte budget.
+- [ ] **2.5c Native CPU encoder, speed.** SIMD (NEON via `std::arch` or portable SIMD
+      wrappers) for DWT and quantisation, a cache-friendly Tier-1, and code-block-level
+      parallelism inside a frame (so even one frame uses all cores, which the Player's
+      export path and previews need). Profile per stage (`cargo bench`, Instruments).
+      Target: ≥2× OpenJPEG.
+- [ ] **2.5d GPU front end.** Upload, ICT, DWT and quantisation in WGSL; download
+      coefficients; Tier-1 and Tier-2 on CPU. The output must be *bit-identical* to the
+      native encoder at each stage, checked by tests.
+- [ ] **2.5e GPU Tier-1.** Port Tier-1 (bit-plane passes + MQ coder) to WGSL, one block per
+      invocation first, then try cooperative variants. Bit-identical to native.
+- [ ] **2.5f Pipeline and integration.**
+  - Frames in flight, overlap with CPU Tier-2, and auto stage placement.
+  - `GpuEncoder` behind `J2kEncoder`, a CLI/bench flag `--encoder`, and the Preferences
+    setting.
+  - DCP oracle tests (`dcp_oracle.rs`) run with every encoder.
+- [ ] **2.5g Report.** fps table per encoder × resolution × bitrate on the M1, plus a
+      `cargo xtask bench-encoders` command so the user can run it on bigger Macs (M2–M5
+      Pro/Max/Ultra) and paste results into the log.
+
+**Acceptance (all required):**
+- **Conformance:** DCPs made with `GpuEncoder` get zero findings from ClairMeta, dcpverify and
+  our verifier, plain and encrypted, 2K and 4K. Every frame decodes in OpenJPEG.
+- **Quality:** PSNR within 0.3 dB of OpenJPEG at the same bitrate on the real-footage set,
+  with no visible artefacts in DCP-o-matic Player.
+- **Speed (M1, 8-core GPU, 2K Flat, 150 Mbit/s, real footage):** ≥3× the OpenJPEG all-core
+  baseline from 2.5a, with a stretch goal of ≥24 fps (real time).
+- **Robustness:** automatic fallback works with no GPU (tested by forcing it off), and there
+  are no GPU hangs on a 10-minute encode.
+
+**Fallback rule (to keep this phase bounded):**
+- If, after 2.5e, GPU Tier-1 isn't faster than the multi-core native Tier-1, ship the
+  **hybrid** (GPU DWT/quantisation + CPU Tier-1). Record the decision.
+- If the whole phase can't reach ≥2× OpenJPEG, ship the fastest working encoder as the
+  default (OpenJPEG stays available), log the numbers, and move on to Phase 3. GPU work then
+  continues in Phase 8.
+
 ### Phase 3 — Pipeline + project model + CLI (≈4–5 days)
 - [ ] `kdcp-project`: the `Film` struct with every field in §7.1 (content list, per-content
       video/audio/text/timing settings, DCP settings, ISDCF metadata, markers, ratings,
@@ -1037,7 +1144,31 @@ first playable DCP.
 ### Phase 8+ — After v1 (backlog, not ordered)
 - [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) for
       network encode servers: the engine distributes frames to other KDCP nodes.
-- [ ] A faster J2K encoder: optional grok plugin, our own Rust encoder, or GPU DWT/T1 via wgpu.
+- [ ] Optional grok encoder plugin (AGPL, separate download). (GPU and native encoders
+      moved to Phase 2.5.)
+- [ ] **Quality-control report** (idea from EasyDCP's QC):
+  - One click after Make DCP (and on any DCP in the Player) gives a red/green report: the
+    `kdcp-dcp` verifier results, plus image and audio metrics.
+  - **Image:** per-frame PSNR/SSIM between the processed source frame and the decoded DCP
+    frame, a list of worst frames with thumbnails, and per-frame bitrate peaks against the
+    250 Mbit/s limit.
+  - **Audio:** clipping/true peak, LUFS per reel, channel silence/phase checks, and A/V
+    duration match.
+  - Export as HTML/PDF (and JSON for batch).
+- [ ] **Re-encode / edit an existing DCP without the source** (idea from EasyDCP's JPEG2000
+      transcoder and DCP editing):
+  - Change bitrate or resolution (2K↔4K), re-wrap or encrypt/decrypt (with a KDM), and
+    edit CPL metadata, markers, ratings and ISDCF name.
+  - Trim or join reels, add or replace subtitles, then re-sign and re-hash.
+  - Built on `kdcp-mxf` reader/writer + `kdcp-dcp` reader/writer; output verified like any
+    DCP.
+- [ ] **Player extras** (idea from EasyDCP Player+):
+  - Load external subtitles (SMPTE/Interop XML or MXF, SRT) on top of a DCP while playing.
+  - Show several subtitle/caption tracks.
+  - An audio waveform and per-channel meters on the timeline, and adjustable output colour
+    conversion (P3/Rec.709/custom).
+  - **Professional output:** Blackmagic DeckLink / UltraStudio SDI/HDMI via the Desktop
+    Video SDK, and 10-bit (30-bit) DisplayPort/HDMI where macOS supports it.
 - [ ] A native decode backend using FilmCraft's pure-Rust codecs to remove FFmpeg.
 - [ ] Emailing KDMs (`lettre`), TMS upload (FTP/SCP), DCP-o-matic project import.
 - [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping, an
@@ -1086,7 +1217,9 @@ first playable DCP.
 |---|---|
 | MXF details are subtle (ULs, index tables, partitions) | Implement from SMPTE docs. Vendor or adapt FilmCraft's clean-room MXF writer. Test every output with asdcp-info and ClairMeta early (Phase 2). |
 | XML C14N/XMLDSig has no mature Rust crate | We control our output format (canonical by construction). Write a focused C14N with tests against `xmlsec1`. |
-| OpenJPEG speed | Frame parallelism, the encode cache, and a later grok plugin or our own encoder. |
+| OpenJPEG speed | Phase 2.5: our own native + GPU encoder, plus frame parallelism and the encode cache. |
+| GPU Tier-1 slower than expected (research shows modest gains) | Per-stage CPU/GPU placement, chosen by self-benchmark; the hybrid fallback rule in Phase 2.5 bounds the effort. |
+| Our encoder produces non-conformant or worse-looking codestreams | Bit-identical GPU↔native tests, OpenJPEG decode of every frame, three conformance oracles, PSNR gate against OpenJPEG. |
 | FFmpeg build/link pain on macOS | Pin FFmpeg ≥ 6 via brew. Fallback: `ffmpeg-sidecar` (pipe raw frames from the ffmpeg binary). Both sit behind `MediaBackend`. |
 | Real-time 4K playback on CPU | Adaptive `reduce`, a prefetch ring, and GPU colour conversion. |
 | Licence contamination from DCP-o-matic | Clean-room rule (§0.7), behaviour-only reference, and this documented decision. |
@@ -1133,6 +1266,8 @@ first playable DCP.
 | 2026-10-08 | Interop writing deferred to Phase 7 | SMPTE first (user decision); reader already tolerates Interop |
 | 2026-10-08 | Three independent oracles: ClairMeta, libdcp dcpverify, asdcplib | Each caught bugs the others missed (e.g. MCT only by dcpverify) |
 | 2026-10-08 | Two identities: `Icon Logo KDCP.svg` is the app icon (Dock, Finder, window, header mark); Ketcom `logo.svg` is for About and credits only | User decision: Ketcom is the creator, KDCP is the product |
+| 2026-10-08 | New Phase 2.5: GPU-accelerated JPEG2000 encoder for Apple Silicon (wgpu/Metal), with our own native Rust Part 1 encoder as reference and fallback | User decision; OpenJPEG gives about 5.9 fps on the M1, and no Metal J2K encoder exists to reuse |
+| 2026-10-08 | Backlog: QC report, re-encode/edit existing DCPs, Player extras (external subtitles, waveform, Blackmagic/10-bit output) | Gaps vs EasyDCP; user approved |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
 ## 14. Progress log
@@ -1201,3 +1336,8 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   logo for the window icon and header; switching it is the first Phase 3 task. Also added
   the Phase 3 marker (FFOC/LFOC, FFEC/FFMC) and MCA tasks that an earlier edit had silently
   missed.
+- 2026-10-08 — Plan updated after the EasyDCP vs DCP-o-matic comparison:
+  - **Phase 2.5 added** (GPU JPEG2000 encoding on Apple Silicon, focus phase with targets and
+    a fallback rule). Phase 3 now starts after it.
+  - Backlog gained the QC report, re-encode/edit of existing DCPs, and Player extras.
+  - **Next:** Phase 2.5a (baseline on real footage).
