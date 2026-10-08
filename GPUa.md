@@ -13,11 +13,11 @@
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
 | 2.5c Native CPU encoder: speed | **parity reached 2026-10-08; rest deferred** | 9.7 → 17.6 fps (OpenJPEG about 18). The ≥2× CPU target is deferred: GPU Tier-1 is the main lever (see Decisions) |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
-| 2.5e GPU Tier-1 | not started | |
+| 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** **2.5e spike, GPU Tier-1 first** (risk first), then the 2.5d front end. **Next action:** see "Resume here" at the bottom.
+**Current step:** 2.5e spike finished. **Decision needed** on how to continue (see Resume here). **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
@@ -61,6 +61,12 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-08 | native + early stop (bound only) | ToS | 2K Scope | 150 | 14.5 | PSNR 66.03 (lossless vs full) |
 | 2026-10-08 | **native + early stop (bound ∧ decay 0.25, margin 0.5)**, the current default | ToS | 2K Scope | 150 | **17.6** | PSNR 65.93 (−0.11 vs full native, −0.18 vs OpenJPEG). Measured while a 20 GB download/unzip was running |
 
+| 2026-10-08 | **gpu** (WGSL T1, one invocation per block, all blocks on GPU) | ToS | 2K Scope | 150 | 5.5 | PSNR 66.04 (no early stop) |
+| 2026-10-08 | gpu + early stop, GPU share 1.0 | ToS | 2K Scope | 150 | 5.8 | |
+| 2026-10-08 | gpu hybrid split, share 0.15 / 0.25 / 0.35 | ToS | 2K Scope | 150 | 11.7 / 10.1 / 8.4 | **slower than CPU-only** |
+| 2026-10-08 | gpu + blocks sorted by plane count/size, share 1.0 | ToS | 2K Scope | 150 | **7.4** | kernel ≈ 175 ms/frame (5424 blocks) |
+| 2026-10-08 | native (same build) | ToS | 2K Scope | 150 | 16.0–17.6 | |
+
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
 PSNR is X'Y'Z' 12-bit (peak 4095), our decode vs the encoder input.
@@ -98,6 +104,28 @@ waits):
 
 ## Findings / gotchas
 
+- **GPU Tier-1 spike (2026-10-08):**
+  - **Correctness:** the WGSL port matched `t1::encode_block` byte for byte on 400 random
+    blocks on the first run.
+  - **Speed:**
+    - On the M1 (8-core GPU) the kernel takes about 175–190 ms per 2K frame, against about
+      65 µs per block (about 0.35 s per frame on one core) on the CPU. One GPU invocation
+      per block is roughly 3000× slower than a CPU core per block.
+    - The cause is SIMD divergence: 32 lanes run 32 different control flows, so they
+      effectively serialise, and memory latency isn't hidden. Global-memory flag words and
+      byte RMW add to it.
+  - **Hybrid split** (GPU codes a share of each frame's blocks while the CPU codes the rest)
+    was *slower* than CPU-only. The GPU portion finishes last, and GPU load seems to cost CPU
+    throughput (shared power and memory on the SoC).
+  - Sorting blocks by plane count and size helped about 25% (5.8 → 7.4 fps).
+  - **Conclusion:** a naive per-block GPU EBCOT can't beat 8 M1 CPU cores. A redesign would
+    need *cooperative* per-block coding: one SIMD group per block, lanes building
+    contexts/symbols in parallel, the MQ coder sequential. The SP/cleanup passes have a real
+    serial dependency inside each stripe (neighbour significance changes during the scan),
+    so the gain is uncertain (research reports 1.4–5× for Tier-1 against *one* CPU core).
+    Larger Apple GPUs (Pro 16–19, Max 32–40, Ultra 60–80 cores) scale the GPU side 2–10×
+    while CPU cores grow less, so the result may differ on those Macs. Only the M1 is
+    available to test.
 - **Rate control discards about 47% of coded bytes at 150 Mbit/s** (about 11% at 250). Early
   stopping is worth most at lower bitrates.
 - **Early-stop rules:**
@@ -174,7 +202,24 @@ waits):
 
 ## Resume here
 
-**2.5b is done; 2.5c reached parity (17.6 vs about 18 fps).** **Next: 2.5d, the GPU front end.**
+**DECISION NEEDED (asked 2026-10-08).** The GPU spike works but is slower than the CPU on the M1.
+Options presented to the user:
+- **A. Cooperative GPU kernel:** a research-heavy redesign with an uncertain payoff on the
+  M1; larger Macs might benefit.
+- **B. CPU encoder deep optimisation** (recommended): Kakadu-class CPU encoders are known to
+  be several times faster than OpenJPEG. Predictable, and it helps every Mac.
+  - SIMD Tier-1 helpers.
+  - Stripe-column bitmask tricks: test 4 coefficients at once, skip empty runs.
+  - Fixed-point and LUT distortion.
+  - Better early stop: per-pass prediction.
+  - Within-frame parallelism.
+- **C. Accept parity now**, move to Phase 3, and continue speed work in Phase 8.
+
+The GPU code stays in the tree (`kdcp-j2k` feature `gpu`, `GpuEncoder`, `bench_encoders
+--encoders gpu`, env `KDCP_GPU_SHARE`). It's tested for byte-identity and is not used by
+default.
+
+*(Older notes kept below.)* **2.5b is done; 2.5c reached parity (17.6 vs about 18 fps).** Next, 2.5d, the GPU front end.
 1. Add `wgpu` to `kdcp-j2k` behind a `gpu` cargo feature (default on for macOS).
    `kdcp_j2k::gpu::GpuContext` holds the device/queue and compiled pipelines, created once.
 2. WGSL kernels:

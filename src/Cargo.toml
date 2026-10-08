@@ -72,6 +72,10 @@ proptest = "1"
 criterion = "0.8"
 tempfile = "3"
 
+# gpu (same wgpu as eframe uses, so there's one copy in the app)
+wgpu = "30"
+pollster = "1"
+
 # ui
 egui = "0.36"
 eframe = "0.36"

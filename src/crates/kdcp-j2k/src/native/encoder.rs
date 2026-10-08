@@ -25,7 +25,7 @@ pub struct NativeEncoder {
 /// Fraction of the predicted λ below which a bit-plane is skipped. Smaller = safer, slower.
 /// Fraction of the previous frame's λ used as the early-stop threshold (`KDCP_J2K_SKIP_MARGIN`
 /// overrides it for tuning). 0.5 measured best with the 0.25 decay (GPUa.md).
-fn skip_margin() -> f64 {
+pub(crate) fn skip_margin() -> f64 {
     static M: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *M.get_or_init(|| {
         std::env::var("KDCP_J2K_SKIP_MARGIN")
@@ -83,6 +83,35 @@ fn encode_frame(
     params: &J2kParams,
     cut: Option<f64>,
 ) -> Result<(Vec<u8>, f64)> {
+    encode_frame_with(image, params, &|jobs: &[Job]| {
+        jobs.iter()
+            .map(|j| encode_block(&j.values, j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
+            .collect()
+    })
+}
+
+/// One code-block's coefficients, ready for Tier-1 (on the CPU or the GPU).
+pub(crate) struct Job {
+    pub values: Vec<f32>,
+    pub w: usize,
+    pub h: usize,
+    pub orient: super::layout::Orient,
+    pub weight: f64,
+    comp: usize,
+    res: usize,
+    band: usize,
+    precinct: usize,
+    grid_index: usize,
+    mb: i32,
+}
+
+/// The whole frame encoder with a pluggable Tier-1 stage (`code` must return one
+/// [`CodedBlock`] per job, in order).
+pub(crate) fn encode_frame_with(
+    image: &Xyz12Image,
+    params: &J2kParams,
+    code: &dyn Fn(&[Job]) -> Vec<CodedBlock>,
+) -> Result<(Vec<u8>, f64)> {
     {
         let (w, h) = (image.width() as usize, image.height() as usize);
         let (max_w, max_h) = params.profile.max_size();
@@ -105,8 +134,8 @@ fn encode_frame(
             forward_2d(p, w, h, levels);
         }
 
-        // Tier-1 for every code-block.
-        let mut blocks = Vec::new();
+        // Gather every code-block's quantised coefficients.
+        let mut jobs = Vec::new();
         for (c, plane) in planes.iter().enumerate() {
             for (r, resolution) in res.iter().enumerate() {
                 for (b, band) in resolution.bands.iter().enumerate() {
@@ -128,24 +157,41 @@ fn encode_frame(
                                     vals.push(plane[row + x as usize] / delta as f32);
                                 }
                             }
-                            let coded =
-                                encode_block(&vals, bw, bh, band.orient, cut.map(|c| c / weight));
-                            let zero_bitplanes = mb - coded.num_bitplanes as i32;
-                            blocks.push(Block {
+                            jobs.push(Job {
+                                values: vals,
+                                w: bw,
+                                h: bh,
+                                orient: band.orient,
+                                weight,
                                 comp: c,
                                 res: r,
                                 band: b,
                                 precinct,
                                 grid_index: gy as usize * gw + gx as usize,
-                                coded,
-                                zero_bitplanes,
-                                weight,
+                                mb,
                             });
                         }
                     }
                 }
             }
         }
+
+        // Tier-1 for every code-block.
+        let coded = code(&jobs);
+        let blocks: Vec<Block> = jobs
+            .into_iter()
+            .zip(coded)
+            .map(|(j, coded)| Block {
+                comp: j.comp,
+                res: j.res,
+                band: j.band,
+                precinct: j.precinct,
+                grid_index: j.grid_index,
+                zero_bitplanes: j.mb - coded.num_bitplanes as i32,
+                coded,
+                weight: j.weight,
+            })
+            .collect();
 
         // Rate control: choose truncation points under the per-frame and per-component budgets.
         let hulls: Vec<Vec<HullPoint>> = blocks.iter().map(|b| hull(&b.coded, b.weight)).collect();
@@ -203,7 +249,7 @@ fn encode_frame(
             let coded_bytes: usize = blocks.iter().map(|b| b.coded.data.len()).sum();
             let kept_bytes: usize = choice.iter().map(|c| c.1).sum();
             eprintln!(
-                "stats: passes kept {:.0}% bytes kept {:.0}% coded_passes {coded_passes} cut {cut:?} lambda {:?}",
+                "stats: passes kept {:.0}% bytes kept {:.0}% coded_passes {coded_passes} lambda {:?}",
                 kept_passes as f64 * 100.0 / coded_passes as f64,
                 kept_bytes as f64 * 100.0 / coded_bytes as f64,
                 lambda

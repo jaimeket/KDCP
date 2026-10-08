@@ -27,9 +27,9 @@ const REFINED: u16 = 1 << 14;
 const NEG: u16 = 1 << 15;
 
 /// ZC context tables indexed by the 8 neighbour bits: [LL/LH, HL, HH].
-static ZC: [[u8; 256]; 3] = build_zc();
+pub(crate) static ZC: [[u8; 256]; 3] = build_zc();
 /// SC (context, xor) indexed by N/W/E/S significance (4 bits) and their signs (4 bits).
-static SC: [(u8, u8); 256] = build_sc();
+pub(crate) static SC: [(u8, u8); 256] = build_sc();
 
 const fn bit(bits: usize, b: usize) -> u32 {
     ((bits >> b) & 1) as u32
@@ -185,7 +185,7 @@ impl Block {
 /// Predicted slope decay from one bit-plane to the next, for early stopping. Measured on real
 /// footage (GPUa.md): 0.25 gave the best speed for about 0.1 dB. `KDCP_J2K_DECAY` overrides it
 /// for tuning.
-fn decay() -> f64 {
+pub(crate) fn decay() -> f64 {
     static D: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *D.get_or_init(|| {
         std::env::var("KDCP_J2K_DECAY")

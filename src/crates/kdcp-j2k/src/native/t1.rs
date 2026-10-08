@@ -325,7 +325,7 @@ fn ref_gain(v: f64, m: u32, p: u32) -> f64 {
     before * before - after * after
 }
 
-mod fast;
+pub(crate) mod fast;
 
 #[cfg(test)]
 mod tests {

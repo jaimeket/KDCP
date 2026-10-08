@@ -4,6 +4,8 @@
 //! (plan §2.4). Encoding is single-threaded per frame on purpose: the pipeline encodes many
 //! frames in parallel, which scales better than OpenJPEG's internal threading.
 
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod inspect;
 pub mod native;
 mod openjpeg;
