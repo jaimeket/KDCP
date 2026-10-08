@@ -940,8 +940,12 @@ Phase 3 waits for it.
   to `native` or OpenJPEG if no GPU adapter is available. Preferences gets an
   "Encoder: Auto / GPU / CPU / OpenJPEG" setting.
 
+**Working log:** `GPUa.md` at the repo root holds the detailed state of this phase (status per
+step, benchmarks, findings, "resume here"). Update it after every step.
+
 **Tasks** (in order; each step is measured before the next starts):
-- [ ] **2.5a Baseline and test material.**
+- [x] **2.5a Baseline and test material.** Done 2026-10-08. Results and profile are in
+      `GPUa.md`; test media is on `/Volumes/PortableSSD/KDCPtest`.
   - `cargo xtask fetch-media` downloads CC-BY test footage (e.g. Blender's *Tears of Steel*
     and *Sintel* 1080p/4K) to `~/.local/kdcp-tools/media`, outside the repo; credit it in the
     test docs.
@@ -979,8 +983,9 @@ Phase 3 waits for it.
   our verifier, plain and encrypted, 2K and 4K. Every frame decodes in OpenJPEG.
 - **Quality:** PSNR within 0.3 dB of OpenJPEG at the same bitrate on the real-footage set,
   with no visible artefacts in DCP-o-matic Player.
-- **Speed (M1, 8-core GPU, 2K Flat, 150 Mbit/s, real footage):** ≥3× the OpenJPEG all-core
-  baseline from 2.5a, with a stretch goal of ≥24 fps (real time).
+- **Speed (M1, 8-core GPU, real footage; rescaled after 2.5a measured OpenJPEG at 19.1 fps 2K
+  and 6.5 fps 4K):** ≥57 fps 2K Scope at 150 Mbit/s and ≥19.5 fps 4K Scope at 250 Mbit/s
+  (3× OpenJPEG). Stretch goal: real-time 4K (≥24 fps).
 - **Robustness:** automatic fallback works with no GPU (tested by forcing it off), and there
   are no GPU hangs on a 10-minute encode.
 
