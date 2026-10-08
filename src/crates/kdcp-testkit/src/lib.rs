@@ -5,6 +5,8 @@
 //! Tests that need a missing tool should call [`require`] and return early, so the suite still
 //! passes on machines without them (plan §9, oracle tests).
 
+pub mod dcp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,6 +24,8 @@ pub enum Tool {
     /// Wrapper script that runs ClairMeta with the other tools on its PATH.
     ClairMeta,
     Xmlsec1,
+    /// libdcp's verifier, shipped inside DCP-o-matic's Verifier app.
+    DcpVerify,
 }
 
 impl Tool {
@@ -35,6 +39,7 @@ impl Tool {
             Tool::Klvwalk => "KDCP_KLVWALK",
             Tool::ClairMeta => "KDCP_CLAIRMETA",
             Tool::Xmlsec1 => "KDCP_XMLSEC1",
+            Tool::DcpVerify => "KDCP_DCPVERIFY",
         }
     }
 
@@ -48,6 +53,7 @@ impl Tool {
             Tool::Klvwalk => "klvwalk",
             Tool::ClairMeta => "kdcp-clairmeta",
             Tool::Xmlsec1 => "xmlsec1",
+            Tool::DcpVerify => "dcpomatic2_verify_cli",
         }
     }
 
@@ -66,7 +72,10 @@ impl Tool {
         local
             .into_iter()
             .chain(std::env::split_paths(&path))
-            .chain([PathBuf::from("/opt/homebrew/bin")])
+            .chain([
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/Applications/DCP-o-matic 2 Verifier.app/Contents/MacOS"),
+            ])
             .map(|dir| dir.join(name))
             .find(|p| p.is_file())
     }

@@ -234,7 +234,8 @@ The **validation oracles** are only used in tests and CI, never at runtime:
 
 **Picture:**
 - JPEG2000 Part 1, Profile CINEMA2K (`Rsiz=3`) or CINEMA4K (`Rsiz=4`)
-- 3 components X'Y'Z', 12-bit, irreversible 9/7 wavelet, ICT off
+- 3 components X'Y'Z', 12-bit, irreversible 9/7 wavelet, **MCT/ICT on** (`tcp_mct = 1`;
+  libdcp's verifier rejects MCT = 0)
 - One tile per image, code blocks 32×32, precincts default (except LL band). Decomposition
   levels: ≤5 for 2K and 6 for 4K. Progression: CPRL for 4K; LRCP is allowed for 2K, but use
   CPRL for both for simplicity.
@@ -501,9 +502,22 @@ System setup on macOS (this machine: Apple M1, 8 cores):
 ```bash
 rustup update stable                                      # done: rustc 1.99
 /opt/homebrew/bin/brew install ffmpeg pkgconf openjpeg    # done: FFmpeg 9.0.2, OpenJPEG 2.5.4
-pip3 install clairmeta                                    # Phase 2 (tests/CI only)
-/opt/homebrew/bin/brew install asdcplib xmlsec1           # Phase 2 oracles (asdcplib may need a source build)
+/opt/homebrew/bin/brew install libxmlsec1 mediainfo sox cmake    # done (Phase 2 oracles)
 ```
+**Oracle tools for tests (installed 2026-10-08, all outside the repo):**
+- **asdcplib 2.13.3**, built from source at `~/.local/kdcp-tools/src/asdcplib`
+  (`cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITHOUT_XML=ON` against Homebrew openssl@3),
+  installed to `~/.local/kdcp-tools/bin` (asdcp-wrap, asdcp-unwrap, asdcp-info, klvwalk…).
+- **ClairMeta 1.6.2**, in a venv at `~/.local/kdcp-tools/venv` (Anaconda Python 3.10). Run it
+  through the wrapper `~/.local/kdcp-tools/bin/kdcp-clairmeta`, which puts asdcplib, sox and
+  mediainfo on its PATH.
+- **xmlsec1 1.3.12**: `/opt/homebrew/bin/xmlsec1`.
+- **libdcp `dcpverify` 1.10.58**:
+  `/Applications/DCP-o-matic 2 Verifier.app/Contents/MacOS/dcpomatic2_verify_cli`. DCP-o-matic
+  2 (Player, KDM Creator, etc.) is installed in /Applications for manual cross-checks.
+- `kdcp-testkit::Tool` finds all of these: env var, then `~/.local/kdcp-tools/bin`, `PATH`,
+  `/opt/homebrew/bin`, then the DCP-o-matic bundle. Tests skip cleanly when a tool is
+  missing.
 **Two Homebrews on this Mac.** `/usr/local` is the Intel (Rosetta) Homebrew and comes first in
 the user's PATH. Its x86_64 libraries **cannot** link into our arm64 build, so KDCP uses the
 native `/opt/homebrew` instead. `src/.cargo/config.toml` sets `PKG_CONFIG`,
@@ -796,45 +810,62 @@ first playable DCP.
   `generate_clip` filter chain converts from RGB with an explicit BT.709 matrix. Without
   that, `color=` sources are BT.601 YUV mislabelled as 709, about 2–3 codes off.
 
-### Phase 2 — DCP writing core: MXF, XML, hashing, signing (≈5–7 days)
-- [ ] `kdcp-mxf` writer: header partition, primer pack, preface, identification, content
-      storage, material and file packages, essence container data, and descriptors (RGBA /
-      JPEG2000PictureSubDescriptor for picture; WaveAudioDescriptor + optional MCA labels for
-      sound). Body partition(s) with frame-wrapped KLV (generic container), an index table
-      segment (CBE for sound, VBE for picture), footer partition, and RIP. SMPTE (ST 429-3)
-      variant first, Interop (MXF Interop) second.
-      *Reference only:* FilmCraft's `crates/mxf` (MIT/Apache) is a clean-room OP1a writer. We
-      may vendor or adapt it with attribution; it lacks 429-specific bits and encryption.
-- [ ] `kdcp-mxf` encryption (ST 429-6): an encrypted triplet wrapper, AES-128-CBC with a random
-      IV per frame, the plaintext offset, a check value, and HMAC-SHA1 MIC. Also a cryptographic
-      framework and context descriptors.
-- [ ] `kdcp-mxf` reader: parse partitions, index and descriptors; read frame N; decrypt with a
-      key. (The Player and verify need this.)
-- [ ] `kdcp-crypto`:
-  - Generate a cert chain (`rcgen`) following ST 430-2 (dnQualifier, roles, validity,
-    basicConstraints, keyUsage) and parse PEM chains.
-  - Thumbprint = base64 SHA-1 of the TBSCertificate.
-  - XML C14N 1.0 (inclusive) over our own documents. Since we control the output, generate in
-    canonical form and also implement a general C14N for verifying third-party documents.
-  - Enveloped XMLDSig sign/verify (RSA-SHA256, digest SHA-256), with `X509Data` (chain,
-    issuer serial). Cross-check with `xmlsec1 --verify` in tests.
-- [ ] `kdcp-dcp` writers: CPL (ST 429-7 + Bv2.1 extension metadata: CompositionMetadataAsset,
-      MCA, ratings, ContentVersion, markers), PKL (SHA-1 base64 hashes, sizes, types),
-      ASSETMAP, and VOLINDEX. Interop variants. Signing CPL and PKL is optional (on by default).
-      Add golden snapshot tests (`insta`) with fixed UUIDs and timestamps.
-- [ ] `kdcp-dcp` ISDCF name builder with all fields and the 14-char title rule.
-- [ ] `kdcp-dcp` reader: ASSETMAP → PKL → CPL(s) → reels → assets model (used by Player, VF,
-      verify, KDM).
-- [ ] `kdcp-dcp` verifier: structure, hashes, XML schema-ish checks, signature validity, J2K
-      profile and bitrate per frame, frame-rate consistency, reel duration equality, Bv2.1
-      checklist. Outputs a `VerifyReport { errors, warnings, info }` as JSON.
-- **Acceptance:**
-  - From Phase 1's encoded frames plus a generated tone, produce a 2-second Flat 2K 24 fps
-    5.1 SMPTE DCP **by hand-wiring crates in an integration test**.
-  - ClairMeta check passes with no errors.
-  - `asdcp-info` reads both MXFs.
-  - DCP-o-matic Player opens and plays it (manual check, noted in the log).
-  - The encrypted variant decrypts with `asdcp-test -x -k <key>`.
+### Phase 2 — DCP writing core: MXF, XML, hashing, signing — DONE 2026-10-08
+- [x] `kdcp-mxf` writer, SMPTE OP-Atom, for picture (JPEG2000) and sound (24-bit PCM) track
+      files. The layout matches asdcplib's exactly: header partition padded to 16 KiB, a body
+      partition, and a footer with the index (VBE for picture, CBE for sound) and the RIP.
+      Same file size and identical `klvwalk` structure as `asdcp-wrap` for the same essence.
+      See `crates/kdcp-mxf/README.md`.
+- [x] Bv2.1 MCA audio labels (`kdcp_mxf::mca`): Wild Track channel assignment, plus a
+      SoundfieldGroup label and one AudioChannel label per channel. Matches
+      `asdcp-wrap -w -m`.
+- [x] `kdcp-mxf` encryption (ST 429-6): AES-128-CBC, the CHUK check value, padding, random IV,
+      FIPS 186-2 MIC-key derivation, HMAC-SHA1 integrity pack, and the cryptographic
+      framework/context sets. Known-answer test against a frame encrypted by asdcplib.
+      `asdcp-unwrap -k … -m` decrypts our files and verifies every MIC.
+- [x] `kdcp-mxf` reader: partitions, primer, sets, index, random frame access, decryption and
+      MIC check.
+- [x] `kdcp-crypto`:
+  - **Certificates:** pure-Rust `rsa` + `x509-cert` builder (not `rcgen`). ST 430-2 RSA-2048
+    chains with the role-tagged CN, a dnQualifier equal to the SHA-1 of the public key, all
+    name fields PrintableString (ClairMeta requires this), basicConstraints, keyUsage, SKI and
+    AKI. Also thumbprints, RFC 2253 names, and chain validation. OpenSSL `verify -x509_strict`
+    accepts the chains.
+  - **C14N and signing:** inclusive C14N 1.0 (with or without comments) and enveloped
+    XMLDSig. **What DCPs actually use:** CanonicalizationMethod is plain C14N, the reference
+    digest is SHA-1, and the signature is RSA-SHA256 (RSA-SHA1 for Interop).
+  - **KeyInfo:** one `X509Data` per certificate (leaf to root). xmlsec1's CLI can't chain
+    across separate X509Data elements, so its test passes the leaf cert
+    (`--pubkey-cert-pem leaf --lax-key-search`).
+- [x] `kdcp-dcp` writers:
+  - CPL (ST 429-7) with ContentVersion, ratings, reels, `MainMarkers`, and Bv2.1
+    `CompositionMetadataAsset` in reel 1. `MainMarkers` must be the first asset and must not
+    carry EntryPoint or Duration.
+  - PKL, ASSETMAP and VOLINDEX.
+  - `write_package` hashes the track files and writes the signed CPL and PKL.
+  - **Deferred:** Interop variants (Interop MXF labels plus Interop XML) moved to Phase 7. The
+    golden `insta` snapshots were replaced by XML round-trip tests plus the oracles below.
+- [x] `kdcp-dcp` ISDCF name builder (`naming::IsdcfName`), with hints.
+- [x] `kdcp-dcp` reader: works without namespaces, so it can read Interop too.
+- [x] `kdcp-dcp` verifier (`verify::verify`): structure, sizes, hashes, signatures, reel
+      durations, MXF↔CPL id/duration/edit-rate/key-id, and the J2K profile on sampled frames.
+      Report findings serialise to JSON. *Not done:* QCD/quantisation checks.
+- **Acceptance**, all met (`crates/kdcp-testkit/tests/{mxf_oracle,crypto_oracle,dcp_oracle}.rs`):
+  - Signed 2K Flat 24 fps 5.1 SMPTE DCPs, plain and encrypted, pass with **zero findings** in
+    all three checkers: ClairMeta, **libdcp's `dcpverify`** (from DCP-o-matic's Verifier) and
+    our own verifier.
+  - asdcplib reads, unwraps and decrypts our MXFs.
+  - **DCP-o-matic Player** opened and decoded our DCP (manual check, 2026-10-08; screenshot
+    showed the ISDCF name, 1998×1080, 24 fps, 6 channels, 48 frames, 0 dropped).
+  - Our verifier catches a flipped byte (hash) and an edited CPL (signature).
+- **Lessons for later phases:**
+  - DCI JPEG2000 needs **MCT = 1** (the ICT applied to X'Y'Z'). Phase 1 had it off; libdcp
+    caught it.
+  - Bv2.1 needs an FFOC marker at offset 1 in the first reel and LFOC at the last frame of
+    the last reel. **Features also need FFEC and FFMC** (libdcp reports these as Bv2.1
+    errors), so the Phase 3 pipeline and the Phase 4 Markers UI must ask for them.
+  - The CPL `MainSoundConfiguration` must match the MXF MCA labels
+    (`Soundfield::cpl_configuration`).
 
 ### Phase 3 — Pipeline + project model + CLI (≈4–5 days)
 - [ ] `kdcp-project`: the `Film` struct with every field in §7.1 (content list, per-content
@@ -953,6 +984,9 @@ first playable DCP.
 - [ ] Complete the shared Preferences sections: threads, default container, default J2K
       bitrate, default output folder, ISDCF defaults, signer chain management, and
       certificates.
+- [ ] Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf`, Interop
+      CPL/PKL/ASSETMAP namespaces and RSA-SHA1 signing in `kdcp-dcp`. Validate with
+      ClairMeta and dcpverify (`--ignore-bv21-smpte`).
 - [ ] 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
 - [ ] VF/OV support: Add DCP as content, then reference assets from the OV instead of
       re-encoding.
@@ -1057,6 +1091,12 @@ first playable DCP.
 | 2026-10-08 | Image buffers interleaved RGB, not planar | Matches FFmpeg output and `fast_image_resize`; fewer copies |
 | 2026-10-08 | Default colour preset Rec.709 = inverse BT.709 OETF | Parity with DCP-o-matic's Rec.709 preset |
 | 2026-10-08 | JPEG2000 encoded single-threaded per frame, frames in parallel (rayon) | Scales better than OpenJPEG's internal threads; matches DCP-o-matic |
+| 2026-10-08 | MXF layout cloned from asdcplib behaviour (BSD source read for crypto details) | Reference implementation; byte-compatible output is the safest interoperability bet |
+| 2026-10-08 | Certificates with RustCrypto `rsa` + `x509-cert` builder instead of `rcgen` | rcgen needs aws-lc/ring for RSA; pure Rust keeps the build simple |
+| 2026-10-08 | XMLDSig: C14N (no comments) + SHA-1 digest + RSA-SHA256 signature; one X509Data per cert | Matches libdcp; required by ClairMeta |
+| 2026-10-08 | JPEG2000 MCT = 1 (ICT on) | DCI profile; libdcp verifier rejects MCT = 0 (corrects plan §4) |
+| 2026-10-08 | Interop writing deferred to Phase 7 | SMPTE first (user decision); reader already tolerates Interop |
+| 2026-10-08 | Three independent oracles: ClairMeta, libdcp dcpverify, asdcplib | Each caught bugs the others missed (e.g. MCT only by dcpverify) |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
 ## 14. Progress log
@@ -1101,3 +1141,22 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Next:** Phase 2 (MXF writer, CPL/PKL/ASSETMAP, signing). First install the oracles:
     `pip3 install clairmeta` and `/opt/homebrew/bin/brew install xmlsec1` (asdcplib may need
     a source build).
+- 2026-10-08 — Phase 2 — **done** — 114 tests pass; `cargo xtask ci` is clean.
+  - New crates: `kdcp-mxf` (writer, reader, crypto, MCA), `kdcp-crypto` (certs, C14N,
+    XMLDSig), `kdcp-dcp` (CPL, PKL, ASSETMAP, naming, reader, verifier). `kdcp-testkit` gained
+    `dcp::build_test_dcp` and `examples/make_test_dcp.rs` (writes a signed 2K test DCP; add
+    `--encrypt` for an encrypted one).
+  - Plain and encrypted DCPs get zero findings from ClairMeta, dcpverify and our verifier.
+    DCP-o-matic Player plays them.
+  - Bugs found by the oracles and fixed:
+    - UMID material-number byte order (klvwalk displays it swapped).
+    - Partition-pack field offsets in the reader.
+    - SHA-256 vs SHA-1 digest and the C14N variant (ClairMeta).
+    - UTF8String vs PrintableString in certificate names.
+    - MCT = 0 (dcpverify).
+    - MainMarkers position and fields (dcpverify).
+    - Missing Bv2.1 MCA labels (ClairMeta warning).
+  - Deferred: Interop writing → Phase 7; QCD checks → later verifier work.
+  - **Next:** Phase 3 (project model, transcode pipeline, CLI). It should reuse
+    `kdcp_testkit::dcp::build_test_dcp`'s wiring as the template for `kdcp-pipeline`'s
+    final stage.

@@ -9,6 +9,18 @@ description = "CPL/PKL/ASSETMAP/VOLINDEX writing and reading, ISDCF naming, veri
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-crypto.workspace = true
+kdcp-mxf.workspace = true
+kdcp-j2k.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+base64.workspace = true
+roxmltree.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

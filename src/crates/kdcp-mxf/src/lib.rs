@@ -9,6 +9,7 @@
 
 mod crypto;
 mod klv;
+pub mod mca;
 mod metadata;
 mod reader;
 pub mod ul;

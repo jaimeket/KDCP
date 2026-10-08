@@ -49,6 +49,58 @@ impl Timestamp {
     }
 }
 
+impl Timestamp {
+    /// Parses ISO 8601 as DCP XML uses it: `YYYY-MM-DDTHH:MM:SS` plus `Z` or `±HH:MM`,
+    /// with optional fractional seconds (ignored).
+    pub fn parse_iso8601(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<u32>().ok();
+        let (y, mo, d) = (s.get(0..4)?.parse::<i32>().ok()?, num(5..7)?, num(8..10)?);
+        let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+        if s.get(4..5)? != "-"
+            || !s.get(10..11)?.eq_ignore_ascii_case("T")
+            || mo == 0
+            || mo > 12
+            || d == 0
+            || d > 31
+        {
+            return None;
+        }
+        let mut rest = &s[19..];
+        if let Some(frac) = rest.strip_prefix('.') {
+            rest = frac.trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        let offset = match rest {
+            "" | "Z" | "z" => 0,
+            _ => {
+                let sign = match rest.get(0..1)? {
+                    "+" => 1,
+                    "-" => -1,
+                    _ => return None,
+                };
+                let oh: i64 = rest.get(1..3)?.parse().ok()?;
+                let om: i64 = rest.get(4..6)?.parse().ok()?;
+                sign * (oh * 3600 + om * 60)
+            }
+        };
+        Some(Timestamp::from_utc(y, mo, d, h, mi, sec).add_seconds(-offset))
+    }
+}
+
+impl serde::Serialize for Timestamp {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Timestamp {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Timestamp::parse_iso8601(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid timestamp {s:?}")))
+    }
+}
+
 impl fmt::Display for Timestamp {
     /// ISO 8601 with an explicit offset, as DCP XML uses: `2026-10-08T14:35:40+00:00`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -101,6 +153,26 @@ mod tests {
                 .1,
             3
         );
+    }
+
+    #[test]
+    fn parses_iso8601_with_offsets() {
+        let t = Timestamp::from_utc(2026, 10, 8, 14, 35, 40);
+        assert_eq!(
+            Timestamp::parse_iso8601("2026-10-08T14:35:40+00:00"),
+            Some(t)
+        );
+        assert_eq!(Timestamp::parse_iso8601("2026-10-08T14:35:40Z"), Some(t));
+        assert_eq!(
+            Timestamp::parse_iso8601("2026-10-08T16:35:40.123+02:00"),
+            Some(t)
+        );
+        assert_eq!(
+            Timestamp::parse_iso8601("2026-10-08T09:35:40-05:00"),
+            Some(t)
+        );
+        assert_eq!(Timestamp::parse_iso8601("2026-13-08T09:35:40Z"), None);
+        assert_eq!(Timestamp::parse_iso8601("garbage"), None);
     }
 
     #[test]

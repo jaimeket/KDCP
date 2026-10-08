@@ -47,8 +47,11 @@ pub struct SoundInfo {
     pub edit_rate: FrameRate,
     pub sample_rate: u32,
     pub channels: u32,
-    /// SMPTE 429-2 channel configuration label, e.g. [`ul::CHANNELS_51`].
+    /// SMPTE 429-2 channel configuration label, e.g. [`ul::CHANNELS_51`]. Ignored when
+    /// `mca` is set (MCA files always use Wild Track).
     pub channel_assignment: Option<Ul>,
+    /// Bv2.1 MCA labels.
+    pub mca: Option<crate::mca::Mca>,
 }
 
 #[derive(Clone)]
@@ -305,7 +308,12 @@ impl TrackFileWriter {
                 sample_rate: s.sample_rate,
                 channels: s.channels,
                 bits: 24,
-                channel_assignment: s.channel_assignment,
+                channel_assignment: if s.mca.is_some() {
+                    Some(ul::CHANNELS_WILD_TRACK)
+                } else {
+                    s.channel_assignment
+                },
+                mca: s.mca.clone(),
             },
         }
     }

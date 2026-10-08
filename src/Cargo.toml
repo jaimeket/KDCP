@@ -58,6 +58,14 @@ hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
 rand = "0.10"
+rsa = { version = "0.10.0-rc.19", features = ["sha2", "encoding"] }
+x509-cert = { version = "0.3", features = ["builder", "pem"] }
+der = "0.8"
+spki = "0.8"
+base64 = "0.22"
+
+# xml
+roxmltree = "0.21"
 
 # testing
 proptest = "1"

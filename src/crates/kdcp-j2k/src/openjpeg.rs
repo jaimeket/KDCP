@@ -58,7 +58,7 @@ unsafe fn encode(image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
     cp.cblockh_init = 32;
     cp.prog_order = opj::PROG_ORDER::OPJ_CPRL;
     cp.irreversible = 1;
-    cp.tcp_mct = 0; // X'Y'Z' must not use the multiple-component transform
+    cp.tcp_mct = 1; // DCI: the irreversible component transform (ICT) is applied to X'Y'Z'
     cp.tile_size_on = 0;
 
     let mut comps: [opj::opj_image_cmptparm_t; 3] = unsafe { std::mem::zeroed() };

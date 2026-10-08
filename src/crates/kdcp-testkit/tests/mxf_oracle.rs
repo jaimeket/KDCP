@@ -4,6 +4,7 @@ use std::path::Path;
 
 use kdcp_core::{FrameRate, Uuid};
 use kdcp_j2k::{J2kEncoder, J2kParams, OpenJpeg, Xyz12Image};
+use kdcp_mxf::mca::{Mca, Soundfield};
 use kdcp_mxf::{ContentKey, Essence, PictureInfo, SoundInfo, TrackFileWriter, WriterOptions, ul};
 use kdcp_testkit::{Tool, require, run_tool};
 
@@ -186,6 +187,7 @@ fn sound_unwraps_to_the_same_pcm() {
         sample_rate: 48_000,
         channels: 6,
         channel_assignment: Some(ul::CHANNELS_51),
+        mca: None,
     };
     let mut w =
         TrackFileWriter::create(&path, Essence::Sound(info), WriterOptions::default()).unwrap();
@@ -215,4 +217,87 @@ fn sound_unwraps_to_the_same_pcm() {
         .expect("data chunk")
         + 8;
     assert_eq!(&wav[data..], blocks.concat().as_slice());
+}
+
+/// Bv2.1 sound: Wild Track channel assignment plus MCA labels, structurally identical to
+/// `asdcp-wrap -w -m "51(L,R,C,LFE,Ls,Rs)"` for the same audio.
+#[test]
+fn mca_sound_matches_asdcplib() {
+    if require(Tool::AsdcpWrap).is_none() || require(Tool::Klvwalk).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let asset = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+    let blocks: Vec<Vec<u8>> = (0..24u32)
+        .map(|f| {
+            (0..2000 * 6 * 3)
+                .map(|i| ((i as u32 + f) % 199) as u8)
+                .collect()
+        })
+        .collect();
+
+    // Reference: the same PCM as a WAV, wrapped by asdcplib.
+    let wav = dir.path().join("in.wav");
+    let pcm = blocks.concat();
+    let mut w = Vec::new();
+    let data_len = pcm.len() as u32;
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data_len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&6u16.to_le_bytes());
+    w.extend_from_slice(&48_000u32.to_le_bytes());
+    w.extend_from_slice(&(48_000u32 * 18).to_le_bytes());
+    w.extend_from_slice(&18u16.to_le_bytes());
+    w.extend_from_slice(&24u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data_len.to_le_bytes());
+    w.extend_from_slice(&pcm);
+    std::fs::write(&wav, w).unwrap();
+    let reference = dir.path().join("ref.mxf");
+    run_tool(
+        Tool::AsdcpWrap,
+        &[
+            "-L",
+            "-p",
+            "24",
+            "-w",
+            "-m",
+            "51(L,R,C,LFE,Ls,Rs)",
+            "-g",
+            "en",
+            "-a",
+            &asset.to_string(),
+            s(&wav),
+            s(&reference),
+        ],
+    )
+    .unwrap();
+
+    let ours = dir.path().join("ours.mxf");
+    let info = SoundInfo {
+        edit_rate: FrameRate::FPS_24,
+        sample_rate: 48_000,
+        channels: 6,
+        channel_assignment: None,
+        mca: Some(Mca::standard(Soundfield::FiveOne, 6, "en")),
+    };
+    let mut wr = TrackFileWriter::create(
+        &ours,
+        Essence::Sound(info),
+        WriterOptions {
+            asset_id: asset,
+            ..WriterOptions::default()
+        },
+    )
+    .unwrap();
+    for b in &blocks {
+        wr.write_frame(b).unwrap();
+    }
+    wr.finish().unwrap();
+
+    let a = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&reference)]).unwrap());
+    let b = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&ours)]).unwrap());
+    assert_eq!(a, b);
 }

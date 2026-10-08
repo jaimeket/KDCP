@@ -9,6 +9,20 @@ description = "Certificates, RSA/AES, XML canonicalization and XMLDSig."
 
 [dependencies]
 kdcp-core.workspace = true
+thiserror.workspace = true
+rsa.workspace = true
+x509-cert.workspace = true
+der.workspace = true
+spki.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+rand.workspace = true
+base64.workspace = true
+roxmltree.workspace = true
+
+[dev-dependencies]
+roxmltree.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

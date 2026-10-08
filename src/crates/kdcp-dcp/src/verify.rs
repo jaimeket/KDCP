@@ -1,0 +1,408 @@
+//! DCP verification: structure, sizes, hashes, signatures, reel consistency, track files and
+//! JPEG2000 conformance. Produces a report the Player and CLI show (and serialise as JSON).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use kdcp_core::FrameRate;
+use kdcp_j2k::inspect::{dci_violations, parse as parse_j2k};
+use kdcp_j2k::{J2kParams, Profile};
+use kdcp_mxf::{Descriptor, TrackFile};
+use serde::Serialize;
+
+use crate::hash::hash_file;
+use crate::reader::Dcp;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    /// Stable machine-readable code, e.g. `hash-mismatch`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    fn push(&mut self, severity: Severity, code: &'static str, message: impl Into<String>) {
+        self.findings.push(Finding {
+            severity,
+            code,
+            message: message.into(),
+        });
+    }
+
+    pub fn errors(&self) -> impl Iterator<Item = &Finding> {
+        self.findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+    }
+
+    pub fn is_ok(&self) -> bool {
+        self.errors().next().is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Re-hash every file (slow for features, but the only way to catch corruption).
+    pub check_hashes: bool,
+    /// How many picture frames per reel to check against the DCI JPEG2000 profile.
+    pub j2k_frames_per_reel: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            check_hashes: true,
+            j2k_frames_per_reel: 3,
+        }
+    }
+}
+
+pub fn verify(dir: &Path, options: &Options) -> Report {
+    let mut r = Report::default();
+    let dcp = match Dcp::open(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            r.push(Severity::Error, "unreadable", e.to_string());
+            return r;
+        }
+    };
+    if dcp.cpls.is_empty() {
+        r.push(
+            Severity::Error,
+            "no-cpl",
+            "the package has no composition playlist",
+        );
+    }
+    if !dir.join("VOLINDEX.xml").is_file() && !dir.join("VOLINDEX").is_file() {
+        r.push(Severity::Warning, "no-volindex", "VOLINDEX is missing");
+    }
+
+    // Packing lists: files, sizes, hashes, signatures.
+    let mut listed = HashSet::new();
+    for pkl in &dcp.pkls {
+        check_signature(&mut r, "PKL", &pkl.path, &pkl.xml, pkl.signed);
+        for a in &pkl.pkl.assets {
+            listed.insert(a.id);
+            let Some(path) = dcp.assets.get(&a.id) else {
+                r.push(
+                    Severity::Error,
+                    "asset-not-in-assetmap",
+                    format!("PKL asset {} is not in the ASSETMAP", a.id),
+                );
+                continue;
+            };
+            let Ok(meta) = std::fs::metadata(path) else {
+                r.push(
+                    Severity::Error,
+                    "missing-file",
+                    format!("{} is missing", path.display()),
+                );
+                continue;
+            };
+            if meta.len() != a.size {
+                r.push(
+                    Severity::Error,
+                    "size-mismatch",
+                    format!("{}: {} bytes, PKL says {}", name(path), meta.len(), a.size),
+                );
+            }
+            if options.check_hashes {
+                match hash_file(path, |_| {}) {
+                    Ok(h) if h == a.hash => {}
+                    Ok(_) => r.push(
+                        Severity::Error,
+                        "hash-mismatch",
+                        format!("{} does not match its PKL hash", name(path)),
+                    ),
+                    Err(e) => r.push(
+                        Severity::Error,
+                        "unreadable",
+                        format!("{}: {e}", name(path)),
+                    ),
+                }
+            }
+        }
+    }
+
+    // Composition playlists.
+    for cf in &dcp.cpls {
+        let cpl = &cf.cpl;
+        check_signature(&mut r, "CPL", &cf.path, &cf.xml, cf.signed);
+        if !listed.contains(&cpl.id) {
+            r.push(
+                Severity::Error,
+                "cpl-not-in-pkl",
+                format!("CPL {} is not listed in any PKL", cpl.id),
+            );
+        }
+        if cpl.reels.is_empty() {
+            r.push(
+                Severity::Error,
+                "no-reels",
+                format!("CPL {} has no reels", cpl.id),
+            );
+        }
+        let mut edit_rates = HashSet::new();
+        for (i, reel) in cpl.reels.iter().enumerate() {
+            let slots = [
+                reel.picture.as_ref().map(|p| &p.asset),
+                reel.sound.as_ref(),
+                reel.subtitle.as_ref(),
+            ];
+            let assets: Vec<_> = slots.into_iter().flatten().collect();
+            let durations: HashSet<u64> = assets.iter().map(|a| a.duration).collect();
+            if durations.len() > 1 {
+                r.push(
+                    Severity::Error,
+                    "reel-duration-mismatch",
+                    format!(
+                        "reel {}: assets have different durations {durations:?}",
+                        i + 1
+                    ),
+                );
+            }
+            for a in &assets {
+                edit_rates.insert(a.edit_rate);
+                if a.entry_point + a.duration > a.intrinsic_duration {
+                    r.push(
+                        Severity::Error,
+                        "duration-out-of-range",
+                        format!("reel {}: asset {} plays past its end", i + 1, a.id),
+                    );
+                }
+                if a.duration < 24 {
+                    r.push(
+                        Severity::Warning,
+                        "short-reel",
+                        format!("reel {}: asset {} is shorter than one second", i + 1, a.id),
+                    );
+                }
+                check_track_file(&mut r, &dcp, a, i + 1, options);
+            }
+            if let Some(p) = &reel.picture {
+                check_pictures(&mut r, &dcp, p, i + 1, options);
+            }
+        }
+        if edit_rates.len() > 1 {
+            r.push(
+                Severity::Error,
+                "mixed-edit-rates",
+                format!("CPL {} mixes edit rates {edit_rates:?}", cpl.id),
+            );
+        }
+        if !cf.xml.contains("CompositionMetadataAsset") && dcp.standard == crate::Standard::Smpte {
+            r.push(
+                Severity::Warning,
+                "no-bv21-metadata",
+                "CPL has no composition metadata (required by Bv2.1)",
+            );
+        }
+    }
+    if r.findings.is_empty() {
+        r.push(Severity::Info, "ok", "no problems found");
+    }
+    r
+}
+
+fn check_signature(r: &mut Report, what: &str, path: &Path, xml: &str, signed: bool) {
+    if !signed {
+        r.push(
+            Severity::Warning,
+            "unsigned",
+            format!("{what} {} is not signed", name(path)),
+        );
+        return;
+    }
+    if let Err(e) = kdcp_crypto::verify_enveloped(xml) {
+        r.push(
+            Severity::Error,
+            "bad-signature",
+            format!("{what} {}: {e}", name(path)),
+        );
+    }
+}
+
+fn check_track_file(
+    r: &mut Report,
+    dcp: &Dcp,
+    a: &crate::cpl::ReelAsset,
+    reel: usize,
+    _options: &Options,
+) {
+    let Some(path) = dcp.assets.get(&a.id) else {
+        r.push(
+            Severity::Error,
+            "asset-not-in-assetmap",
+            format!("reel {reel}: asset {} is not in the ASSETMAP", a.id),
+        );
+        return;
+    };
+    if path.extension().is_some_and(|e| e == "xml") {
+        return; // Interop subtitle XML: checked with subtitles (Phase 3).
+    }
+    let tf = match TrackFile::open(path) {
+        Ok(tf) => tf,
+        Err(e) => {
+            r.push(Severity::Error, "bad-mxf", format!("{}: {e}", name(path)));
+            return;
+        }
+    };
+    if tf.asset_id() != a.id {
+        r.push(
+            Severity::Error,
+            "asset-id-mismatch",
+            format!(
+                "{}: MXF asset id {} but CPL says {}",
+                name(path),
+                tf.asset_id(),
+                a.id
+            ),
+        );
+    }
+    if tf.duration() != a.intrinsic_duration {
+        r.push(
+            Severity::Error,
+            "intrinsic-duration-mismatch",
+            format!(
+                "{}: MXF has {} edit units, CPL says {}",
+                name(path),
+                tf.duration(),
+                a.intrinsic_duration
+            ),
+        );
+    }
+    if tf.edit_rate() != a.edit_rate {
+        r.push(
+            Severity::Error,
+            "edit-rate-mismatch",
+            format!(
+                "{}: MXF edit rate {:?}, CPL says {:?}",
+                name(path),
+                tf.edit_rate(),
+                a.edit_rate
+            ),
+        );
+    }
+    if tf.key_id() != a.key_id {
+        r.push(
+            Severity::Error,
+            "key-id-mismatch",
+            format!(
+                "{}: MXF key id {:?}, CPL says {:?}",
+                name(path),
+                tf.key_id(),
+                a.key_id
+            ),
+        );
+    }
+}
+
+fn check_pictures(
+    r: &mut Report,
+    dcp: &Dcp,
+    p: &crate::cpl::PictureAsset,
+    reel: usize,
+    options: &Options,
+) {
+    let Some(path) = dcp.assets.get(&p.asset.id) else {
+        return;
+    };
+    let Ok(mut tf) = TrackFile::open(path) else {
+        return;
+    };
+    let Descriptor::Picture {
+        width,
+        height,
+        rsiz,
+    } = tf.descriptor().clone()
+    else {
+        r.push(
+            Severity::Error,
+            "not-picture",
+            format!(
+                "reel {reel}: MainPicture {} is not a picture track",
+                name(path)
+            ),
+        );
+        return;
+    };
+    if (width, height) != p.screen_aspect && !matches!((width, height), (2048, 1080) | (4096, 2160))
+    {
+        r.push(
+            Severity::Info,
+            "screen-aspect",
+            format!(
+                "reel {reel}: ScreenAspectRatio {:?} for a {width}×{height} picture",
+                p.screen_aspect
+            ),
+        );
+    }
+    if tf.key_id().is_some() || options.j2k_frames_per_reel == 0 {
+        return; // can't inspect encrypted frames without a KDM
+    }
+    let profile = if rsiz == 4 {
+        Profile::Cinema4K
+    } else {
+        Profile::Cinema2K
+    };
+    let fps = FrameRate::new(p.asset.edit_rate.0 / p.asset.edit_rate.1.max(1))
+        .unwrap_or(FrameRate::FPS_24);
+    let params = J2kParams {
+        profile,
+        bitrate_mbps: kdcp_j2k::MAX_BITRATE_MBPS,
+        frame_rate: fps,
+    };
+    let n = tf.duration();
+    let samples: Vec<u64> = match options.j2k_frames_per_reel {
+        1 => vec![0],
+        k => (0..k as u64)
+            .map(|i| i * (n.saturating_sub(1)) / (k as u64 - 1))
+            .collect(),
+    };
+    for f in samples {
+        match tf.read_frame(f, None) {
+            Ok(cs) => match parse_j2k(&cs) {
+                Ok(info) => {
+                    for v in dci_violations(&info, &params) {
+                        r.push(
+                            Severity::Error,
+                            "j2k-profile",
+                            format!("{} frame {f}: {v}", name(path)),
+                        );
+                    }
+                }
+                Err(e) => r.push(
+                    Severity::Error,
+                    "bad-j2k",
+                    format!("{} frame {f}: {e}", name(path)),
+                ),
+            },
+            Err(e) => r.push(
+                Severity::Error,
+                "bad-frame",
+                format!("{} frame {f}: {e}", name(path)),
+            ),
+        }
+    }
+}
+
+fn name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}

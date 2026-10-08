@@ -10,7 +10,7 @@ mod params;
 
 pub use kdcp_image::Xyz12Image;
 pub use openjpeg::OpenJpeg;
-pub use params::{J2kParams, Profile};
+pub use params::{J2kParams, MAX_BITRATE_MBPS, Profile};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum Error {

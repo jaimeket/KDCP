@@ -31,6 +31,8 @@ pub const DM_SEGMENT: Ul = ul(0x060e2b34_02530101_0d010101_01014100);
 pub const RGBA_DESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01012900);
 pub const J2K_SUBDESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01015a00);
 pub const WAVE_DESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01014800);
+pub const AUDIO_CHANNEL_LABEL: Ul = ul(0x060e2b34_02530101_0d010101_01016b00);
+pub const SOUNDFIELD_GROUP_LABEL: Ul = ul(0x060e2b34_02530101_0d010101_01016c00);
 pub const CRYPTO_FRAMEWORK: Ul = ul(0x060e2b34_02530101_0d010401_02010000);
 pub const CRYPTO_CONTEXT: Ul = ul(0x060e2b34_02530101_0d010401_02020000);
 
@@ -52,8 +54,9 @@ pub const CIPHER_AES128_CBC: Ul = ul(0x060e2b34_04010107_02090201_01000000);
 pub const MIC_HMAC_SHA1: Ul = ul(0x060e2b34_04010107_02090202_01000000);
 /// SMPTE 429-2 channel assignment: 5.1 (configuration 1).
 pub const CHANNELS_51: Ul = ul(0x060e2b34_0401010b_04020210_03010100);
-/// SMPTE 429-2 channel assignment: 7.1 DS (configuration 4).
-pub const CHANNELS_71DS: Ul = ul(0x060e2b34_0401010b_04020210_03010400);
+/// SMPTE 429-2 channel assignment: Wild Track Format (configuration 4). Bv2.1 requires it,
+/// with MCA labels describing each channel.
+pub const CHANNELS_WILD_TRACK: Ul = ul(0x060e2b34_0401010b_04020210_03010400);
 
 // Essence element keys (frame wrapping). The last four bytes are also the track number.
 pub const ESSENCE_J2K: Ul = ul(0x060e2b34_01020101_0d010301_15010801);
@@ -83,4 +86,11 @@ pub mod dynamic {
     pub const CRYPTO_CIPHER: Ul = ul(0x060e2b34_01010109_02090301_01000000);
     pub const CRYPTO_MIC: Ul = ul(0x060e2b34_01010109_02090302_01000000);
     pub const CRYPTO_KEY_ID: Ul = ul(0x060e2b34_01010109_02090301_02000000);
+    pub const MCA_LABEL_DICTIONARY_ID: Ul = ul(0x060e2b34_0101010e_01030701_01000000);
+    pub const MCA_TAG_SYMBOL: Ul = ul(0x060e2b34_0101010e_01030701_02000000);
+    pub const MCA_TAG_NAME: Ul = ul(0x060e2b34_0101010e_01030701_03000000);
+    pub const MCA_LINK_ID: Ul = ul(0x060e2b34_0101010e_01030701_05000000);
+    pub const SOUNDFIELD_GROUP_LINK_ID: Ul = ul(0x060e2b34_0101010e_01030701_06000000);
+    pub const MCA_CHANNEL_ID: Ul = ul(0x060e2b34_0101010e_0103040a_00000000);
+    pub const RFC5646_SPOKEN_LANGUAGE: Ul = ul(0x060e2b34_0101010d_03010102_03150000);
 }

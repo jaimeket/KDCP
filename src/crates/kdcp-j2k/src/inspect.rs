@@ -145,8 +145,10 @@ pub fn dci_violations(info: &CodestreamInfo, params: &J2kParams) -> Vec<String> 
     if info.layers != 1 {
         v.push(format!("{} quality layers (expected 1)", info.layers));
     }
-    if info.mct {
-        v.push("multiple-component transform must be off for X'Y'Z'".into());
+    if !info.mct {
+        // DCI profile: the irreversible component transform is applied to X'Y'Z' (libdcp's
+        // verifier rejects MCT = 0).
+        v.push("multiple-component transform flag must be 1".into());
     }
     let levels_ok = match profile {
         Profile::Cinema2K => (1..=5).contains(&info.decomposition_levels),

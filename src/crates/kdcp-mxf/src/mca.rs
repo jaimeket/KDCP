@@ -1,0 +1,173 @@
+//! Multichannel Audio labels (SMPTE ST 377-4, ST 429-2 Annex A) for Bv2.1 sound track files.
+
+use crate::ul::Ul;
+
+/// A DCP audio channel label (MCA tag symbol `ch<symbol>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum McaChannel {
+    L,
+    R,
+    C,
+    Lfe,
+    Ls,
+    Rs,
+    Lss,
+    Rss,
+    Lrs,
+    Rrs,
+    Hi,
+    Vin,
+}
+
+impl McaChannel {
+    /// `(symbol, name, dictionary label)` as asdcplib defines them.
+    fn traits(self) -> (&'static str, &'static str, u8) {
+        match self {
+            McaChannel::L => ("L", "Left", 0x01),
+            McaChannel::R => ("R", "Right", 0x02),
+            McaChannel::C => ("C", "Center", 0x03),
+            McaChannel::Lfe => ("LFE", "LFE", 0x04),
+            McaChannel::Ls => ("Ls", "Left Surround", 0x05),
+            McaChannel::Rs => ("Rs", "Right Surround", 0x06),
+            McaChannel::Lss => ("Lss", "Left Side Surround", 0x07),
+            McaChannel::Rss => ("Rss", "Right Side Surround", 0x08),
+            McaChannel::Lrs => ("Lrs", "Left Rear Surround", 0x09),
+            McaChannel::Rrs => ("Rrs", "Right Rear Surround", 0x0a),
+            McaChannel::Hi => ("HI", "Hearing Impaired", 0x0e),
+            McaChannel::Vin => ("VIN", "Visually Impaired-Narrative", 0x0f),
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        self.traits().0
+    }
+
+    pub fn name(self) -> &'static str {
+        self.traits().1
+    }
+
+    pub fn dictionary_id(self) -> Ul {
+        let mut ul = [
+            0x06, 0x0e, 0x2b, 0x34, 0x04, 0x01, 0x01, 0x0d, 0x03, 0x02, 0x01, 0, 0, 0, 0, 0,
+        ];
+        ul[11] = self.traits().2;
+        ul
+    }
+}
+
+/// The soundfield group the channels belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Soundfield {
+    /// `sg51`, "5.1"
+    FiveOne,
+    /// `sg71`, "7.1DS"
+    SevenOneDs,
+}
+
+impl Soundfield {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Soundfield::FiveOne => "51",
+            Soundfield::SevenOneDs => "71",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Soundfield::FiveOne => "5.1",
+            Soundfield::SevenOneDs => "7.1DS",
+        }
+    }
+
+    pub fn dictionary_id(self) -> Ul {
+        let last = match self {
+            Soundfield::FiveOne => 0x01,
+            Soundfield::SevenOneDs => 0x02,
+        };
+        [
+            0x06, 0x0e, 0x2b, 0x34, 0x04, 0x01, 0x01, 0x0d, 0x03, 0x02, 0x02, last, 0, 0, 0, 0,
+        ]
+    }
+
+    /// The standard channel layout (MXF channel order) for this soundfield.
+    pub fn channels(self) -> Vec<McaChannel> {
+        use McaChannel::*;
+        match self {
+            Soundfield::FiveOne => vec![L, R, C, Lfe, Ls, Rs],
+            Soundfield::SevenOneDs => vec![L, R, C, Lfe, Lss, Rss, Hi, Vin, Lrs, Rrs],
+        }
+    }
+
+    /// CPL `MainSoundConfiguration` text, e.g. `51/L,R,C,LFE,Ls,Rs`.
+    pub fn cpl_configuration(self, channels: &[Option<McaChannel>]) -> String {
+        let list: Vec<&str> = channels
+            .iter()
+            .map(|c| c.map_or("-", McaChannel::symbol))
+            .collect();
+        format!("{}/{}", self.symbol(), list.join(","))
+    }
+}
+
+/// MCA labelling for a sound track file: one optional label per MXF channel, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mca {
+    pub soundfield: Soundfield,
+    /// Label for each channel in the file; `None` for unused channels.
+    pub channels: Vec<Option<McaChannel>>,
+    /// RFC 5646 spoken language, e.g. `en-US`.
+    pub language: String,
+}
+
+impl Mca {
+    /// The usual layout: e.g. 5.1 in a 6-channel file, or 5.1 + HI/VI in 8 channels.
+    pub fn standard(soundfield: Soundfield, channel_count: usize, language: &str) -> Self {
+        let mut channels: Vec<Option<McaChannel>> =
+            soundfield.channels().into_iter().map(Some).collect();
+        if soundfield == Soundfield::FiveOne && channel_count >= 8 {
+            channels.extend([Some(McaChannel::Hi), Some(McaChannel::Vin)]);
+        }
+        channels.resize(channel_count, None);
+        Mca {
+            soundfield,
+            channels,
+            language: language.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictionary_ids_match_asdcplib() {
+        // From asdcp-wrap -m "51(L,R,C,LFE,Ls,Rs)" output.
+        assert_eq!(
+            McaChannel::L.dictionary_id()[8..12],
+            [0x03, 0x02, 0x01, 0x01]
+        );
+        assert_eq!(
+            McaChannel::Rs.dictionary_id()[8..12],
+            [0x03, 0x02, 0x01, 0x06]
+        );
+        assert_eq!(
+            Soundfield::FiveOne.dictionary_id()[8..12],
+            [0x03, 0x02, 0x02, 0x01]
+        );
+    }
+
+    #[test]
+    fn standard_layouts_and_cpl_text() {
+        let m = Mca::standard(Soundfield::FiveOne, 8, "en-US");
+        assert_eq!(m.channels.len(), 8);
+        assert_eq!(
+            m.soundfield.cpl_configuration(&m.channels),
+            "51/L,R,C,LFE,Ls,Rs,HI,VIN"
+        );
+        let m = Mca::standard(Soundfield::FiveOne, 16, "en");
+        assert_eq!(
+            m.soundfield.cpl_configuration(&m.channels[..9]),
+            "51/L,R,C,LFE,Ls,Rs,HI,VIN,-"
+        );
+    }
+}

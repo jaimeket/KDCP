@@ -112,6 +112,7 @@ fn sound_round_trip_uses_constant_index() {
         sample_rate: 48_000,
         channels: 6,
         channel_assignment: Some(ul::CHANNELS_51),
+        mca: None,
     };
     let mut w =
         TrackFileWriter::create(&path, Essence::Sound(info), WriterOptions::default()).unwrap();

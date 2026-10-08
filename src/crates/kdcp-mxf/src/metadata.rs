@@ -34,6 +34,7 @@ pub enum DescriptorInfo {
         channels: u32,
         bits: u32,
         channel_assignment: Option<Ul>,
+        mca: Option<crate::mca::Mca>,
     },
 }
 
@@ -426,9 +427,28 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             channels,
             bits,
             channel_assignment,
+            mca,
         } => {
             let block_align = channels * bits.div_ceil(8);
+            // MCA: one soundfield group set plus one set per labelled channel.
+            let group_id = id();
+            let group_link = id();
+            let labelled: Vec<(u32, crate::mca::McaChannel, Uuid)> = mca
+                .iter()
+                .flat_map(|m| m.channels.iter().enumerate())
+                .filter_map(|(i, c)| c.map(|c| (i as u32 + 1, c, id())))
+                .collect();
             let mut s = LocalSet::new(ul::WAVE_DESCRIPTOR, descriptor_id, &mut primer);
+            if mca.is_some() {
+                let subs: Vec<Uuid> = std::iter::once(group_id)
+                    .chain(labelled.iter().map(|l| l.2))
+                    .collect();
+                s.prop(
+                    &mut primer,
+                    Prop::Dynamic(dynamic::SUB_DESCRIPTORS),
+                    &refs(&subs),
+                );
+            }
             file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
             s.prop(
                 &mut primer,
@@ -444,6 +464,53 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
                 s.prop(&mut primer, p::CHANNEL_ASSIGNMENT, assignment);
             }
             s.finish(&mut sets);
+
+            if let Some(m) = mca {
+                let d = Prop::Dynamic;
+                let language = m.language.as_bytes();
+                let mut s = LocalSet::new(ul::SOUNDFIELD_GROUP_LABEL, group_id, &mut primer);
+                s.prop(
+                    &mut primer,
+                    d(dynamic::MCA_LABEL_DICTIONARY_ID),
+                    &m.soundfield.dictionary_id(),
+                )
+                .prop(&mut primer, d(dynamic::MCA_LINK_ID), group_link.as_bytes())
+                .prop(
+                    &mut primer,
+                    d(dynamic::MCA_TAG_SYMBOL),
+                    &utf16(&format!("sg{}", m.soundfield.symbol())),
+                )
+                .prop(
+                    &mut primer,
+                    d(dynamic::MCA_TAG_NAME),
+                    &utf16(m.soundfield.name()),
+                )
+                .prop(&mut primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), language);
+                s.finish(&mut sets);
+                for (channel_id, ch, instance) in &labelled {
+                    let mut s = LocalSet::new(ul::AUDIO_CHANNEL_LABEL, *instance, &mut primer);
+                    s.prop(
+                        &mut primer,
+                        d(dynamic::MCA_LABEL_DICTIONARY_ID),
+                        &ch.dictionary_id(),
+                    )
+                    .prop(&mut primer, d(dynamic::MCA_LINK_ID), id().as_bytes())
+                    .prop(
+                        &mut primer,
+                        d(dynamic::MCA_TAG_SYMBOL),
+                        &utf16(&format!("ch{}", ch.symbol())),
+                    )
+                    .prop(&mut primer, d(dynamic::MCA_TAG_NAME), &utf16(ch.name()))
+                    .prop(&mut primer, d(dynamic::MCA_CHANNEL_ID), &u32v(*channel_id))
+                    .prop(&mut primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), language)
+                    .prop(
+                        &mut primer,
+                        d(dynamic::SOUNDFIELD_GROUP_LINK_ID),
+                        group_link.as_bytes(),
+                    );
+                    s.finish(&mut sets);
+                }
+            }
         }
     }
 
