@@ -138,14 +138,23 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   Rust JPEG2000 encoder, GPU DWT via wgpu, and remote encode servers.
 
 ### 2.5 Branding (from `./image`, supplied by the user)
-**Source files** (repo root `image/`). In Phase 0, copy them to `src/assets/brand/`. Treat
-`image/` as the original and don't edit it.
-- `image/logo.svg`: the full logo, 4351×4351. It's the black KDCP mark on a yellow circle. Use
-  it for the **app icon** (`.icns`), the About dialog, and the splash/empty states.
-- `image/logo-simple.svg`: the mark only, 3118×3601, black `#1A171B` on transparent. Use it for
-  the **header bar glyph** and other small in-UI uses. On dark UI, recolour its fill to yellow
-  or white at render time; it must never be black on black.
-- `image/color.md`: the palette.
+**Source files** (repo root `image/`). Copy them to `src/assets/brand/` and treat `image/` as
+the original; don't edit it. There are **two identities**, and they must not be mixed up:
+
+| Identity | Source file | Copy in `src/assets/brand/` | Use for |
+|---|---|---|---|
+| **KDCP, the app** | `image/Icon Logo KDCP.svg` (13280×13280: black KDCP mark on a yellow rounded square) | `kdcp-icon.svg` (no spaces in the name) | The **app icon** everywhere macOS shows it: Dock, Finder/Applications, ⌘-Tab, Launchpad, the window icon, the `.dmg` volume icon, notifications. Also KDCP's own in-app identity: the header-bar glyph and empty states. |
+| **Ketcom, the creator** | `image/logo.svg` (black mark on a yellow circle) and `image/logo-simple.svg` (mark only, black on transparent) | `logo.svg`, `logo-simple.svg` (already copied) | **Creator credit only:** the About dialog ("KDCP by Ketcom"), the credits/licences page, the splash screen's "made by" line, the `.dmg` background credit, and the README/website. **Never** the app icon. |
+
+- `image/color.md`: the palette (shared by both identities).
+- **KDCP mark** (`src/assets/brand/kdcp-mark.svg`): the black path from `kdcp-icon.svg` on a
+  transparent background, cropped to its bounds. We generate it from the icon (`cargo xtask
+  icons`) and never edit it by hand. It's for small in-UI uses (header glyph, toolbar,
+  favicon-sized spots). On dark UI, recolour its fill to `#EFC041` or white at render time;
+  it must never be black on black.
+- **Current state of the code (2026-10-08):** the Phase 0 shell still uses the Ketcom
+  `logo.svg` as the window icon and empty-state logo, and `logo-simple.svg` as the header
+  glyph. Switching these to the KDCP icon and mark is the first Phase 3 task.
 
 **Brand palette:**
 
@@ -175,17 +184,25 @@ the default and the only one required for v1):
   pass WCAG AA. A unit test in `kdcp-ui::theme` enforces 4.5:1 for text. Status colours are
   checked on base backgrounds only, because selected rows use normal text colours. Faint
   (disabled) text must reach 3:1.
-- **Header bar:** on the left, the `logo-simple` glyph tinted `#EFC041` at 20 px, then the
+- **Header bar:** on the left, the **KDCP mark** (`kdcp-mark.svg`) tinted `#EFC041` at 20 px, then the
   wordmark "KDCP" in Inter SemiBold, white. In the centre, the four **mode tabs** (§7.0); the
   active tab gets a yellow underline. On the right, the job progress mini-indicator.
 
 **Icon pipeline (`cargo xtask icons`):**
-1. Rasterise `logo.svg` with the `resvg` crate at 16, 32, 64, 128, 256, 512 and 1024 px (plus
-   @2x).
-2. Build `KDCP.icns` with `iconutil`.
-3. Also emit a 256 px PNG embedded as the eframe window icon (`include_bytes!`).
-4. Rasterise `logo-simple.svg` to an egui texture at runtime with `resvg`, tinted by the token
-   colour.
+1. Source: **`kdcp-icon.svg`** (the KDCP app icon). Never use the Ketcom logo here.
+2. **Apple icon grid:** the source is full-bleed (the rounded square fills the canvas).
+   - macOS 11+ app icons put the rounded square at 824×824 inside a 1024×1024 canvas (about
+     100 px transparent margin), so full-bleed icons look oversized in the Dock.
+   - Scale the artwork to 80.5% and centre it on a transparent canvas before rasterising.
+   - Keep the yellow square as-is; add no extra shadow unless the user asks.
+3. Rasterise with `resvg` at 16, 32, 64, 128, 256, 512 and 1024 px (`icon_16x16.png` …
+   `icon_512x512@2x.png` in an `.iconset`), then build `KDCP.icns` with `iconutil -c icns`.
+4. Emit a 256 px PNG (same grid) embedded as the eframe window icon (`include_bytes!`), and a
+   `.dmg` volume icon from the same `.icns`.
+5. Generate `kdcp-mark.svg` (see above) for in-UI use, rasterised at runtime with `resvg` and
+   tinted by the token colour.
+6. The About dialog renders the Ketcom `logo.svg` at runtime (`resvg`); it isn't part of the
+   icon set.
 
 Commit the generated icons to `src/assets/brand/generated/` so builds don't need the xtask.
 
@@ -351,7 +368,7 @@ src/
 ├── LICENSE                    # MIT, © Ketcom
 ├── README.md
 ├── assets/
-│   ├── brand/                 # logo.svg, logo-simple.svg, colors (copied from ../image), generated/ icons
+│   ├── brand/                 # kdcp-icon.svg (app icon), kdcp-mark.svg (in-UI glyph), logo.svg + logo-simple.svg (Ketcom, About only), color.md, generated/ icons
 │   ├── fonts/                 # Inter, JetBrains Mono (OFL)
 │   └── icons/                 # UI icons (Lucide, ISC licence, MIT-compatible)
 ├── crates/
@@ -881,6 +898,19 @@ first playable DCP.
 - [ ] `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
       (font embedded) into a timed-text MXF, or Interop XML + font. Burn-in rendering into the
       RGB image before XYZ conversion.
+- [ ] Branding switch (small, do first): copy `image/Icon Logo KDCP.svg` to
+      `src/assets/brand/kdcp-icon.svg`. Add `xtask icons` (§2.5 pipeline) to generate
+      `kdcp-mark.svg`, the `.iconset`/`KDCP.icns` and the 256 px window icon.
+  - In `kdcp-ui::brand`: the window icon comes from `kdcp-icon.svg` (Apple grid), the header
+    glyph from `kdcp-mark.svg`, and `empty_state` shows the KDCP icon.
+  - Keep `logo.svg` / `logo-simple.svg` only for the About dialog and credits (stubbed in
+    Phase 4).
+  - Update the brand unit tests to match.
+- [ ] Markers: always write FFOC (offset 1, first reel) and LFOC (last frame, last reel).
+      For `content_kind = feature`, require FFEC and FFMC (Bv2.1; dcpverify errors without
+      them). Expose them in the project model.
+- [ ] Sound MXFs carry MCA labels (`kdcp_mxf::mca::Mca`) matching the CPL
+      `MainSoundConfiguration`.
 - [ ] CLI in `apps/kdcp` (clap subcommands; no subcommand means GUI): the commands from §7.6
       (`new`, `add`, `set`, `make`, `verify`, `info`).
 - [ ] An end-to-end test (`#[ignore]` by default because it is slow; run in CI nightly):
@@ -908,6 +938,9 @@ first playable DCP.
     headers, tab bar, table, timecode field, toggle, colour swatch, and a matrix grid (for
     audio mapping).
   - Dock layout and a monitor panel (a wgpu texture upload from RGB frames).
+- [ ] About dialog (app menu ▸ About KDCP): KDCP icon and version at the top. Below it,
+      "by Ketcom" with the Ketcom `logo.svg`, licence (MIT), and third-party credits from
+      `ATTRIBUTION.md`.
 - [ ] `kdcp-ui` shell pieces: the `Mode` trait, `AppContext`, `NavRequest`, the header bar with
       mode tabs and ⌘1–⌘4, the jobs mini-indicator, the status bar, a shared Preferences dialog,
       and the log viewer.
@@ -1039,7 +1072,9 @@ first playable DCP.
       resumes.
 - [ ] Mode flows: Editor → Make DCP → Play (Player mode) → Make KDM (KDM mode), all in one
       window with no lost state when switching back to Editor.
-- [ ] Branding: the icon shows correctly in Finder, the Dock and ⌘-Tab. The header logo is
+- [ ] Branding: the **KDCP icon** (`kdcp-icon.svg`, Apple grid) shows correctly in Finder, the
+      Dock, ⌘-Tab, Launchpad and the `.dmg`. The Ketcom logo appears only in About and
+      credits. The header logo is
       yellow on the dark background. No blue accents are left over from FilmCraft.
 - [ ] Cancel and resume a Make DCP: the cache is reused.
 
@@ -1097,6 +1132,7 @@ first playable DCP.
 | 2026-10-08 | JPEG2000 MCT = 1 (ICT on) | DCI profile; libdcp verifier rejects MCT = 0 (corrects plan §4) |
 | 2026-10-08 | Interop writing deferred to Phase 7 | SMPTE first (user decision); reader already tolerates Interop |
 | 2026-10-08 | Three independent oracles: ClairMeta, libdcp dcpverify, asdcplib | Each caught bugs the others missed (e.g. MCT only by dcpverify) |
+| 2026-10-08 | Two identities: `Icon Logo KDCP.svg` is the app icon (Dock, Finder, window, header mark); Ketcom `logo.svg` is for About and credits only | User decision: Ketcom is the creator, KDCP is the product |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
 ## 14. Progress log
@@ -1160,3 +1196,8 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Next:** Phase 3 (project model, transcode pipeline, CLI). It should reuse
     `kdcp_testkit::dcp::build_test_dcp`'s wiring as the template for `kdcp-pipeline`'s
     final stage.
+- 2026-10-08 — Plan updated: the user added `image/Icon Logo KDCP.svg` as the app icon. The
+  Ketcom `logo.svg` is now for About and credits only (§2.5). The code still uses the Ketcom
+  logo for the window icon and header; switching it is the first Phase 3 task. Also added
+  the Phase 3 marker (FFOC/LFOC, FFEC/FFMC) and MCA tasks that an earlier edit had silently
+  missed.
