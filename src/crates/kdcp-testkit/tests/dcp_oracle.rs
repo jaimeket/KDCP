@@ -18,13 +18,15 @@ fn signer() -> Signer {
 const TITLE: &str = "KDCP-TEST_TST-1_F_EN-XX_US-NR_51_2K_KET_20261008_KET_SMPTE_OV";
 
 /// Every DCP-level oracle runs with both JPEG2000 encoders.
-const ENCODERS: [(&str, &dyn kdcp_j2k::J2kEncoder); 2] = [
-    ("openjpeg", &kdcp_j2k::OpenJpeg),
-    ("native", &kdcp_j2k::native::NativeEncoder),
-];
+fn encoders() -> Vec<(&'static str, Box<dyn kdcp_j2k::J2kEncoder>)> {
+    vec![
+        ("openjpeg", Box::new(kdcp_j2k::OpenJpeg)),
+        ("native", Box::new(kdcp_j2k::native::NativeEncoder::new())),
+    ]
+}
 
 fn build(dir: &Path, encrypt: bool, signer: &Signer) {
-    build_with(dir, encrypt, signer, ENCODERS[0].1);
+    build_with(dir, encrypt, signer, &kdcp_j2k::OpenJpeg);
 }
 
 fn build_with(dir: &Path, encrypt: bool, signer: &Signer, encoder: &dyn kdcp_j2k::J2kEncoder) {
@@ -50,10 +52,10 @@ fn codes(report: &kdcp_dcp::verify::Report, severity: Severity) -> Vec<&'static 
 #[test]
 fn our_verifier_passes_plain_and_encrypted() {
     let s = signer();
-    for (enc_name, enc) in ENCODERS {
+    for (enc_name, enc) in encoders() {
         for encrypt in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            build_with(dir.path(), encrypt, &s, enc);
+            build_with(dir.path(), encrypt, &s, enc.as_ref());
             let report = verify(dir.path(), &Options::default());
             assert!(
                 report.is_ok(),
@@ -116,54 +118,55 @@ fn clairmeta_reports_no_errors_or_warnings() {
         return;
     }
     let s = signer();
-    for ((enc_name, enc), encrypt) in ENCODERS.iter().flat_map(|e| [(e, false), (e, true)]) {
-        let dir = tempfile::tempdir().unwrap();
-        let dcp = dir.path().join("DCP");
-        build_with(&dcp, encrypt, &s, *enc);
-        let out = run_tool(
-            Tool::ClairMeta,
-            &[
-                "check",
-                "-type",
-                "dcp",
-                "-format",
-                "json",
-                dcp.to_str().unwrap(),
-            ],
-        )
-        .unwrap();
-        let json_start = out.find('{').expect("JSON report");
-        let report: serde_json::Value = serde_json::from_str(&out[json_start..]).unwrap();
-        let problems: Vec<String> = report["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|c| c["errors"].as_array().cloned().unwrap_or_default())
-            .filter(|e| matches!(e["criticality"].as_str(), Some("ERROR" | "WARNING")))
-            .map(|e| e["message"].to_string())
-            .collect();
-        assert!(
-            report["valid"].as_bool().unwrap(),
-            "{enc_name} encrypt={encrypt}: {problems:#?}"
-        );
-        assert!(
-            problems.is_empty(),
-            "{enc_name} encrypt={encrypt}: {problems:#?}"
-        );
+    for (enc_name, enc) in encoders() {
+        for encrypt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let dcp = dir.path().join("DCP");
+            build_with(&dcp, encrypt, &s, enc.as_ref());
+            let out = run_tool(
+                Tool::ClairMeta,
+                &[
+                    "check",
+                    "-type",
+                    "dcp",
+                    "-format",
+                    "json",
+                    dcp.to_str().unwrap(),
+                ],
+            )
+            .unwrap();
+            let json_start = out.find('{').expect("JSON report");
+            let report: serde_json::Value = serde_json::from_str(&out[json_start..]).unwrap();
+            let problems: Vec<String> = report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|c| c["errors"].as_array().cloned().unwrap_or_default())
+                .filter(|e| matches!(e["criticality"].as_str(), Some("ERROR" | "WARNING")))
+                .map(|e| e["message"].to_string())
+                .collect();
+            assert!(
+                report["valid"].as_bool().unwrap(),
+                "{enc_name} encrypt={encrypt}: {problems:#?}"
+            );
+            assert!(
+                problems.is_empty(),
+                "{enc_name} encrypt={encrypt}: {problems:#?}"
+            );
+        }
     }
 }
 
-/// libdcp's verifier (DCP-o-matic) must print no errors, warnings or notes at all.
 #[test]
 fn dcpverify_reports_nothing() {
     if require(Tool::DcpVerify).is_none() {
         return;
     }
     let s = signer();
-    for (enc_name, enc) in ENCODERS {
+    for (enc_name, enc) in encoders() {
         for encrypt in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            build_with(dir.path(), encrypt, &s, enc);
+            build_with(dir.path(), encrypt, &s, enc.as_ref());
             let out = run_tool(Tool::DcpVerify, &["-q", dir.path().to_str().unwrap()]).unwrap();
             assert!(
                 out.trim().is_empty(),

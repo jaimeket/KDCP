@@ -960,7 +960,8 @@ step, benchmarks, findings, "resume here"). Update it after every step.
     - Every frame decodes in OpenJPEG.
     - Our inspector, dcpverify and ClairMeta are clean on DCPs made with it.
     - PSNR is within 0.3 dB of OpenJPEG at the same byte budget.
-- [ ] **2.5c Native CPU encoder, speed.** SIMD (NEON via `std::arch` or portable SIMD
+- [~] **2.5c Native CPU encoder, speed.** Parity with OpenJPEG reached 2026-10-08 (17.6 vs
+      about 18 fps). The ≥2× CPU target is deferred in favour of GPU Tier-1; see GPUa.md. SIMD (NEON via `std::arch` or portable SIMD
       wrappers) for DWT and quantisation, a cache-friendly Tier-1, and code-block-level
       parallelism inside a frame (so even one frame uses all cores, which the Player's
       export path and previews need). Profile per stage (`cargo bench`, Instruments).

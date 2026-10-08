@@ -107,7 +107,7 @@ impl MqEncoder {
         self.buf.len() - 1
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn encode(&mut self, cx: usize, d: u8) {
         let ctx = &mut self.ctx[cx];
         let (qe, nmps, nlps, switch) = QE[ctx.index as usize];
@@ -139,17 +139,19 @@ impl MqEncoder {
         }
     }
 
-    #[inline]
+    /// RENORME, shifting several bits at a time: A needs `lz` shifts to get bit 15 set, done
+    /// in chunks that stop at each byte boundary (CT reaching 0).
+    #[inline(always)]
     fn renorm(&mut self) {
-        loop {
-            self.a <<= 1;
-            self.c <<= 1;
-            self.ct -= 1;
+        let mut n = self.a.leading_zeros() - 16;
+        while n > 0 {
+            let s = n.min(self.ct);
+            self.a <<= s;
+            self.c <<= s;
+            self.ct -= s;
+            n -= s;
             if self.ct == 0 {
                 self.byte_out();
-            }
-            if self.a & 0x8000 != 0 {
-                break;
             }
         }
     }

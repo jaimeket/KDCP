@@ -101,13 +101,116 @@ pub fn inverse_1d(y: &[f32], out: &mut [f32]) {
 }
 
 /// `levels` decompositions of a `w × h` row-major plane, in place.
+///
+/// The vertical transform lifts whole rows at a time (contiguous memory, auto-vectorised);
+/// the horizontal transform lifts each row in place. Same maths as [`forward_1d`].
 pub fn forward_2d(plane: &mut [f32], w: usize, h: usize, levels: u32) {
+    let (mut cw, mut ch) = (w, h);
+    let mut tmp = vec![0f32; w * h.div_ceil(1).max(1)];
+    let mut row_tmp = vec![0f32; w];
+    for _ in 0..levels {
+        if ch > 1 {
+            vertical(plane, w, cw, ch, &mut tmp);
+        }
+        if cw > 1 {
+            for y in 0..ch {
+                horizontal(&mut plane[y * w..y * w + cw], &mut row_tmp[..cw]);
+            }
+        }
+        cw = cw.div_ceil(2);
+        ch = ch.div_ceil(2);
+    }
+}
+
+/// One lifting step over rows `start, start+2, …` of a `cw × ch` region with row `stride`.
+fn lift_rows(plane: &mut [f32], stride: usize, cw: usize, ch: usize, start: usize, c: f32) {
+    let mut i = start;
+    while i < ch {
+        // Symmetric extension: row −1 = row 1, row ch = row ch−2.
+        let up = if i == 0 { 1 } else { i - 1 };
+        let down = if i + 1 >= ch { ch - 2 } else { i + 1 };
+        let (head, tail) = plane.split_at_mut(i * stride);
+        let (row, rest) = tail.split_at_mut(stride);
+        let pick = |r: usize| -> &[f32] {
+            if r < i {
+                &head[r * stride..r * stride + cw]
+            } else {
+                &rest[(r - i - 1) * stride..(r - i - 1) * stride + cw]
+            }
+        };
+        let (a, b) = (pick(up), pick(down));
+        for ((t, &x), &y) in row[..cw].iter_mut().zip(a).zip(b) {
+            *t += c * (x + y);
+        }
+        i += 2;
+    }
+}
+
+fn vertical(plane: &mut [f32], stride: usize, cw: usize, ch: usize, tmp: &mut [f32]) {
+    lift_rows(plane, stride, cw, ch, 1, ALPHA);
+    lift_rows(plane, stride, cw, ch, 0, BETA);
+    lift_rows(plane, stride, cw, ch, 1, GAMMA);
+    lift_rows(plane, stride, cw, ch, 0, DELTA);
+    // Scale and de-interleave: even rows (low-pass) to the top, odd rows (high-pass) below.
+    let lows = ch.div_ceil(2);
+    for i in 0..ch {
+        let (dst, scale) = if i % 2 == 0 {
+            (i / 2, 1.0 / K)
+        } else {
+            (lows + i / 2, K / 2.0)
+        };
+        let src = &plane[i * stride..i * stride + cw];
+        for (d, &v) in tmp[dst * cw..dst * cw + cw].iter_mut().zip(src) {
+            *d = v * scale;
+        }
+    }
+    for i in 0..ch {
+        plane[i * stride..i * stride + cw].copy_from_slice(&tmp[i * cw..i * cw + cw]);
+    }
+}
+
+/// One lifting step over the odd (`start = 1`) or even (`start = 0`) samples of a row.
+#[inline]
+fn lift_row(r: &mut [f32], start: usize, c: f32) {
+    let n = r.len();
+    let mut i = start;
+    if i == 0 {
+        r[0] += c * (r[1] + r[1]); // x[−1] = x[1]
+        i = 2;
+    }
+    while i + 1 < n {
+        r[i] += c * (r[i - 1] + r[i + 1]);
+        i += 2;
+    }
+    if i < n {
+        r[i] += c * (r[i - 1] + r[i - 1]); // x[n] = x[n−2]
+    }
+}
+
+fn horizontal(row: &mut [f32], tmp: &mut [f32]) {
+    lift_row(row, 1, ALPHA);
+    lift_row(row, 0, BETA);
+    lift_row(row, 1, GAMMA);
+    lift_row(row, 0, DELTA);
+    let n = row.len();
+    let lows = n.div_ceil(2);
+    for i in 0..n {
+        if i % 2 == 0 {
+            tmp[i / 2] = row[i] / K;
+        } else {
+            tmp[lows + i / 2] = row[i] * (K / 2.0);
+        }
+    }
+    row.copy_from_slice(&tmp[..n]);
+}
+
+/// The straightforward column-by-column version, kept as the reference for tests.
+#[cfg(test)]
+pub fn forward_2d_reference(plane: &mut [f32], w: usize, h: usize, levels: u32) {
     let (mut cw, mut ch) = (w, h);
     let mut line = vec![0f32; w.max(h)];
     let mut tmp = vec![0f32; w.max(h)];
     for _ in 0..levels {
-        // Vertical transform of each column, then horizontal of each row (order doesn't
-        // change the result for separable lifting; this matches the usual layout).
         if ch > 1 {
             for x in 0..cw {
                 for y in 0..ch {
@@ -147,6 +250,32 @@ mod tests {
             inverse_1d(&y, &mut back);
             for (a, b) in orig.iter().zip(&back) {
                 assert!((a - b).abs() < 1e-3, "n={n}: {orig:?} vs {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_2d_matches_reference() {
+        for (w, h, levels) in [
+            (64, 48, 3),
+            (97, 61, 5),
+            (2, 2, 1),
+            (33, 2, 2),
+            (2, 33, 2),
+            (256, 120, 5),
+        ] {
+            let orig: Vec<f32> = (0..w * h)
+                .map(|i| ((i * 7919 + 13) % 4096) as f32 - 2048.0)
+                .collect();
+            let mut a = orig.clone();
+            let mut b = orig.clone();
+            forward_2d(&mut a, w, h, levels);
+            forward_2d_reference(&mut b, w, h, levels);
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert!(
+                    (x - y).abs() <= 1e-3 * (1.0 + y.abs()),
+                    "{w}×{h} L{levels} at {i}: {x} vs {y}"
+                );
             }
         }
     }

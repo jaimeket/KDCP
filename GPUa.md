@@ -11,13 +11,13 @@
 |---|---|---|
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
-| 2.5c Native CPU encoder: speed | not started | |
+| 2.5c Native CPU encoder: speed | **parity reached 2026-10-08; rest deferred** | 9.7 → 17.6 fps (OpenJPEG about 18). The ≥2× CPU target is deferred: GPU Tier-1 is the main lever (see Decisions) |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
 | 2.5e GPU Tier-1 | not started | |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** 2.5c (native speed). **Next action:** see "Resume here" at the bottom.
+**Current step:** 2.5d (GPU front end), then 2.5e (GPU Tier-1). **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
@@ -56,6 +56,11 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-08 | **native** (2.5b, unoptimised) | ToS | 2K Scope | 150 | **9.7** | 750/759 KB, **PSNR 66.04 dB** (OpenJPEG 66.11), 0 violations |
 | 2026-10-08 | **native** (2.5b, unoptimised) | ToS upscaled | 4K Scope | 250 | **3.1** | 1251/1264 KB, PSNR 67.69 dB (OpenJPEG 67.77), 0 violations |
 
+| 2026-10-08 | native + row-wise DWT | ToS | 2K Scope | 150 | 10.8 | identical output |
+| 2026-10-08 | native + fast Tier-1 (flag words, LUT contexts, multi-bit MQ renorm) | ToS | 2K Scope | 150 | 14.1 | byte-identical codewords to the reference T1 |
+| 2026-10-08 | native + early stop (bound only) | ToS | 2K Scope | 150 | 14.5 | PSNR 66.03 (lossless vs full) |
+| 2026-10-08 | **native + early stop (bound ∧ decay 0.25, margin 0.5)**, the current default | ToS | 2K Scope | 150 | **17.6** | PSNR 65.93 (−0.11 vs full native, −0.18 vs OpenJPEG). Measured while a 20 GB download/unzip was running |
+
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
 PSNR is X'Y'Z' 12-bit (peak 4095), our decode vs the encoder input.
@@ -75,6 +80,11 @@ waits):
   GPU via wgpu/WGSL on Metal.
 - 2026-10-08: HTJ2K (Part 15) is not allowed (DCI requires Part 1).
 - 2026-10-08: Speed targets rescaled to the real-footage baseline (see Targets).
+- 2026-10-08: **2.5c stops at OpenJPEG parity; 2.5d/e (GPU) next.** On CPU, Tier-1 is about
+  77% of native time. The remaining CPU wins are micro-optimisations worth tens of percent;
+  the 3× goal needs the GPU. CPU tuning can resume later (ideas listed under Resume here).
+- 2026-10-08: **Early stop defaults: margin 0.5 × previous-frame λ, decay 0.25** (env overrides
+  `KDCP_J2K_SKIP_MARGIN`, `KDCP_J2K_DECAY`; `KDCP_J2K_STATS=1` prints per-frame stats).
 - 2026-10-08: `-mcpu=apple-m1` for vendored C, set in `src/.cargo/config.toml`. It's the
   baseline ISA for all Apple Silicon, so it's safe to ship.
 - 2026-10-08: Test media lives on the user's external drive at
@@ -84,6 +94,20 @@ waits):
 
 ## Findings / gotchas
 
+- **Rate control discards about 47% of coded bytes at 150 Mbit/s** (about 11% at 250). Early
+  stopping is worth most at lower bitrates.
+- **Early-stop rules:**
+  - Stopping on the slope of cleanup passes alone is **wrong**: a cleanup pass with no new
+    significance has zero gain, while later refinement passes still matter (it collapsed to
+    30–47 dB).
+  - The sound rule is an upper bound: remaining distortion ÷ this plane's bytes. It's
+    lossless but rarely fires (+5%).
+  - The bound combined with a decay prediction (next plane slope ≈ 0.25 × this plane's)
+    gives +25% for about 0.1 dB.
+  - A plane's *average* slope can hide an early pass that rate control would keep, which is
+    the source of that 0.1 dB.
+- Refinement passes can have **negative** distortion gain (the new reconstruction point can be
+  further from the value than the old midpoint). Don't treat "gain ≤ 0" as "done".
 - **9/7 normalisation used by real decoders:** low-pass × 1/K, **high-pass × K/2** (OpenJPEG's
   inverse uses × 2/K). With × K (my first reading of Annex F) everything decoded, but edges
   and detail came back about 2× too strong (27 dB). Found by decoding flat/ramp images;
@@ -146,7 +170,27 @@ waits):
 
 ## Resume here
 
-**2.5b is done.** Next, 2.5c (make `native` faster than OpenJPEG on CPU). Ideas, in expected
+**2.5b is done; 2.5c reached parity (17.6 vs about 18 fps).** **Next: 2.5d, the GPU front end.**
+1. Add `wgpu` to `kdcp-j2k` behind a `gpu` cargo feature (default on for macOS).
+   `kdcp_j2k::gpu::GpuContext` holds the device/queue and compiled pipelines, created once.
+2. WGSL kernels:
+   - Upload of interleaved u16 X'Y'Z' → DC shift + ICT into 3 f32 planes.
+   - Vertical and horizontal 9/7 lifting per level (same maths as `dwt.rs`, K/2 high-pass).
+   - Quantisation (÷Δ per band) into code-block-ordered buffers for Tier-1.
+3. Test: GPU coefficients must equal the CPU `forward_2d` within 1e-3 relative (float order
+   differs), and the end-to-end codestream (GPU front end + CPU T1) must decode in OpenJPEG
+   with PSNR within 0.05 dB of CPU native.
+4. Bench `--encoders gpu-hybrid`, then go to 2.5e (Tier-1 in WGSL: one invocation per
+   code-block first; must be byte-identical to `t1::encode_block` with `stop_below = None`).
+
+**Deferred CPU ideas (2.5c leftovers):**
+- Distortion via a LUT (OpenJPEG nmsedec-style) instead of f64 maths per coefficient.
+- Fixed-point magnitudes (drop `absval`), and skipping all-zero stripes quickly.
+- Within-frame code-block parallelism for single-frame latency.
+
+The old step list is kept below for reference.
+
+ Ideas, in expected
 order of payoff; profile first (`sample` on `bench_encoders --encoders native --repeat 6`):
 1. **Packet assembly is O(blocks × packets).** `assemble_tile_parts` scans every block for
    every precinct-band, and rate control can call it several times. Index blocks by

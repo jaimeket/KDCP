@@ -38,8 +38,9 @@ fn main() -> anyhow::Result<()> {
     let frames = args.get(1).and_then(|f| f.parse().ok()).unwrap_or(48);
     let encrypt = args.iter().any(|a| a == "--encrypt");
     let native = args.iter().any(|a| a == "--native");
+    let native_encoder = kdcp_j2k::native::NativeEncoder::new();
     let encoder: &dyn kdcp_j2k::J2kEncoder = if native {
-        &kdcp_j2k::native::NativeEncoder
+        &native_encoder
     } else {
         &kdcp_j2k::OpenJpeg
     };

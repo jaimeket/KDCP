@@ -4,8 +4,12 @@
 //! Besides the codeword, every coding pass records the codeword length needed to stop after it
 //! and the distortion it removes, for PCRD rate control.
 
+#[cfg(test)]
 use super::layout::Orient;
+#[cfg(test)]
 use super::mq::{CTX_RL, CTX_UNI, MqEncoder};
+
+pub use fast::encode_block;
 
 /// Result of coding one code-block.
 #[derive(Clone, Debug, Default)]
@@ -25,15 +29,20 @@ pub struct Pass {
     pub distortion: f64,
 }
 
-// Per-coefficient flags.
+// Per-coefficient flags of the reference coder.
+#[cfg(test)]
 const SIG: u8 = 1;
+#[cfg(test)]
 const VISITED: u8 = 2;
+#[cfg(test)]
 const REFINED: u8 = 4;
+#[cfg(test)]
 const NEG: u8 = 8;
 
-/// Codes a block of quantised coefficients (`values` in units of the quantiser step, signed,
-/// with fractional precision kept for the distortion estimates), `w × h`, row-major.
-pub fn encode_block(values: &[f32], w: usize, h: usize, orient: Orient) -> CodedBlock {
+/// The first, straightforward Tier-1 (neighbour sums computed on the fly). Kept as the
+/// reference that the fast coder and the GPU port must match byte for byte.
+#[cfg(test)]
+pub fn encode_block_reference(values: &[f32], w: usize, h: usize, orient: Orient) -> CodedBlock {
     let mags: Vec<u32> = values.iter().map(|v| v.abs() as u32).collect();
     let max = mags.iter().copied().max().unwrap_or(0);
     if max == 0 {
@@ -172,6 +181,7 @@ pub fn encode_block(values: &[f32], w: usize, h: usize, orient: Orient) -> Coded
 }
 
 /// Stripe-oriented scan (D.1): 4-row stripes, column by column within each stripe.
+#[cfg(test)]
 #[inline]
 fn for_each_stripe_coeff(w: usize, h: usize, mut f: impl FnMut(usize, usize)) {
     for y0 in (0..h).step_by(4) {
@@ -184,6 +194,7 @@ fn for_each_stripe_coeff(w: usize, h: usize, mut f: impl FnMut(usize, usize)) {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn has_sig_neighbour(flags: &[u8], i: usize, fw: usize) -> bool {
     let s = |j: usize| flags[j] & SIG;
@@ -199,6 +210,7 @@ fn has_sig_neighbour(flags: &[u8], i: usize, fw: usize) -> bool {
 }
 
 /// Zero-coding context, Table D.1.
+#[cfg(test)]
 #[inline]
 fn zc_context(flags: &[u8], i: usize, fw: usize, orient: Orient) -> usize {
     let s = |j: usize| (flags[j] & SIG) as u32;
@@ -259,6 +271,7 @@ fn zc_context(flags: &[u8], i: usize, fw: usize, orient: Orient) -> usize {
 }
 
 /// Codes the sign of a newly significant coefficient (Tables D.2/D.3) and marks it significant.
+#[cfg(test)]
 #[inline]
 fn encode_sign(mq: &mut MqEncoder, flags: &mut [u8], i: usize, fw: usize) {
     let contrib = |j: usize| -> i32 {
@@ -312,13 +325,52 @@ fn ref_gain(v: f64, m: u32, p: u32) -> f64 {
     before * before - after * after
 }
 
+mod fast;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The fast coder must produce exactly the reference codeword and pass table.
+    #[test]
+    fn fast_matches_reference_byte_for_byte() {
+        let mut seed = 12345u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for trial in 0..300 {
+            let w = 1 + (rnd() % 32) as usize;
+            let h = 1 + (rnd() % 32) as usize;
+            let orient = [Orient::Ll, Orient::Hl, Orient::Lh, Orient::Hh][trial % 4];
+            let sparsity = rnd() % 4;
+            let vals: Vec<f32> = (0..w * h)
+                .map(|_| {
+                    let r = rnd();
+                    if r % 4 < sparsity {
+                        0.0
+                    } else {
+                        ((r >> 8) % 4000) as f32 / 3.7 - 540.0
+                    }
+                })
+                .collect();
+            let a = encode_block(&vals, w, h, orient, None);
+            let b = encode_block_reference(&vals, w, h, orient);
+            assert_eq!(a.data, b.data, "trial {trial} {w}×{h} {orient:?}");
+            assert_eq!(a.num_bitplanes, b.num_bitplanes);
+            assert_eq!(a.passes.len(), b.passes.len());
+            for (x, y) in a.passes.iter().zip(&b.passes) {
+                assert_eq!(x.rate, y.rate);
+                assert!((x.distortion - y.distortion).abs() <= 1e-6 * (1.0 + y.distortion.abs()));
+            }
+        }
+    }
+
     #[test]
     fn zero_block_codes_nothing() {
-        let b = encode_block(&[0.0; 64], 8, 8, Orient::Hh);
+        let b = encode_block(&[0.0; 64], 8, 8, Orient::Hh, None);
         assert!(b.passes.is_empty() && b.data.is_empty() && b.num_bitplanes == 0);
     }
 
@@ -327,7 +379,7 @@ mod tests {
         let vals: Vec<f32> = (0..32 * 32)
             .map(|i| (((i * 7919) % 401) as f32 - 200.0) * 0.37)
             .collect();
-        let b = encode_block(&vals, 32, 32, Orient::Hl);
+        let b = encode_block(&vals, 32, 32, Orient::Hl, None);
         assert_eq!(b.passes.len() as u32, 3 * b.num_bitplanes - 2);
         assert!(
             b.passes.windows(2).all(|w| w[0].rate <= w[1].rate),

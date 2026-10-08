@@ -12,8 +12,34 @@ const GUARD_BITS: u32 = 1;
 const CB_EXP: u32 = 5; // 32×32 code-blocks
 
 /// Our own pure-Rust JPEG2000 Part 1 encoder (DCI cinema profiles).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NativeEncoder;
+///
+/// Keeps the last frame's rate-control threshold (λ) as a hint, so Tier-1 can skip bit-planes
+/// that rate control is going to discard. Share one encoder across all frames (and threads) of a
+/// job. The hint only affects speed; output is checked and re-encoded in full if it was wrong.
+#[derive(Debug, Default)]
+pub struct NativeEncoder {
+    /// f64 bits of the last frame's λ (0 = none yet).
+    lambda_hint: std::sync::atomic::AtomicU64,
+}
+
+/// Fraction of the predicted λ below which a bit-plane is skipped. Smaller = safer, slower.
+/// Fraction of the previous frame's λ used as the early-stop threshold (`KDCP_J2K_SKIP_MARGIN`
+/// overrides it for tuning). 0.5 measured best with the 0.25 decay (GPUa.md).
+fn skip_margin() -> f64 {
+    static M: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *M.get_or_init(|| {
+        std::env::var("KDCP_J2K_SKIP_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.5)
+    })
+}
+
+impl NativeEncoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// A coded block plus where it sits, for rate control and packet assembly.
 struct Block {
@@ -31,6 +57,33 @@ struct Block {
 
 impl J2kEncoder for NativeEncoder {
     fn encode(&self, image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        let hint = f64::from_bits(self.lambda_hint.load(Ordering::Relaxed));
+        let cut = (hint > 0.0).then_some(hint * skip_margin());
+        let (stream, lambda) = encode_frame(image, params, cut)?;
+        // If the frame wanted passes we skipped (its λ fell below the cut), redo it in full.
+        let (stream, lambda) = match cut {
+            Some(c) if lambda < c => {
+                if std::env::var_os("KDCP_J2K_STATS").is_some() {
+                    eprintln!("stats: redo (lambda {lambda:.3e} < cut {c:.3e})");
+                }
+                encode_frame(image, params, None)?
+            }
+            _ => (stream, lambda),
+        };
+        self.lambda_hint.store(lambda.to_bits(), Ordering::Relaxed);
+        Ok(stream)
+    }
+}
+
+/// Encodes one frame; `cut` is the λ below which bit-planes are skipped. Returns the stream and
+/// the smallest per-component λ rate control settled on.
+fn encode_frame(
+    image: &Xyz12Image,
+    params: &J2kParams,
+    cut: Option<f64>,
+) -> Result<(Vec<u8>, f64)> {
+    {
         let (w, h) = (image.width() as usize, image.height() as usize);
         let (max_w, max_h) = params.profile.max_size();
         if w as u32 > max_w || h as u32 > max_h {
@@ -75,7 +128,8 @@ impl J2kEncoder for NativeEncoder {
                                     vals.push(plane[row + x as usize] / delta as f32);
                                 }
                             }
-                            let coded = encode_block(&vals, bw, bh, band.orient);
+                            let coded =
+                                encode_block(&vals, bw, bh, band.orient, cut.map(|c| c / weight));
                             let zero_bitplanes = mb - coded.num_bitplanes as i32;
                             blocks.push(Block {
                                 comp: c,
@@ -142,7 +196,20 @@ impl J2kEncoder for NativeEncoder {
                 stream.len()
             )));
         }
-        Ok(stream)
+        if std::env::var_os("KDCP_J2K_STATS").is_some() {
+            let choice = choose(&blocks, &hulls, &lambda);
+            let coded_passes: usize = blocks.iter().map(|b| b.coded.passes.len()).sum();
+            let kept_passes: u64 = choice.iter().map(|c| c.0 as u64).sum();
+            let coded_bytes: usize = blocks.iter().map(|b| b.coded.data.len()).sum();
+            let kept_bytes: usize = choice.iter().map(|c| c.1).sum();
+            eprintln!(
+                "stats: passes kept {:.0}% bytes kept {:.0}% coded_passes {coded_passes} cut {cut:?} lambda {:?}",
+                kept_passes as f64 * 100.0 / coded_passes as f64,
+                kept_bytes as f64 * 100.0 / coded_bytes as f64,
+                lambda
+            );
+        }
+        Ok((stream, lambda.iter().copied().fold(f64::INFINITY, f64::min)))
     }
 }
 
@@ -512,7 +579,7 @@ mod tests {
     fn openjpeg_decodes_our_codestream() {
         let img = frame(256, 120);
         let params = J2kParams::cinema_2k(250, FrameRate::FPS_24);
-        let cs = NativeEncoder.encode(&img, &params).unwrap();
+        let cs = NativeEncoder::new().encode(&img, &params).unwrap();
         let info = parse(&cs).unwrap();
         assert_eq!(dci_violations(&info, &params), Vec::<String>::new());
         let back = OpenJpeg
@@ -549,7 +616,7 @@ mod reconstruction_tests {
                     *px = f(i as u32 % w, i as u32 / w);
                 }
                 let back = OpenJpeg
-                    .decode(&NativeEncoder.encode(&img, &params).unwrap(), 0)
+                    .decode(&NativeEncoder::new().encode(&img, &params).unwrap(), 0)
                     .unwrap();
                 let err = img
                     .data()
@@ -560,5 +627,47 @@ mod reconstruction_tests {
                 assert!(err.unwrap() <= 2, "{name} {w}×{h}: max error {err:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use super::*;
+    use crate::{J2kDecoder, OpenJpeg};
+    use kdcp_core::FrameRate;
+
+    /// Early stopping (with a λ hint) must keep the stream valid and cost little quality.
+    #[test]
+    fn early_stop_keeps_quality_close() {
+        let (w, h) = (512u32, 256u32);
+        let mut img = Xyz12Image::new(w, h);
+        for (i, px) in img.data_mut().as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 300;
+            *px = [
+                (x * 6 + n).min(4095) as u16,
+                (y * 12 + n).min(4095) as u16,
+                (1500 + n) as u16,
+            ];
+        }
+        // A tight budget so rate control really truncates.
+        let params = J2kParams::cinema_2k(10, FrameRate::FPS_24);
+        let psnr = |cs: &[u8]| {
+            let b = OpenJpeg.decode(cs, 0).unwrap();
+            let mse = img
+                .data()
+                .iter()
+                .zip(b.data())
+                .map(|(&a, &b)| (a as f64 - b as f64).powi(2))
+                .sum::<f64>()
+                / img.data().len() as f64;
+            10.0 * (4095.0f64.powi(2) / mse).log10()
+        };
+        let (full, lambda) = encode_frame(&img, &params, None).unwrap();
+        assert!(lambda > 0.0);
+        let (cut, _) = encode_frame(&img, &params, Some(lambda * skip_margin())).unwrap();
+        assert!(cut.len() <= params.max_codestream_bytes());
+        let (a, b) = (psnr(&full), psnr(&cut));
+        assert!(b > a - 0.5, "early stop lost too much: {a:.2} → {b:.2} dB");
     }
 }
