@@ -1,0 +1,564 @@
+//! The native encoder: X'Y'Z' 12-bit frame → DCI JPEG2000 codestream.
+
+use super::dwt::forward_2d;
+use super::layout::{Band, Resolution, codeblocks, resolutions};
+use super::quant::{ICT_NORMS, Step, band_norm};
+use super::t1::{CodedBlock, encode_block};
+use super::t2::{BlockContribution, encode_packet};
+use crate::{Error, J2kEncoder, J2kParams, Profile, Result, Xyz12Image};
+
+const PRECISION: u32 = 12;
+const GUARD_BITS: u32 = 1;
+const CB_EXP: u32 = 5; // 32×32 code-blocks
+
+/// Our own pure-Rust JPEG2000 Part 1 encoder (DCI cinema profiles).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeEncoder;
+
+/// A coded block plus where it sits, for rate control and packet assembly.
+struct Block {
+    comp: usize,
+    res: usize,
+    band: usize,
+    /// Precinct index within the resolution.
+    precinct: usize,
+    /// Position in its precinct-band grid (raster index) and that grid's size.
+    grid_index: usize,
+    coded: CodedBlock,
+    zero_bitplanes: i32,
+    weight: f64,
+}
+
+impl J2kEncoder for NativeEncoder {
+    fn encode(&self, image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let (max_w, max_h) = params.profile.max_size();
+        if w as u32 > max_w || h as u32 > max_h {
+            return Err(Error::TooLarge {
+                width: w as u32,
+                height: h as u32,
+                profile: params.profile,
+            });
+        }
+        let levels = params.profile.decomposition_levels() as u32;
+        let precincts: Vec<(u32, u32)> = (0..=levels)
+            .map(|r| if r == 0 { (7, 7) } else { (8, 8) })
+            .collect();
+        let res = resolutions(w as u32, h as u32, levels, &precincts, (CB_EXP, CB_EXP));
+
+        // DC level shift + irreversible colour transform (G.2), then the DWT per component.
+        let mut planes = ict(image);
+        for p in &mut planes {
+            forward_2d(p, w, h, levels);
+        }
+
+        // Tier-1 for every code-block.
+        let mut blocks = Vec::new();
+        for (c, plane) in planes.iter().enumerate() {
+            for (r, resolution) in res.iter().enumerate() {
+                for (b, band) in resolution.bands.iter().enumerate() {
+                    let step = Step::for_band(band.level, band.orient, PRECISION);
+                    let delta = step.delta(PRECISION);
+                    let mb = step.max_bitplanes(GUARD_BITS) as i32;
+                    let weight =
+                        (delta * band_norm(band.level, band.orient) * ICT_NORMS[c]).powi(2);
+                    let (ox, oy) = band_origin(band, &res, levels);
+                    for (precinct, region) in precinct_regions(resolution, band, r as u32) {
+                        let cbs = codeblocks(region, resolution.cbw, resolution.cbh);
+                        let gw = cbs.iter().map(|c| c.0).max().map_or(0, |m| m + 1) as usize;
+                        for (gx, gy, rect) in cbs {
+                            let (bw, bh) = (rect.width() as usize, rect.height() as usize);
+                            let mut vals = Vec::with_capacity(bw * bh);
+                            for y in rect.y0..rect.y1 {
+                                let row = (oy + y as usize) * w + ox;
+                                for x in rect.x0..rect.x1 {
+                                    vals.push(plane[row + x as usize] / delta as f32);
+                                }
+                            }
+                            let coded = encode_block(&vals, bw, bh, band.orient);
+                            let zero_bitplanes = mb - coded.num_bitplanes as i32;
+                            blocks.push(Block {
+                                comp: c,
+                                res: r,
+                                band: b,
+                                precinct,
+                                grid_index: gy as usize * gw + gx as usize,
+                                coded,
+                                zero_bitplanes,
+                                weight,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rate control: choose truncation points under the per-frame and per-component budgets.
+        let hulls: Vec<Vec<HullPoint>> = blocks.iter().map(|b| hull(&b.coded, b.weight)).collect();
+        let overhead = headers_overhead(&res);
+        let budget = params.max_codestream_bytes();
+        let comp_budget = params.max_component_bytes();
+        let mut lambda = vec![0.0f64; 3];
+        let mut stream = Vec::new();
+        for attempt in 0..8 {
+            if attempt == 0 {
+                let l = bisect(
+                    |l| selected_bytes(&blocks, &hulls, &[l, l, l]),
+                    budget.saturating_sub(overhead),
+                );
+                lambda = vec![l; 3];
+            }
+            let choice = choose(&blocks, &hulls, &lambda);
+            let parts = assemble_tile_parts(
+                &blocks,
+                &choice,
+                &res,
+                &progressions(levels, params.profile),
+            );
+            stream = codestream(w as u32, h as u32, params.profile, levels, &res, &parts);
+            let over_total = stream.len() > budget;
+            let mut changed = false;
+            // Tile-parts are ordered progression-major, component-minor: part i is component i % 3.
+            let mut comp_sizes = [0usize; 3];
+            for (i, part) in parts.iter().enumerate() {
+                comp_sizes[i % 3] += part.len();
+            }
+            for (c, size) in comp_sizes.iter().enumerate() {
+                if *size > comp_budget || over_total {
+                    lambda[c] = lambda[c].max(1e-12) * 1.05;
+                    changed = true;
+                }
+            }
+            if !over_total && !changed {
+                break;
+            }
+            if !changed {
+                break;
+            }
+        }
+        if stream.len() > budget {
+            return Err(Error::OpenJpeg(format!(
+                "native encoder: rate control failed ({} > {budget})",
+                stream.len()
+            )));
+        }
+        Ok(stream)
+    }
+}
+
+/// Top-left of a band inside the Mallat-layout plane.
+fn band_origin(band: &Band, res: &[Resolution], levels: u32) -> (usize, usize) {
+    use super::layout::Orient::*;
+    // Band at decomposition level n lives in the quadrant of the level-(n−1) LL image.
+    let n = band.level;
+    let r_up = (levels - n + 1) as usize; // resolution whose image contains this band
+    let ll_w = res
+        .get(r_up)
+        .map_or(0, |r| r.rect.width() as usize)
+        .div_ceil(2);
+    let ll_h = res
+        .get(r_up)
+        .map_or(0, |r| r.rect.height() as usize)
+        .div_ceil(2);
+    match band.orient {
+        Ll => (0, 0),
+        Hl => (ll_w, 0),
+        Lh => (0, ll_h),
+        Hh => (ll_w, ll_h),
+    }
+}
+
+/// Precinct indices and their region within `band`, row-major by precinct.
+fn precinct_regions(res: &Resolution, band: &Band, r: u32) -> Vec<(usize, super::layout::Rect)> {
+    let mut out = Vec::new();
+    for py in 0..res.ph {
+        for px in 0..res.pw {
+            out.push((
+                (py * res.pw + px) as usize,
+                res.precinct_in_band(band, r, px, py),
+            ));
+        }
+    }
+    out
+}
+
+fn ict(image: &Xyz12Image) -> [Vec<f32>; 3] {
+    let n = image.width() as usize * image.height() as usize;
+    let mut y = Vec::with_capacity(n);
+    let mut cb = Vec::with_capacity(n);
+    let mut cr = Vec::with_capacity(n);
+    for px in image.data().as_chunks::<3>().0 {
+        let r = px[0] as f32 - 2048.0;
+        let g = px[1] as f32 - 2048.0;
+        let b = px[2] as f32 - 2048.0;
+        y.push(0.299 * r + 0.587 * g + 0.114 * b);
+        cb.push(-0.168_75 * r - 0.331_26 * g + 0.5 * b);
+        cr.push(0.5 * r - 0.418_69 * g - 0.081_31 * b);
+    }
+    [y, cb, cr]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HullPoint {
+    passes: u32,
+    rate: usize,
+    /// Slope (distortion reduction per byte) from the previous hull point.
+    slope: f64,
+}
+
+/// Lower convex hull of a block's rate–distortion points.
+fn hull(b: &CodedBlock, weight: f64) -> Vec<HullPoint> {
+    let mut pts: Vec<(u32, usize, f64)> = vec![(0, 0, 0.0)];
+    let mut d = 0.0;
+    for (i, p) in b.passes.iter().enumerate() {
+        d += p.distortion * weight;
+        let cand = (i as u32 + 1, p.rate, d);
+        while pts.len() >= 2 {
+            let (a, last) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+            if slope(a, last) <= slope(last, cand) {
+                pts.pop();
+            } else {
+                break;
+            }
+        }
+        if cand.1 > pts.last().expect("non-empty").1 || cand.2 > pts.last().expect("non-empty").2 {
+            pts.push(cand);
+        }
+    }
+    pts.windows(2)
+        .map(|w| HullPoint {
+            passes: w[1].0,
+            rate: w[1].1,
+            slope: slope(w[0], w[1]),
+        })
+        .collect()
+}
+
+fn slope(a: (u32, usize, f64), b: (u32, usize, f64)) -> f64 {
+    let dr = b.1 as f64 - a.1 as f64;
+    if dr <= 0.0 {
+        f64::INFINITY
+    } else {
+        (b.2 - a.2) / dr
+    }
+}
+
+/// Truncation point for each block at the given per-component λ: the last hull point whose
+/// slope is still ≥ λ.
+fn choose(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) -> Vec<(u32, usize)> {
+    blocks
+        .iter()
+        .zip(hulls)
+        .map(|(b, h)| {
+            h.iter()
+                .take_while(|p| p.slope >= lambda[b.comp])
+                .last()
+                .map_or((0, 0), |p| (p.passes, p.rate))
+        })
+        .collect()
+}
+
+fn selected_bytes(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) -> usize {
+    choose(blocks, hulls, lambda)
+        .iter()
+        .map(|&(n, r)| if n > 0 { r + 4 } else { 0 })
+        .sum()
+}
+
+/// Smallest λ (largest selection) whose estimated size fits `budget`, by bisection on log λ.
+fn bisect(size: impl Fn(f64) -> usize, budget: usize) -> f64 {
+    let (mut lo, mut hi) = (-40.0f64, 60.0f64); // log2 λ
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        if size(2f64.powf(mid)) > budget {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    2f64.powf(hi)
+}
+
+/// Rough size of markers and empty packet headers, reserved before bisection.
+fn headers_overhead(res: &[Resolution]) -> usize {
+    let packets: u32 = res.iter().map(|r| r.pw * r.ph).sum::<u32>() * 3;
+    256 + packets as usize * 2
+}
+
+/// Resolution ranges written as separate progressions: everything for 2K; for 4K the 2K part
+/// (resolutions 0..levels) then the extra 4K level, as DCI requires (signalled with POC).
+#[allow(clippy::single_range_in_vec_init)] // one range per progression; 2K has exactly one
+fn progressions(levels: u32, profile: Profile) -> Vec<std::ops::Range<usize>> {
+    match profile {
+        Profile::Cinema2K => vec![0..levels as usize + 1],
+        Profile::Cinema4K => vec![0..levels as usize, levels as usize..levels as usize + 1],
+    }
+}
+
+/// One tile-part per (progression, component): the component's packets for those resolutions
+/// in CPRL order.
+fn assemble_tile_parts(
+    blocks: &[Block],
+    choice: &[(u32, usize)],
+    res: &[Resolution],
+    progressions: &[std::ops::Range<usize>],
+) -> Vec<Vec<u8>> {
+    let levels = res.len() as u32 - 1;
+    let mut parts = Vec::new();
+    for range in progressions {
+        for c in 0..3 {
+            let mut part = Vec::new();
+            for (r, p) in cprl_order(res, levels)
+                .into_iter()
+                .filter(|(r, _)| range.contains(r))
+            {
+                let resolution = &res[r];
+                let mut bands = Vec::new();
+                for (b, band) in resolution.bands.iter().enumerate() {
+                    let region = resolution.precinct_in_band(
+                        band,
+                        r as u32,
+                        (p as u32) % resolution.pw,
+                        (p as u32) / resolution.pw,
+                    );
+                    let cbs = codeblocks(region, resolution.cbw, resolution.cbh);
+                    let gw = cbs.iter().map(|c| c.0).max().map_or(0, |m| m + 1) as usize;
+                    let gh = cbs.iter().map(|c| c.1).max().map_or(0, |m| m + 1) as usize;
+                    let mut contrib: Vec<Option<BlockContribution>> =
+                        (0..gw * gh).map(|_| None).collect();
+                    for (i, blk) in blocks.iter().enumerate() {
+                        if blk.comp == c && blk.res == r && blk.band == b && blk.precinct == p {
+                            let (n, rate) = choice[i];
+                            contrib[blk.grid_index] = Some(BlockContribution {
+                                passes: n,
+                                data: &blk.coded.data[..rate],
+                                zero_bitplanes: blk.zero_bitplanes,
+                            });
+                        }
+                    }
+                    bands.push((
+                        gw,
+                        gh,
+                        contrib
+                            .into_iter()
+                            .map(|c| c.expect("every grid cell has a block"))
+                            .collect(),
+                    ));
+                }
+                part.extend_from_slice(&encode_packet(&bands));
+            }
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// (resolution, precinct) visiting order within a component for CPRL (B.12.1.5), single tile
+/// at the origin with unit sub-sampling.
+fn cprl_order(res: &[Resolution], levels: u32) -> Vec<(usize, usize)> {
+    let full = res.last().expect("at least one resolution").rect;
+    // Step sizes on the reference grid: precinct size scaled up to full resolution.
+    let steps: Vec<(u64, u64)> = res
+        .iter()
+        .enumerate()
+        .map(|(r, rr)| {
+            (
+                1u64 << (rr.ppx + levels - r as u32),
+                1u64 << (rr.ppy + levels - r as u32),
+            )
+        })
+        .collect();
+    let xstep = steps.iter().map(|s| s.0).min().expect("non-empty");
+    let ystep = steps.iter().map(|s| s.1).min().expect("non-empty");
+    let mut order = Vec::new();
+    let mut y = 0u64;
+    while y < full.y1 as u64 {
+        let mut x = 0u64;
+        while x < full.x1 as u64 {
+            for (r, rr) in res.iter().enumerate() {
+                let (sx, sy) = steps[r];
+                if rr.pw == 0 || rr.ph == 0 || !x.is_multiple_of(sx) || !y.is_multiple_of(sy) {
+                    continue;
+                }
+                let (px, py) = ((x / sx) as u32, (y / sy) as u32);
+                if px < rr.pw && py < rr.ph {
+                    order.push((r, (py * rr.pw + px) as usize));
+                }
+            }
+            x += xstep;
+        }
+        y += ystep;
+    }
+    order
+}
+
+/// Main header + one tile-part per component + EOC, laid out like OpenJPEG's cinema mode.
+fn codestream(
+    w: u32,
+    h: u32,
+    profile: Profile,
+    levels: u32,
+    res: &[Resolution],
+    parts: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut s = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 512);
+    let put16 = |s: &mut Vec<u8>, v: u16| s.extend_from_slice(&v.to_be_bytes());
+    let put32 = |s: &mut Vec<u8>, v: u32| s.extend_from_slice(&v.to_be_bytes());
+    put16(&mut s, 0xFF4F); // SOC
+    // SIZ
+    put16(&mut s, 0xFF51);
+    put16(&mut s, 38 + 3 * 3);
+    put16(&mut s, profile.rsiz());
+    for v in [w, h, 0, 0, w, h, 0, 0] {
+        put32(&mut s, v);
+    }
+    put16(&mut s, 3);
+    for _ in 0..3 {
+        s.extend_from_slice(&[(PRECISION - 1) as u8, 1, 1]);
+    }
+    // COD: precincts defined; CPRL, 1 layer, MCT on; levels, 32×32, style 0, 9/7.
+    put16(&mut s, 0xFF52);
+    put16(&mut s, 12 + levels as u16 + 1);
+    s.push(0x01);
+    s.push(4);
+    put16(&mut s, 1);
+    s.push(1);
+    s.extend_from_slice(&[levels as u8, (CB_EXP - 2) as u8, (CB_EXP - 2) as u8, 0, 0]);
+    for r in res {
+        s.push(((r.ppy << 4) | r.ppx) as u8);
+    }
+    // QCD: scalar expounded, guard bits.
+    let nbands: usize = res.iter().map(|r| r.bands.len()).sum();
+    put16(&mut s, 0xFF5C);
+    put16(&mut s, 3 + 2 * nbands as u16);
+    s.push(((GUARD_BITS << 5) | 2) as u8);
+    for r in res {
+        for b in &r.bands {
+            put16(
+                &mut s,
+                Step::for_band(b.level, b.orient, PRECISION).qcd_value(),
+            );
+        }
+    }
+    // TLM: 8-bit tile index, 32-bit lengths, one entry per tile-part.
+    put16(&mut s, 0xFF55);
+    put16(&mut s, 4 + 5 * parts.len() as u16);
+    s.extend_from_slice(&[0, 0x50]);
+    for p in parts {
+        s.push(0);
+        put32(&mut s, (14 + p.len()) as u32);
+    }
+    // POC (4K only): the 2K resolutions, then the 4K level, both CPRL over all components.
+    if profile == Profile::Cinema4K {
+        put16(&mut s, 0xFF5F);
+        put16(&mut s, 2 + 7 * 2);
+        s.extend_from_slice(&[0, 0, 0, 1, levels as u8, 3, 4]);
+        s.extend_from_slice(&[levels as u8, 0, 0, 1, levels as u8 + 1, 3, 4]);
+    }
+    // COM
+    let comment = b"Created by KDCP";
+    put16(&mut s, 0xFF64);
+    put16(&mut s, 4 + comment.len() as u16);
+    put16(&mut s, 1);
+    s.extend_from_slice(comment);
+    // Tile-parts.
+    for (i, p) in parts.iter().enumerate() {
+        put16(&mut s, 0xFF90);
+        put16(&mut s, 10);
+        put16(&mut s, 0);
+        put32(&mut s, (14 + p.len()) as u32);
+        s.push(i as u8);
+        s.push(parts.len() as u8);
+        put16(&mut s, 0xFF93);
+        s.extend_from_slice(p);
+    }
+    put16(&mut s, 0xFFD9);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inspect::{dci_violations, parse};
+    use crate::{J2kDecoder, OpenJpeg};
+    use kdcp_core::FrameRate;
+
+    fn frame(w: u32, h: u32) -> Xyz12Image {
+        let mut img = Xyz12Image::new(w, h);
+        for (i, px) in img.data_mut().as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let edge = if (x / 50 + y / 30) % 2 == 0 { 0 } else { 500 };
+            *px = [
+                (x * 3000 / w + 300 + edge).min(4095) as u16,
+                (y * 3000 / h + 300) as u16,
+                (1500 + edge / 2) as u16,
+            ];
+        }
+        img
+    }
+
+    fn psnr(a: &Xyz12Image, b: &Xyz12Image) -> f64 {
+        let mse = a
+            .data()
+            .iter()
+            .zip(b.data())
+            .map(|(&x, &y)| (x as f64 - y as f64).powi(2))
+            .sum::<f64>()
+            / a.data().len() as f64;
+        10.0 * (4095.0f64.powi(2) / mse.max(1e-12)).log10()
+    }
+
+    #[test]
+    fn openjpeg_decodes_our_codestream() {
+        let img = frame(256, 120);
+        let params = J2kParams::cinema_2k(250, FrameRate::FPS_24);
+        let cs = NativeEncoder.encode(&img, &params).unwrap();
+        let info = parse(&cs).unwrap();
+        assert_eq!(dci_violations(&info, &params), Vec::<String>::new());
+        let back = OpenJpeg
+            .decode(&cs, 0)
+            .expect("OpenJPEG decodes our stream");
+        assert_eq!((back.width(), back.height()), (256, 120));
+        let q = psnr(&img, &back);
+        assert!(q > 40.0, "PSNR {q:.1} dB");
+    }
+}
+
+#[cfg(test)]
+mod reconstruction_tests {
+    use super::*;
+    use crate::{J2kDecoder, OpenJpeg};
+    use kdcp_core::FrameRate;
+
+    /// Regression test for the 9/7 normalisation bug (high-pass must be scaled by K/2): flat
+    /// fields and ramps in both directions must round-trip through OpenJPEG almost exactly,
+    /// at even and odd sizes.
+    #[test]
+    fn flat_and_ramps_round_trip_through_openjpeg() {
+        let params = J2kParams::cinema_2k(250, FrameRate::FPS_24);
+        type Pattern = fn(u32, u32) -> [u16; 3];
+        let patterns: [(&str, Pattern); 3] = [
+            ("flat", |_, _| [3000, 2000, 1000]),
+            ("x-ramp", |x, _| [(x * 15) as u16, 2048, 2048]),
+            ("y-ramp", |_, y| [2048, (y * 30) as u16, 2048]),
+        ];
+        for (name, f) in patterns {
+            for (w, h) in [(256u32, 128u32), (256, 120), (250, 128), (97, 61)] {
+                let mut img = Xyz12Image::new(w, h);
+                for (i, px) in img.data_mut().as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    *px = f(i as u32 % w, i as u32 / w);
+                }
+                let back = OpenJpeg
+                    .decode(&NativeEncoder.encode(&img, &params).unwrap(), 0)
+                    .unwrap();
+                let err = img
+                    .data()
+                    .iter()
+                    .zip(back.data())
+                    .map(|(&a, &b)| (a as i32 - b as i32).abs())
+                    .max();
+                assert!(err.unwrap() <= 2, "{name} {w}×{h}: max error {err:?}");
+            }
+        }
+    }
+}

@@ -10,14 +10,14 @@
 | Step | Status | Notes |
 |---|---|---|
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
-| 2.5b Native CPU encoder: correctness | not started | |
+| 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
 | 2.5c Native CPU encoder: speed | not started | |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
 | 2.5e GPU Tier-1 | not started | |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** 2.5b. **Next action:** see "Resume here" at the bottom.
+**Current step:** 2.5c (native speed). **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
@@ -53,6 +53,9 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-08 | **OpenJPEG + `-mcpu=apple-m1`** (now default) | ToS | **2K Scope** | 150 | **19.1** | **the baseline for 2.5 targets** |
 | 2026-10-08 | **OpenJPEG + `-mcpu=apple-m1`** | ToS upscaled | **4K Scope** | 250 | **6.5** | **4K baseline** |
 
+| 2026-10-08 | **native** (2.5b, unoptimised) | ToS | 2K Scope | 150 | **9.7** | 750/759 KB, **PSNR 66.04 dB** (OpenJPEG 66.11), 0 violations |
+| 2026-10-08 | **native** (2.5b, unoptimised) | ToS upscaled | 4K Scope | 250 | **3.1** | 1251/1264 KB, PSNR 67.69 dB (OpenJPEG 67.77), 0 violations |
+
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
 PSNR is X'Y'Z' 12-bit (peak 4095), our decode vs the encoder input.
@@ -81,6 +84,22 @@ waits):
 
 ## Findings / gotchas
 
+- **9/7 normalisation used by real decoders:** low-pass × 1/K, **high-pass × K/2** (OpenJPEG's
+  inverse uses × 2/K). With × K (my first reading of Annex F) everything decoded, but edges
+  and detail came back about 2× too strong (27 dB). Found by decoding flat/ramp images;
+  regression test `reconstruction_tests::flat_and_ramps_round_trip_through_openjpeg`.
+- **Zero-coding context (Table D.1):** LL and LH use ΣH as the primary sum and HL swaps H/V.
+  Swapping for LH instead made decoding worse (21.8 dB); verified empirically against
+  OpenJPEG.
+- **QCD:** our step sizes (OpenJPEG's formula `floor(8192 / norm)`, 13 fractional bits)
+  reproduce OpenJPEG's QCD byte for byte (unit test `steps_match_openjpeg_qcd`).
+- **Codestream layout = OpenJPEG cinema mode:**
+  - Main header: SOC SIZ COD QCD TLM [POC] COM.
+  - Tile-parts: one per component (2K: 3); for 4K a POC splits into the 2K resolutions then
+    the 4K level, giving 6 tile-parts.
+  - Our 4K POC bytes are identical to OpenJPEG's.
+- **MQ decoder convention:** MPS is the *upper* sub-interval (encoder does `C += Qe`), so
+  the decoder compares C_high with Qe. The decoder is only used in tests.
 - **Tier-1 is the whole game** (about 75%). The GPU wavelet alone would win at most about
   6%. Steps 2.5d (GPU front end) only pay off together with 2.5e (GPU Tier-1), or by freeing
   CPU time for Tier-1.
@@ -109,6 +128,16 @@ waits):
 
 ## File map (what exists for this phase)
 
+- `src/crates/kdcp-j2k/src/native/`: **our encoder**:
+  - `layout.rs`: resolutions, subbands, precincts, code-block geometry.
+  - `quant.rs`: 9/7 norms, steps and QCD values, ICT norms.
+  - `dwt.rs`: forward/inverse 9/7 lifting (K/2 normalisation!).
+  - `mq.rs`: MQ encoder + test decoder.
+  - `t1.rs`: EBCOT passes, with rate and distortion per pass.
+  - `t2.rs`: bit writer with stuffing, tag trees, packet headers.
+  - `encoder.rs`: `NativeEncoder`. Runs ICT → DWT → T1 → PCRD (bisection on λ, per-component
+    λ for the component limit) → CPRL packets → codestream. Includes the 4K POC.
+
 - `src/crates/kdcp-j2k/src/openjpeg.rs`: the current encoder (FFI to OpenJPEG).
 - `src/crates/kdcp-j2k/src/inspect.rs`: codestream parser + DCI checks (reuse for our encoder).
 - `src/crates/kdcp-j2k/benches/encode.rs`: criterion benchmark (synthetic).
@@ -116,6 +145,28 @@ waits):
   (encoders are selected by name in `encoder()`; add `native`/`gpu` there when they exist).
 
 ## Resume here
+
+**2.5b is done.** Next, 2.5c (make `native` faster than OpenJPEG on CPU). Ideas, in expected
+order of payoff; profile first (`sample` on `bench_encoders --encoders native --repeat 6`):
+1. **Packet assembly is O(blocks × packets).** `assemble_tile_parts` scans every block for
+   every precinct-band, and rate control can call it several times. Index blocks by
+   (comp, res, band, precinct) once.
+2. **Tier-1 micro-optimisation:**
+   - Pack the flags so neighbour significance comes from a few words (OpenJPEG-style flag
+     words with neighbour bits).
+   - Use lookup tables for the ZC and SC contexts.
+   - Avoid closures and bounds checks in the inner loops.
+   - Keep `mags` and signs in i32.
+3. **Skip passes that rate control will throw away:**
+   - Estimate λ before Tier-1, from the previous frame's λ or a quick low-precision pass.
+   - Stop coding a block once its passes are certainly below λ.
+   - Keep a margin, and re-code if the budget isn't met.
+4. **DWT:** process several columns at once (cache-friendly vertical lifting) and use NEON.
+5. **Within-frame parallelism** (code-blocks across rayon) for single-frame latency. It
+   doesn't change batch throughput in `bench_encoders`, which already runs frames in
+   parallel.
+
+The old step list is kept below for reference.
 
 1. 2.5b: start `kdcp_j2k::native` (pure-Rust Part 1 encoder). Order of work:
    1. Codestream writer + bit I/O.

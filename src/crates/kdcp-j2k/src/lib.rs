@@ -5,6 +5,7 @@
 //! frames in parallel, which scales better than OpenJPEG's internal threading.
 
 pub mod inspect;
+pub mod native;
 mod openjpeg;
 mod params;
 

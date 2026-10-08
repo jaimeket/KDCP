@@ -67,7 +67,8 @@ fn args() -> Args {
 fn encoder(name: &str) -> Box<dyn J2kEncoder> {
     match name {
         "openjpeg" => Box::new(OpenJpeg),
-        other => panic!("unknown encoder {other} (available: openjpeg)"),
+        "native" => Box::new(kdcp_j2k::native::NativeEncoder),
+        other => panic!("unknown encoder {other} (available: openjpeg, native)"),
     }
 }
 

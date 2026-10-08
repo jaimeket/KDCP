@@ -17,17 +17,25 @@ fn signer() -> Signer {
 
 const TITLE: &str = "KDCP-TEST_TST-1_F_EN-XX_US-NR_51_2K_KET_20261008_KET_SMPTE_OV";
 
+/// Every DCP-level oracle runs with both JPEG2000 encoders.
+const ENCODERS: [(&str, &dyn kdcp_j2k::J2kEncoder); 2] = [
+    ("openjpeg", &kdcp_j2k::OpenJpeg),
+    ("native", &kdcp_j2k::native::NativeEncoder),
+];
+
 fn build(dir: &Path, encrypt: bool, signer: &Signer) {
-    build_test_dcp(
-        dir,
-        &TestDcp {
-            frames: 30,
-            encrypt,
-            signer: Some(signer),
-            title: TITLE.into(),
-        },
-    )
-    .unwrap();
+    build_with(dir, encrypt, signer, ENCODERS[0].1);
+}
+
+fn build_with(dir: &Path, encrypt: bool, signer: &Signer, encoder: &dyn kdcp_j2k::J2kEncoder) {
+    let spec = TestDcp {
+        encoder,
+        frames: 30,
+        encrypt,
+        signer: Some(signer),
+        title: TITLE.into(),
+    };
+    build_test_dcp(dir, &spec).unwrap();
 }
 
 fn codes(report: &kdcp_dcp::verify::Report, severity: Severity) -> Vec<&'static str> {
@@ -42,16 +50,22 @@ fn codes(report: &kdcp_dcp::verify::Report, severity: Severity) -> Vec<&'static 
 #[test]
 fn our_verifier_passes_plain_and_encrypted() {
     let s = signer();
-    for encrypt in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        build(dir.path(), encrypt, &s);
-        let report = verify(dir.path(), &Options::default());
-        assert!(report.is_ok(), "encrypt={encrypt}: {:#?}", report.findings);
-        assert_eq!(
-            codes(&report, Severity::Warning),
-            Vec::<&str>::new(),
-            "encrypt={encrypt}"
-        );
+    for (enc_name, enc) in ENCODERS {
+        for encrypt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            build_with(dir.path(), encrypt, &s, enc);
+            let report = verify(dir.path(), &Options::default());
+            assert!(
+                report.is_ok(),
+                "{enc_name} encrypt={encrypt}: {:#?}",
+                report.findings
+            );
+            assert_eq!(
+                codes(&report, Severity::Warning),
+                Vec::<&str>::new(),
+                "{enc_name} encrypt={encrypt}"
+            );
+        }
     }
 }
 
@@ -102,10 +116,10 @@ fn clairmeta_reports_no_errors_or_warnings() {
         return;
     }
     let s = signer();
-    for encrypt in [false, true] {
+    for ((enc_name, enc), encrypt) in ENCODERS.iter().flat_map(|e| [(e, false), (e, true)]) {
         let dir = tempfile::tempdir().unwrap();
         let dcp = dir.path().join("DCP");
-        build(&dcp, encrypt, &s);
+        build_with(&dcp, encrypt, &s, *enc);
         let out = run_tool(
             Tool::ClairMeta,
             &[
@@ -130,9 +144,12 @@ fn clairmeta_reports_no_errors_or_warnings() {
             .collect();
         assert!(
             report["valid"].as_bool().unwrap(),
-            "encrypt={encrypt}: {problems:#?}"
+            "{enc_name} encrypt={encrypt}: {problems:#?}"
         );
-        assert!(problems.is_empty(), "encrypt={encrypt}: {problems:#?}");
+        assert!(
+            problems.is_empty(),
+            "{enc_name} encrypt={encrypt}: {problems:#?}"
+        );
     }
 }
 
@@ -143,10 +160,15 @@ fn dcpverify_reports_nothing() {
         return;
     }
     let s = signer();
-    for encrypt in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        build(dir.path(), encrypt, &s);
-        let out = run_tool(Tool::DcpVerify, &["-q", dir.path().to_str().unwrap()]).unwrap();
-        assert!(out.trim().is_empty(), "encrypt={encrypt}:\n{out}");
+    for (enc_name, enc) in ENCODERS {
+        for encrypt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            build_with(dir.path(), encrypt, &s, enc);
+            let out = run_tool(Tool::DcpVerify, &["-q", dir.path().to_str().unwrap()]).unwrap();
+            assert!(
+                out.trim().is_empty(),
+                "{enc_name} encrypt={encrypt}:\n{out}"
+            );
+        }
     }
 }

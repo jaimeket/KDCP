@@ -952,7 +952,8 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Benchmark OpenJPEG on 2K and 4K real footage at 150 and 250 Mbit/s (fps, all cores).
   - Try OpenJPEG build flags (`-O3`, `-mcpu=native`) for a fair baseline.
   - Record everything in the progress log.
-- [ ] **2.5b Native CPU encoder, correctness first.**
+- [x] **2.5b Native CPU encoder, correctness first.** Done 2026-10-08. Every target was met
+      (see GPUa.md); 4K POC included.
   - Implement the stages above with unit tests per stage: DWT inverse round-trip, MQ coder
     against the standard's test sequence, Tier-1 decoded by OpenJPEG.
   - **Acceptance:**

@@ -9,12 +9,14 @@ use kdcp_dcp::cpl::{
     CompositionMetadata, ContentKind, Cpl, Marker, PictureAsset, Reel, ReelAsset, ReelMarkers,
 };
 use kdcp_dcp::{PackageOptions, PackageResult, Standard, TrackFileEntry, write_package};
-use kdcp_j2k::{J2kEncoder, J2kParams, OpenJpeg, Xyz12Image};
+use kdcp_j2k::{J2kEncoder, J2kParams, Xyz12Image};
 use kdcp_mxf::mca::{Mca, Soundfield};
 use kdcp_mxf::{ContentKey, Essence, PictureInfo, SoundInfo, TrackFileWriter, WriterOptions};
 use rayon::prelude::*;
 
 pub struct TestDcp<'a> {
+    /// JPEG2000 encoder to use (OpenJPEG or our native encoder).
+    pub encoder: &'a dyn J2kEncoder,
     pub frames: u32,
     pub encrypt: bool,
     pub signer: Option<&'a Signer>,
@@ -49,7 +51,7 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
                 let v = ((x + n * 30) % 1998 * 3000 / 1998 + 400) as u16;
                 *px = [v, (y * 3000 / 1080 + 400) as u16, 1800];
             }
-            OpenJpeg.encode(&img, &params).expect("encode")
+            spec.encoder.encode(&img, &params).expect("encode")
         })
         .collect();
     let pic_id = Uuid::new_v4();
