@@ -380,7 +380,13 @@ impl Playback {
         self.invalidate();
     }
 
-    /// Call after adding keys: reloads subtitles and retries failed frames.
+    /// Peak level per sound channel at the current position (for level meters).
+    pub fn levels(&self) -> Option<Vec<f32>> {
+        self.shared.comp.sound_levels(self.position())
+    }
+
+    /// Call after adding keys or external subtitles: reloads subtitles and retries failed
+    /// frames.
     pub fn keys_changed(&self) {
         let subs = self.shared.comp.subtitles();
         self.shared

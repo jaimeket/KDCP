@@ -54,6 +54,9 @@ pub struct PlayerMode {
     one_to_one: bool,
     fullscreen: bool,
     scrubbing: Option<bool>,
+    /// Meter hold values (linear peak), decaying between frames.
+    levels: Vec<f32>,
+    subtitle_status: Option<Result<String, String>>,
 }
 
 impl Default for PlayerMode {
@@ -82,6 +85,8 @@ impl Default for PlayerMode {
             one_to_one: false,
             fullscreen: false,
             scrubbing: None,
+            levels: Vec::new(),
+            subtitle_status: None,
         }
     }
 }
@@ -219,6 +224,112 @@ impl PlayerMode {
         self.kdm_status = Some(result);
         if let Some(p) = &self.playback {
             p.keys_changed();
+        }
+    }
+
+    /// Loads an SRT, ASS or DCP subtitle file on top of the composition.
+    pub fn add_subtitles(&mut self, path: &Path, ctx: &mut AppContext) {
+        let result = (|| -> Result<String, String> {
+            let comp = self
+                .playback
+                .as_ref()
+                .map(|p| p.composition().clone())
+                .ok_or("open a DCP first")?;
+            let subs = kdcp_subs::Subtitles::load(path).map_err(|e| e.to_string())?;
+            let n = subs.entries.len();
+            comp.add_external_subtitles(subs);
+            Ok(format!("{}: {n} subtitle(s)", path.display()))
+        })();
+        match &result {
+            Ok(m) => ctx.log(format!("Added subtitles: {m}")),
+            Err(e) => ctx.log(format!("Subtitles rejected: {e}")),
+        }
+        self.subtitle_status = Some(result);
+        if let Some(p) = &self.playback {
+            p.keys_changed();
+        }
+    }
+
+    fn subtitles_ui(&mut self, ui: &mut egui::Ui, ctx: &mut AppContext) {
+        let t = ctx.tokens;
+        kdcp_ui::widgets::section(ui, &t, "Subtitles");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.playback.is_some(), egui::Button::new("Add subtitles…"))
+                .on_hover_text("Show an SRT, ASS or DCP subtitle XML file over this composition")
+                .clicked()
+                && let Some(f) = kdcp_ui::files::choose_files("Choose a subtitle file")
+                    .into_iter()
+                    .next()
+            {
+                self.add_subtitles(&f, ctx);
+            }
+            if ui
+                .add_enabled(self.playback.is_some(), egui::Button::new("Remove added"))
+                .clicked()
+                && let Some(p) = &self.playback
+            {
+                p.composition().clear_external_subtitles();
+                p.keys_changed();
+                self.subtitle_status = None;
+            }
+        });
+        match &self.subtitle_status {
+            Some(Ok(m)) => {
+                ui.label(RichText::new(m).small().color(t.success));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("⚠ {e}")).small().color(t.danger));
+            }
+            None => {}
+        }
+    }
+
+    /// Per-channel peak meters with hold and decay (dBFS, −60…0).
+    fn meters_ui(&mut self, ui: &mut egui::Ui, t: kdcp_ui::Tokens) {
+        let Some(p) = &self.playback else { return };
+        if !p.composition().has_sound() {
+            return;
+        }
+        let now = p.levels().unwrap_or_default();
+        if self.levels.len() != now.len() {
+            self.levels = vec![0.0; now.len()];
+        }
+        let playing = p.is_playing();
+        for (hold, new) in self.levels.iter_mut().zip(&now) {
+            // Fall by about 20 dB per second; rise instantly.
+            *hold = if *new >= *hold { *new } else { *hold * 0.93 };
+        }
+        kdcp_ui::widgets::section(ui, &t, "Sound levels");
+        const NAMES: [&str; 16] = [
+            "L", "R", "C", "LFE", "Ls", "Rs", "HI", "VI", "9", "10", "BsL", "BsR", "Mot", "Sync",
+            "Sign", "16",
+        ];
+        let to_frac = |v: f32| ((20.0 * v.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        for (i, hold) in self.levels.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [34.0, 14.0],
+                    egui::Label::new(RichText::new(NAMES.get(i).copied().unwrap_or("")).small()),
+                );
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(180.0, 8.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, t.field_bg);
+                let frac = to_frac(*hold);
+                let mut bar = rect;
+                bar.set_width(rect.width() * frac);
+                let colour = if *hold >= 0.9999 {
+                    t.danger
+                } else if frac > 0.85 {
+                    t.warning
+                } else {
+                    t.success
+                };
+                ui.painter().rect_filled(bar, 2.0, colour);
+            });
+        }
+        if playing {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -686,6 +797,9 @@ impl PlayerMode {
                     .color(t.text_faint),
             );
         }
+
+        self.subtitles_ui(ui, ctx);
+        self.meters_ui(ui, t);
 
         kdcp_ui::widgets::section(ui, &t, "Verify");
         ui.horizontal(|ui| {

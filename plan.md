@@ -1239,7 +1239,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Trim or join reels, add or replace subtitles, then re-sign and re-hash.
   - Built on `kdcp-mxf` reader/writer + `kdcp-dcp` reader/writer; output verified like any
     DCP.
-- [ ] **Player extras** (idea from EasyDCP Player+):
+- [~] (**partly done 2026-10-10**: external subtitles and per-channel meters; waveform, several tracks, custom colour conversion, SDI output open) **Player extras** (idea from EasyDCP Player+):
   - Load external subtitles (SMPTE/Interop XML or MXF, SRT) on top of a DCP while playing.
   - Show several subtitle/caption tracks.
   - An audio waveform and per-channel meters on the timeline, and adjustable output colour
@@ -1651,3 +1651,11 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   LUFS, true peak +2.2 dBTP, clipping on all six channels (the film's own mastering); plus the
   Bv2.1 verifier errors from the previous entry. **Not done:** image PSNR/SSIM and worst-frame
   thumbnails (needs the source or a second DCP), PDF export, a Player/Editor button.
+- 2026-10-10 — **Phase 8: Player extras, first slice.** "Add subtitles…" / "Remove added" in the
+  Player (SRT, ASS or DCP XML shown over the composition, burned with the DCP's own subtitles;
+  `Composition::add_external_subtitles`), and per-channel peak meters with hold and decay in
+  the side panel (`Composition::sound_levels`, `Playback::levels`). Tested in
+  `qc_measures_picture_and_sound` (levels, add/clear subtitles); the Player UI tests still pass.
+  **Open:** waveform on the timeline, a separate list of several subtitle tracks, custom output
+  colour conversion (the Player has Rec.709 and Display P3), DeckLink/SDI output. Meters not
+  looked at on screen from here.

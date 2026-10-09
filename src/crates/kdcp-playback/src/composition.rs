@@ -84,6 +84,8 @@ pub struct Composition {
     /// Subtitles in composition seconds, loaded lazily once keys are available.
     subtitles: Mutex<Option<Subtitles>>,
     subtitle_assets: Vec<(u64, std::path::PathBuf, Option<Uuid>)>,
+    /// Subtitle files the user loaded on top of the DCP (times from the composition start).
+    external: Mutex<Vec<Subtitles>>,
 }
 
 impl Composition {
@@ -166,6 +168,7 @@ impl Composition {
             keys: RwLock::new(HashMap::new()),
             subtitles: Mutex::new(None),
             subtitle_assets,
+            external: Mutex::new(Vec::new()),
         })
     }
 
@@ -292,8 +295,54 @@ impl Composition {
             all.language = all.language.or(subs.language.clone());
             all.entries.extend(subs.shifted(offset, f64::MAX).entries);
         }
+        for ext in self
+            .external
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            all.language = all.language.or(ext.language.clone());
+            all.entries.extend(ext.entries.iter().cloned());
+        }
         let all = all.normalised();
         *cached = Some(all.clone());
         all
+    }
+
+    /// Shows `subs` (SRT, ASS or DCP XML, times from the composition start) in addition to the
+    /// DCP's own subtitles. Call [`Playback::keys_changed`](crate::Playback::keys_changed)
+    /// afterwards to refresh a running player.
+    pub fn add_external_subtitles(&self, subs: Subtitles) {
+        self.external
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(subs);
+        *self.subtitles.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Removes every externally loaded subtitle file; returns how many there were.
+    pub fn clear_external_subtitles(&self) -> usize {
+        let n = {
+            let mut e = self.external.lock().unwrap_or_else(|e| e.into_inner());
+            let n = e.len();
+            e.clear();
+            n
+        };
+        *self.subtitles.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        n
+    }
+
+    /// Peak level (linear, 0…1) of each sound channel in composition frame `frame`; `None`
+    /// without sound or when the frame can't be read.
+    pub fn sound_levels(&self, frame: u64) -> Option<Vec<f32>> {
+        let samples = self.sound_frame(frame).ok()??;
+        let n = self.channels.max(1) as usize;
+        let mut peaks = vec![0f32; n];
+        for chunk in samples.chunks_exact(n) {
+            for (p, v) in peaks.iter_mut().zip(chunk) {
+                *p = p.max(v.abs());
+            }
+        }
+        Some(peaks)
     }
 }

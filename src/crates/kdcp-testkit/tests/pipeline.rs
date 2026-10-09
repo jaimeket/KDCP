@@ -153,6 +153,18 @@ fn qc_measures_picture_and_sound() {
     assert_eq!(audio.bad_length_frames, 0, "A/V lengths match");
     assert_eq!(audio.reel_lufs.len(), made.reels);
     assert_eq!(audio.channels.len(), comp.channels as usize);
+
+    // Player extras: levels for the meters, and subtitles loaded on top of the DCP.
+    assert_eq!(comp.sound_levels(10).unwrap().len(), comp.channels as usize);
+    assert!(comp.subtitles().entries.is_empty());
+    let srt = dir.path().join("extra.srt");
+    std::fs::write(&srt, SRT).unwrap();
+    comp.add_external_subtitles(kdcp_subs::Subtitles::load(&srt).unwrap());
+    let subs = comp.subtitles();
+    assert_eq!(subs.entries.len(), 2);
+    assert_eq!(subs.entries[0].start, 4.0);
+    assert_eq!(comp.clear_external_subtitles(), 1);
+    assert!(comp.subtitles().entries.is_empty());
     assert!(
         report
             .issues
