@@ -19,6 +19,8 @@ pub struct CodedBlock {
     pub passes: Vec<Pass>,
     /// Number of magnitude bit-planes actually coded (0 = all coefficients zero).
     pub num_bitplanes: u32,
+    /// Coding stopped before the last bit-plane (early stop); more passes exist.
+    pub stopped_early: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -174,6 +176,7 @@ pub fn encode_block_reference(values: &[f32], w: usize, h: usize, orient: Orient
         }
     }
     CodedBlock {
+        stopped_early: false,
         data,
         passes,
         num_bitplanes: nplanes,

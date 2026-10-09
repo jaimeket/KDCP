@@ -59,18 +59,10 @@ impl J2kEncoder for NativeEncoder {
     fn encode(&self, image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
         use std::sync::atomic::Ordering;
         let hint = f64::from_bits(self.lambda_hint.load(Ordering::Relaxed));
-        let cut = (hint > 0.0).then_some(hint * skip_margin());
+        // A margin ≤ 0 disables early stopping (full coding of every block).
+        let cut = (hint > 0.0 && skip_margin() > 0.0).then_some(hint * skip_margin());
+        // Blocks that stopped too early are recoded inside (see `encode_frame_with`).
         let (stream, lambda) = encode_frame(image, params, cut)?;
-        // If the frame wanted passes we skipped (its λ fell below the cut), redo it in full.
-        let (stream, lambda) = match cut {
-            Some(c) if lambda < c => {
-                if std::env::var_os("KDCP_J2K_STATS").is_some() {
-                    eprintln!("stats: redo (lambda {lambda:.3e} < cut {c:.3e})");
-                }
-                encode_frame(image, params, None)?
-            }
-            _ => (stream, lambda),
-        };
         self.lambda_hint.store(lambda.to_bits(), Ordering::Relaxed);
         Ok(stream)
     }
@@ -86,12 +78,18 @@ fn encode_frame(
     use rayon::prelude::*;
     // Code-blocks are rayon tasks too: when frames are encoded in parallel, a core that runs
     // out of frames steals blocks from frames still in progress (efficiency cores are slow).
-    encode_frame_with(image, params, &|jobs: &[Job]| {
-        jobs.par_iter()
-            .with_min_len(256)
-            .map(|j| encode_block(&j.values, j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
-            .collect()
-    })
+    let recode = |j: &Job, c: f64| encode_block(&j.values, j.w, j.h, j.orient, Some(c / j.weight));
+    encode_frame_with(
+        image,
+        params,
+        &|jobs: &[Job]| {
+            jobs.par_iter()
+                .with_min_len(256)
+                .map(|j| encode_block(&j.values, j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
+                .collect()
+        },
+        cut.map(|c| (c, &recode as &Recode)),
+    )
 }
 
 /// One code-block's coefficients, ready for Tier-1 (on the CPU or the GPU).
@@ -109,12 +107,17 @@ pub(crate) struct Job {
     mb: i32,
 }
 
+/// Re-codes one block with a new early-stop λ (see the recoding rounds in
+/// [`encode_frame_with`]).
+pub(crate) type Recode = dyn Fn(&Job, f64) -> CodedBlock + Sync;
+
 /// The whole frame encoder with a pluggable Tier-1 stage (`code` must return one
 /// [`CodedBlock`] per job, in order).
 pub(crate) fn encode_frame_with(
     image: &Xyz12Image,
     params: &J2kParams,
     code: &dyn Fn(&[Job]) -> Vec<CodedBlock>,
+    redo: Option<(f64, &Recode)>,
 ) -> Result<(Vec<u8>, f64)> {
     {
         let (w, h) = (image.width() as usize, image.height() as usize);
@@ -188,8 +191,8 @@ pub(crate) fn encode_frame_with(
         // Tier-1 for every code-block.
         let coded = code(&jobs);
         let t_t1 = t0.elapsed();
-        let blocks: Vec<Block> = jobs
-            .into_iter()
+        let mut blocks: Vec<Block> = jobs
+            .iter()
             .zip(coded)
             .map(|(j, coded)| Block {
                 comp: j.comp,
@@ -204,48 +207,87 @@ pub(crate) fn encode_frame_with(
             .collect();
 
         // Rate control: choose truncation points under the per-frame and per-component budgets.
-        let hulls: Vec<Vec<HullPoint>> = blocks.iter().map(|b| hull(&b.coded, b.weight)).collect();
+        let mut hulls: Vec<Vec<HullPoint>> =
+            blocks.iter().map(|b| hull(&b.coded, b.weight)).collect();
         let overhead = headers_overhead(&res);
         let budget = params.max_codestream_bytes();
         let comp_budget = params.max_component_bytes();
         let mut lambda = vec![0.0f64; 3];
         let mut stream = Vec::new();
-        for attempt in 0..8 {
-            if attempt == 0 {
-                let flat = FlatHulls::new(&hulls);
-                let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead));
-                debug_assert_eq!(
-                    flat.bytes_at(l),
-                    selected_bytes(&blocks, &hulls, &[l, l, l])
+        let mut block_cuts: Option<Vec<f64>> = None;
+        for round in 0..4 {
+            for attempt in 0..8 {
+                if attempt == 0 {
+                    let flat = FlatHulls::new(&hulls);
+                    let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead));
+                    debug_assert_eq!(
+                        flat.bytes_at(l),
+                        selected_bytes(&blocks, &hulls, &[l, l, l])
+                    );
+                    lambda = vec![l; 3];
+                }
+                let choice = choose(&blocks, &hulls, &lambda);
+                let parts = assemble_tile_parts(
+                    &blocks,
+                    &choice,
+                    &res,
+                    &progressions(levels, params.profile),
                 );
-                lambda = vec![l; 3];
-            }
-            let choice = choose(&blocks, &hulls, &lambda);
-            let parts = assemble_tile_parts(
-                &blocks,
-                &choice,
-                &res,
-                &progressions(levels, params.profile),
-            );
-            stream = codestream(w as u32, h as u32, params.profile, levels, &res, &parts);
-            let over_total = stream.len() > budget;
-            let mut changed = false;
-            // Tile-parts are ordered progression-major, component-minor: part i is component i % 3.
-            let mut comp_sizes = [0usize; 3];
-            for (i, part) in parts.iter().enumerate() {
-                comp_sizes[i % 3] += part.len();
-            }
-            for (c, size) in comp_sizes.iter().enumerate() {
-                if *size > comp_budget || over_total {
-                    lambda[c] = lambda[c].max(1e-12) * 1.05;
-                    changed = true;
+                stream = codestream(w as u32, h as u32, params.profile, levels, &res, &parts);
+                let over_total = stream.len() > budget;
+                let mut changed = false;
+                // Tile-parts are ordered progression-major, component-minor: part i is component i % 3.
+                let mut comp_sizes = [0usize; 3];
+                for (i, part) in parts.iter().enumerate() {
+                    comp_sizes[i % 3] += part.len();
+                }
+                for (c, size) in comp_sizes.iter().enumerate() {
+                    if *size > comp_budget || over_total {
+                        lambda[c] = lambda[c].max(1e-12) * 1.05;
+                        changed = true;
+                    }
+                }
+                if !over_total && !changed {
+                    break;
+                }
+                if !changed {
+                    break;
                 }
             }
-            if !over_total && !changed {
+
+            // Blocks that stopped early (λ was predicted from the previous frame) but whose
+            // last coded pass was selected may have wanted more passes: code them in full and
+            // run rate control again. Cheaper than redoing the whole frame.
+            let Some((first_cut, recode)) = redo else {
+                break;
+            };
+            let cuts = block_cuts.get_or_insert_with(|| vec![first_cut; blocks.len()]);
+            let choice = choose(&blocks, &hulls, &lambda);
+            let again: Vec<usize> = (0..blocks.len())
+                .filter(|&i| {
+                    let b = &blocks[i];
+                    b.coded.stopped_early
+                        && lambda[b.comp] < cuts[i]
+                        && choice[i].0 as usize == b.coded.passes.len()
+                })
+                .collect();
+            if again.is_empty() || round == 3 {
                 break;
             }
-            if !changed {
-                break;
+            if std::env::var_os("KDCP_J2K_STATS").is_some() {
+                eprintln!("stats: recoding {} blocks (round {round})", again.len());
+            }
+            use rayon::prelude::*;
+            // λ only rises as blocks gain passes, so half the current λ is a safe new cut.
+            let recoded: Vec<CodedBlock> = again
+                .par_iter()
+                .map(|&i| recode(&jobs[i], lambda[jobs[i].comp] * 0.5))
+                .collect();
+            for (&i, coded) in again.iter().zip(recoded) {
+                cuts[i] = lambda[jobs[i].comp] * 0.5;
+                blocks[i].zero_bitplanes = jobs[i].mb - coded.num_bitplanes as i32;
+                hulls[i] = hull(&coded, blocks[i].weight);
+                blocks[i].coded = coded;
             }
         }
         if stream.len() > budget {

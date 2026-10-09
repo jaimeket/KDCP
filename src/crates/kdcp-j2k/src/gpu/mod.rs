@@ -292,6 +292,7 @@ impl GpuT1 {
                     data,
                     passes,
                     num_bitplanes: r.num_bitplanes,
+                    stopped_early: false,
                 }
             })
             .collect()
@@ -382,7 +383,7 @@ impl crate::J2kEncoder for GpuEncoder {
                     all
                 })
             };
-            crate::native::encoder::encode_frame_with(image, params, &code)
+            crate::native::encoder::encode_frame_with(image, params, &code, None)
         };
         let (stream, lambda) = run(cut)?;
         let (stream, lambda) = match cut {

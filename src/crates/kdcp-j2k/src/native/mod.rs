@@ -25,21 +25,26 @@ pub mod bench_support {
     /// Runs the frame's front end (ICT, DWT, quantisation) and returns its code-blocks.
     pub fn frame_blocks(image: &crate::Xyz12Image, params: &crate::J2kParams) -> Vec<BlockSample> {
         let collected = std::sync::Mutex::new(Vec::new());
-        let _ = super::encoder::encode_frame_with(image, params, &|jobs| {
-            let mut out = collected.lock().expect("lock");
-            for j in jobs {
-                out.push(BlockSample {
-                    values: j.values.clone(),
-                    w: j.w,
-                    h: j.h,
-                    orient: j.orient,
-                    weight: j.weight,
-                });
-            }
-            jobs.iter()
-                .map(|_| super::t1::CodedBlock::default())
-                .collect()
-        });
+        let _ = super::encoder::encode_frame_with(
+            image,
+            params,
+            &|jobs| {
+                let mut out = collected.lock().expect("lock");
+                for j in jobs {
+                    out.push(BlockSample {
+                        values: j.values.clone(),
+                        w: j.w,
+                        h: j.h,
+                        orient: j.orient,
+                        weight: j.weight,
+                    });
+                }
+                jobs.iter()
+                    .map(|_| super::t1::CodedBlock::default())
+                    .collect()
+            },
+            None,
+        );
         collected.into_inner().expect("lock")
     }
 }

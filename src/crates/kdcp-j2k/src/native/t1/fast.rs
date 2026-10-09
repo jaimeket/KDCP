@@ -360,6 +360,7 @@ pub fn encode_block(
         }
     }
     let mut mq = MqEncoder::new();
+    let mut stopped_early = false;
     let mut passes = Vec::with_capacity(3 * nplanes as usize);
 
     // Distortion still removable by later passes: starts at the block's energy, minus each
@@ -517,9 +518,22 @@ pub fn encode_block(
                 .sum::<f64>();
             remaining -= plane_gain;
             let plane_bytes = (mq.num_bytes() - plane_start.1).max(1) as f64;
-            let bound = remaining / plane_bytes;
-            let predicted = plane_gain / plane_bytes * decay();
+            // Both are estimates: the gains are linear approximations, so `remaining` can drift
+            // to ≤ 0 and a plane's gain can be ≤ 0 (refinement terms can be negative). Neither
+            // means "nothing left to gain", so they don't count as a reason to stop. Treating
+            // them as such cost 0.2 dB at 4K (GPUa.md).
+            let bound = if remaining > 0.0 {
+                remaining / plane_bytes
+            } else {
+                f64::INFINITY
+            };
+            let predicted = if plane_gain > 0.0 {
+                plane_gain / plane_bytes * decay()
+            } else {
+                f64::INFINITY
+            };
             if p > 0 && bound.min(predicted) < t {
+                stopped_early = true;
                 break;
             }
         }
@@ -536,5 +550,6 @@ pub fn encode_block(
         data,
         passes,
         num_bitplanes: nplanes,
+        stopped_early,
     }
 }

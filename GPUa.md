@@ -79,6 +79,8 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-09 | **native + contiguous horizontal DWT, vectorised ICT/gather** (`--repeat 3`, 3 runs) | ToS | 2K Scope | 150 | **24.2–26.1** (OpenJPEG 17.7–17.9 same session) | **≈1.4×**. A/B vs previous commit in the same session: 23.0–23.7 → 25.3–26.1. PSNR 65.85–65.90 |
 | 2026-10-09 | **native + register column flags, SC12, branch-free MQ byte output** (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **27.3–27.6** (OpenJPEG 18.1–18.5) | **1.5×**, PSNR 65.87–65.90 (−0.22), 0 violations |
 | 2026-10-09 | native + faster rate control (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **26.6–27.3** (OpenJPEG 17.4–17.6) | **≈1.55×**, PSNR 65.88–65.90, 0 violations |
+| 2026-10-09 | **native + early-stop estimate fix** (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **27.9** (OpenJPEG 17.8–18.0) | **≈1.56×**, **PSNR 66.03–66.04 (−0.08)**, 0 violations |
+| 2026-10-09 | **native + early-stop estimate fix** (`--repeat 2`, 24 frames) | ToS upscaled | **4K Scope** | 250 | **9.6** (OpenJPEG 5.6 same session) | **≈1.7×**, **PSNR 67.67 (−0.10)**; before the fix 9.0 fps, 67.45 (−0.32, out of spec) |
 | 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
 
 **Command:**
@@ -234,6 +236,27 @@ every pass; its checksum must stay `5ddcff5332d1faa6` (bit-identical codewords).
 | 12-bit SC table (`SC12[f & 0xFFF]`) instead of gathering 8 bits | 216.2 | 166.2 |
 | **MQ: branch-free common byte output** (pre-sized buffer, conditional store; carry/0xFF/multi-byte go to `renorm_slow`) | **197.9** | **151.9** |
 
+**Early-stop bug fixed (2026-10-09).** Blocks stopped whenever an *estimate* was ≤ 0:
+- `remaining` (energy minus linear gain estimates) can drift to ≤ 0.
+- A plane's gain can be ≤ 0, because refinement terms can be negative.
+
+That happened at any margin: even margin 1e-9 lost 0.22 dB at 4K. Non-positive estimates are now
+treated as "unknown" (∞).
+- 4K went from 67.45 to 67.67 dB, and 2K from 65.88 to 66.04 dB.
+- Both are a little faster, because fewer bad stops mean fewer wasted planes.
+- Also: `KDCP_J2K_SKIP_MARGIN=0` now really disables early stop. Before, it meant
+  `cut = Some(0)`, which still stopped on those estimates, so every "margin 0" measurement before
+  this date was not full coding.
+
+**Partial recoding replaces the full-frame redo.** When the frame's λ falls below the cut, only
+blocks that stopped early and had their last coded pass selected are recoded (cut = λ/2), and
+rate control runs again (`encode_frame_with`, up to 3 rounds).
+- Recoding restarts a block from its top plane, so more aggressive settings stay slower. Sweep
+  at 2K: (0.5, 0.25) 28.2 fps, (0.7, 0.25) 26.7, (0.5, 0.15) 26.2, (0.7, 0.15) 23.6.
+- The defaults stay at 0.5/0.25.
+- Resumable Tier-1 state would be needed to exploit tighter cuts. It's memory-heavy: about
+  10 KB/block × 22k blocks.
+
 **Rate control** (2026-10-09): flat hull arrays for bisection (`FlatHulls`, debug-asserted equal
 to `selected_bytes`), and packet assembly indexes blocks by (comp, res, band, precinct) instead
 of scanning all blocks per packet: 7–13 → 4.6–8.6 ms/frame.
@@ -295,8 +318,10 @@ Tier-1 speed, not skipping.
 
 ## Resume here
 
-**Next (route B), in order.** Status: ≈1.5× OpenJPEG (2026-10-09 late); re-profile first with the
-samply recipe above. Earlier note: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
+**Next (route B), in order.** Status (2026-10-09, end of session):
+- 2K: 27.9 fps (1.56×), −0.08 dB. 4K: 9.6 fps (1.7×), −0.10 dB. Quality is well in spec.
+- Targets: ≥38 fps 2K, ≥13 fps 4K.
+- Re-profile first with the samply recipe above. Earlier note: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
 Tier-1 must get to about 80 ms/frame single-thread.
 1. Tier-1 modelling (about 2/3 of Tier-1):
    - Per-symbol costs: `set_significant` does 8 read-modify-writes.
