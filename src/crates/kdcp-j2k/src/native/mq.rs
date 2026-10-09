@@ -94,17 +94,36 @@ const fn build_states() -> [(u32, u8, u8); 94] {
 }
 static STATES: [(u32, u8, u8); 94] = build_states();
 
+/// Context records: `Qe | MPS << 16 | next-MPS state << 17 | next-LPS state << 24`, indexed by
+/// the combined state. A context holds its record, so Qe needs one load, and both successor
+/// records can be fetched before the symbol's renormalisation is known. Padded to 128 entries so
+/// a 7-bit index needs no bounds check.
+const fn build_records() -> [u32; 128] {
+    let mut r = [0u32; 128];
+    let mut s = 0;
+    while s < 94 {
+        let (qe, nm, nl) = STATES[s];
+        r[s] = qe | ((s as u32 & 1) << 16) | ((nm as u32) << 17) | ((nl as u32) << 24);
+        s += 1;
+    }
+    r
+}
+static RECORDS: [u32; 128] = build_records();
+
+/// Context slots, a power of two so `cx & (SLOTS - 1)` needs no bounds check.
+const SLOTS: usize = 32;
+
 pub struct MqEncoder {
     a: u32,
-    c: u32,
-    ct: u32,
-    /// Output bytes `buf[..len]`; `buf[0]` is the dummy byte "before the start" the
-    /// standard's BP points at. `buf` is kept at least two bytes longer than `len` so the
-    /// common byte output can write `buf[len]` unconditionally.
+    /// C, 64 bits wide: renormalisation shifts it straight away and the byte output catches up
+    /// when CT goes ≤ 0, using `C >> −CT` (the register as it was when CT reached 0).
+    c: u64,
+    /// Bits left before the next byte output; ≤ 0 only inside `encode`.
+    ct: i32,
+    /// Output bytes; `buf[0]` is the dummy byte "before the start" the standard's BP points at.
     buf: Vec<u8>,
-    len: usize,
-    /// Combined state per context (see [`STATES`]).
-    state: [u8; NUM_CTX],
+    /// Record per context (see [`RECORDS`]).
+    state: [u32; SLOTS],
 }
 
 impl Default for MqEncoder {
@@ -116,16 +135,17 @@ impl Default for MqEncoder {
 impl MqEncoder {
     #[inline(always)]
     pub fn new() -> Self {
-        let mut state = [0u8; NUM_CTX];
+        let mut state = [0u32; SLOTS];
         for (s, c) in state.iter_mut().zip(initial_contexts()) {
-            *s = 2 * c.index + c.mps;
+            *s = RECORDS[(2 * c.index + c.mps) as usize];
         }
+        let mut buf = Vec::with_capacity(4096);
+        buf.push(0);
         MqEncoder {
             a: 0x8000,
             c: 0,
             ct: 12,
-            buf: vec![0; 4096],
-            len: 1,
+            buf,
             state,
         }
     }
@@ -133,7 +153,7 @@ impl MqEncoder {
     /// Bytes produced so far (the last one can still change through a carry), as OpenJPEG's
     /// `opj_mqc_numbytes` counts them.
     pub fn num_bytes(&self) -> usize {
-        self.len - 1
+        self.buf.len() - 1
     }
 
     /// ENCODE (C.2.2), table-driven and branch-free: the coded symbol takes the upper
@@ -141,59 +161,40 @@ impl MqEncoder {
     /// (A − Qe < Qe) swaps the two; otherwise the lower one (A = Qe). Real Tier-1 data codes at
     /// about half a bit per symbol, so MPS/LPS branches would mispredict constantly.
     ///
-    /// Renormalisation is branch-free too: the common byte output (no carry, previous byte not
-    /// 0xFF, at most one byte) is a conditional store; only the rare cases branch, to
-    /// [`renorm_slow`]. A, C and CT never have their address taken, so they stay in registers.
+    /// RENORME shifts A and C by all `n` bits at once; bytes are due only about once every
+    /// 16 symbols, so that rare case branches to [`bytes_out`]. A, C and CT never have their
+    /// address taken, so they stay in registers.
     #[inline(always)]
     pub fn encode(&mut self, cx: usize, d: u8) {
-        let st = self.state[cx];
-        let (qe, next_mps, next_lps) = STATES[st as usize];
+        let slot = cx & (SLOTS - 1);
+        let rec = self.state[slot];
+        let qe = rec & 0xFFFF;
+        let next_mps = RECORDS[((rec >> 17) & 0x7F) as usize];
+        let next_lps = RECORDS[((rec >> 24) & 0x7F) as usize];
         let a = self.a - qe;
-        let mps = d == st & 1;
-        let upper = (mps ^ (a < qe)) as u32;
-        let mask = upper.wrapping_neg();
-        let c = self.c + (qe & mask);
-        let a = (a & mask) | (qe & !mask);
+        let mps = u32::from(d) == (rec >> 16) & 1;
+        let upper = mps ^ (a < qe);
+        let c = self.c + u64::from(select_unpredictable(upper, qe, 0));
+        let a = select_unpredictable(upper, a, qe);
         let n = a.leading_zeros() - 16; // renormalisation shifts (0 when A ≥ 0x8000)
         let next = select_unpredictable(mps, next_mps, next_lps);
-        self.state[cx] = select_unpredictable(n != 0, next, st);
+        self.state[slot] = select_unpredictable(n != 0, next, rec);
         self.a = a << n;
-
-        // Shift up to the byte boundary; `emit` when CT reaches 0 there.
-        let s1 = n.min(self.ct);
-        let c = c << s1;
-        let ct = self.ct - s1;
-        let rem = n - s1;
-        let emit = ct == 0;
-        let last = self.buf[self.len - 1];
-        if (emit & ((last == 0xFF) | (c >= 0x800_0000))) | (rem >= 8) {
-            (self.c, self.ct, self.len) = renorm_slow(&mut self.buf, self.len, c, ct, rem);
-            return;
-        }
-        // BYTEOUT's common case: no carry, previous byte not 0xFF.
-        self.buf[self.len] = (c >> 19) as u8;
-        self.len += emit as usize;
-        let c = select_unpredictable(emit, c & 0x7FFFF, c);
-        let ct = select_unpredictable(emit, 8, ct);
-        self.c = c << rem;
-        self.ct = ct - rem;
-        if self.len + 2 > self.buf.len() {
-            grow(&mut self.buf);
+        self.c = c << n;
+        self.ct -= n as i32;
+        if self.ct <= 0 {
+            // The buffer moves in and out by value: passing `&mut self.buf` would make the whole
+            // encoder (A, C, CT included) live in memory instead of registers.
+            let buf = std::mem::take(&mut self.buf);
+            (self.buf, self.c, self.ct) = bytes_out(buf, self.c, self.ct);
         }
     }
 
     /// Terminates the codeword (FLUSH, C.2.9) and returns the bytes (without the dummy).
     #[inline(always)]
-    pub fn flush(mut self) -> Vec<u8> {
-        self.buf.truncate(self.len);
-        finish(self.buf, self.a, self.c, self.ct)
+    pub fn flush(self) -> Vec<u8> {
+        finish(self.buf, self.a, self.c as u32, self.ct as u32)
     }
-}
-
-#[cold]
-#[inline(never)]
-fn grow(buf: &mut Vec<u8>) {
-    buf.resize(buf.len() * 2, 0);
 }
 
 /// FLUSH (C.2.9) for the final register values; returns the bytes without the dummy.
@@ -215,34 +216,19 @@ fn finish(mut buf: Vec<u8>, a: u32, c: u32, ct: u32) -> Vec<u8> {
     buf
 }
 
-/// The general RENORME tail: C has been shifted to the byte boundary (CT may be 0, meaning a
-/// byte is due) and `rem` shifts remain. Handles carries, 0xFF stuffing and several bytes.
-/// Returns the new (C, CT, len).
+/// The byte outputs RENORME would have made while shifting: C has been shifted `−ct` bits past
+/// the point where CT reached 0. Each BYTEOUT sees the register as it was then (`C >> −ct`), and
+/// the remaining shifts are applied after it. Handles carries, 0xFF stuffing and several bytes.
 #[cold]
 #[inline(never)]
-fn renorm_slow(
-    buf: &mut Vec<u8>,
-    len: usize,
-    mut c: u32,
-    mut ct: u32,
-    mut rem: u32,
-) -> (u32, u32, usize) {
-    buf.truncate(len);
-    loop {
-        if ct == 0 {
-            (c, ct) = byte_out(buf, c);
-        }
-        if rem == 0 {
-            break;
-        }
-        let s = rem.min(ct);
-        c <<= s;
-        ct -= s;
-        rem -= s;
+fn bytes_out(mut buf: Vec<u8>, mut c: u64, mut ct: i32) -> (Vec<u8>, u64, i32) {
+    while ct <= 0 {
+        let extra = (-ct) as u32;
+        let (cm, ct_new) = byte_out(&mut buf, (c >> extra) as u32);
+        c = u64::from(cm) << extra;
+        ct = ct_new as i32 - extra as i32;
     }
-    let len = buf.len();
-    buf.resize((2 * len).max(4096), 0);
-    (c, ct, len)
+    (buf, c, ct)
 }
 
 /// BYTEOUT (C.2.5) with carry propagation into the previous byte. Returns the new (C, CT).
