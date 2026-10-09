@@ -94,21 +94,29 @@ const fn build_states() -> [(u32, u8, u8); 94] {
 }
 static STATES: [(u32, u8, u8); 94] = build_states();
 
-/// Context records: `Qe | MPS << 16 | next-MPS state << 17 | next-LPS state << 24`, indexed by
-/// the combined state. A context holds its record, so Qe needs one load, and both successor
-/// records can be fetched before the symbol's renormalisation is known. Padded to 128 entries so
-/// a 7-bit index needs no bounds check.
-const fn build_records() -> [u32; 128] {
-    let mut r = [0u32; 128];
+/// Context records, indexed by the combined state:
+/// `Qe | MPS << 16 | next-MPS state << 17 | next-LPS state << 24 | Qe·2ⁿ << 32 | n << 48`,
+/// where `n` renormalises Qe. A context holds its record, so Qe needs one load, the lower
+/// sub-interval's renormalised A is a constant, and both successor records can be fetched before
+/// the symbol's renormalisation is known. Padded to 128 entries so a 7-bit index needs no
+/// bounds check.
+const fn build_records() -> [u64; 128] {
+    let mut r = [0u64; 128];
     let mut s = 0;
     while s < 94 {
         let (qe, nm, nl) = STATES[s];
-        r[s] = qe | ((s as u32 & 1) << 16) | ((nm as u32) << 17) | ((nl as u32) << 24);
+        let n = qe.leading_zeros() - 16;
+        r[s] = qe as u64
+            | ((s as u64 & 1) << 16)
+            | ((nm as u64) << 17)
+            | ((nl as u64) << 24)
+            | (((qe << n) as u64) << 32)
+            | ((n as u64) << 48);
         s += 1;
     }
     r
 }
-static RECORDS: [u32; 128] = build_records();
+static RECORDS: [u64; 128] = build_records();
 
 /// Context slots, a power of two so `cx & (SLOTS - 1)` needs no bounds check.
 const SLOTS: usize = 32;
@@ -124,7 +132,7 @@ pub struct MqEncoder {
     /// Output bytes; `buf[0]` is the dummy byte "before the start" the standard's BP points at.
     buf: Vec<u8>,
     /// Record per context (see [`RECORDS`]).
-    state: [u32; SLOTS],
+    state: [u64; SLOTS],
 }
 
 impl Default for MqEncoder {
@@ -136,7 +144,7 @@ impl Default for MqEncoder {
 impl MqEncoder {
     #[inline(always)]
     pub fn new() -> Self {
-        let mut state = [0u32; SLOTS];
+        let mut state = [0u64; SLOTS];
         for (s, c) in state.iter_mut().zip(initial_contexts()) {
             *s = RECORDS[(2 * c.index + c.mps) as usize];
         }
@@ -169,18 +177,20 @@ impl MqEncoder {
     pub fn encode(&mut self, cx: usize, d: u8) {
         let slot = cx & (SLOTS - 1);
         let rec = self.state[slot];
-        let qe = rec & 0xFFFF;
+        let qe = (rec & 0xFFFF) as u32;
         let next_mps = RECORDS[((rec >> 17) & 0x7F) as usize];
         let next_lps = RECORDS[((rec >> 24) & 0x7F) as usize];
+        // Both candidate intervals and their renormalisations are computed side by side, so the
+        // A dependency chain is: subtract, then (compare | clz, shift), then select.
         let a = self.a - qe;
-        let mps = u32::from(d) == (rec >> 16) & 1;
+        let mps = u64::from(d) == (rec >> 16) & 1;
         let upper = mps ^ (a < qe);
+        let n_upper = a.leading_zeros() - 16; // 0 when A − Qe ≥ 0x8000
+        let n = select_unpredictable(upper, n_upper, ((rec >> 48) & 0xF) as u32);
+        self.a = select_unpredictable(upper, a << n_upper, ((rec >> 32) & 0xFFFF) as u32);
         let c = self.c + u64::from(select_unpredictable(upper, qe, 0));
-        let a = select_unpredictable(upper, a, qe);
-        let n = a.leading_zeros() - 16; // renormalisation shifts (0 when A ≥ 0x8000)
         let next = select_unpredictable(mps, next_mps, next_lps);
         self.state[slot] = select_unpredictable(n != 0, next, rec);
-        self.a = a << n;
         self.c = c << n;
         self.ct -= n as i32;
         if self.ct <= 0 {
