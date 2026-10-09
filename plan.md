@@ -1091,9 +1091,9 @@ step, benchmarks, findings, "resume here"). Update it after every step.
     launch.
   - **Moved to Phase 7 (packaging):**
     - Native macOS menu bar (in-app wordmark menu for now).
-    - Single instance and Finder "Open With".
+    - Single instance (done 2026-10-10) and Finder "Open With" (open).
     - "Keep rendering in background" with the window hidden.
-    - Dock badge and notifications.
+    - Dock badge (done 2026-10-10) and notifications (done earlier, via osascript).
   - These need the app bundle (and `muda`/AppKit integration).
   - Original item:
   - Owns the engine, config and the four modes, and routes `NavRequest`s.
@@ -1623,3 +1623,14 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     clippy, workspace tests pass.
   - **Remaining Phase 7:** native-Mac niceties (menu bar, single instance, Finder Open With, Dock
     badge, background rendering), Developer ID/notarization (needs the Apple account), manual QA §10.
+- 2026-10-10 — **Single instance and Dock badge.**
+  - `apps/kdcp/src/instance.rs`: the first GUI launch listens on `kdcp.sock` in the config
+    folder; a later `kdcp` / `kdcp gui <path>` sends its paths there and exits, and the running
+    window opens them (projects → Editor, DCPs → Player, KDM XML → Player) and takes focus.
+    Stale sockets are replaced; `KDCP_ALLOW_MULTIPLE=1` turns it off. Tested (unit tests, and by
+    hand: the second launch exits in 50 ms).
+  - `platform::set_dock_badge` (objc2, the only `unsafe`, macOS only) shows the unfinished job
+    count on the Dock icon. Not checked on screen from here.
+  - **Still open (need AppKit hooks winit 0.30 lacks):** Finder "Open With"/double-click on a
+    running or fresh app (an Apple Event, not argv; the Info.plist document types are in place),
+    the native menu bar (`muda`), and "keep rendering in background" with the window hidden.

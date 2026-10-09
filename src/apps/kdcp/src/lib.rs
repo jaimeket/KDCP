@@ -3,4 +3,6 @@
 
 pub mod cli;
 pub mod dialogs;
+pub mod instance;
+pub mod platform;
 pub mod shell;

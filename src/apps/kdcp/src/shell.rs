@@ -13,6 +13,27 @@ use kdcp_ui::{AppContext, Mode, ModeId, NavRequest, Tokens, header};
 use crate::dialogs::Dialogs;
 
 pub fn run(initial: Option<ModeId>, open: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    // One window per user: a second launch hands its path to the running app and exits.
+    let egui_ctx: Arc<std::sync::OnceLock<egui::Context>> = Arc::default();
+    let wake = {
+        let egui_ctx = egui_ctx.clone();
+        move || {
+            if let Some(c) = egui_ctx.get() {
+                c.request_repaint();
+            }
+        }
+    };
+    let launch_paths: Vec<_> = open.iter().cloned().collect();
+    let incoming = if std::env::var_os("KDCP_ALLOW_MULTIPLE").is_some() {
+        None
+    } else {
+        match crate::instance::claim(&kdcp_pipeline::certs::config_dir(), &launch_paths, wake) {
+            Ok(crate::instance::Role::Forwarded) => return Ok(()),
+            Ok(crate::instance::Role::Primary(rx)) => Some(rx),
+            // No socket (read-only config folder?): run unshared.
+            Err(_) => None,
+        }
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("KDCP")
         .with_inner_size([1440.0, 900.0])
@@ -32,7 +53,9 @@ pub fn run(initial: Option<ModeId>, open: Option<std::path::PathBuf>) -> anyhow:
         "KDCP",
         options,
         Box::new(move |cc| {
+            let _ = egui_ctx.set(cc.egui_ctx.clone());
             let mut shell = Shell::new(&cc.egui_ctx, initial, kdcp_pipeline::certs::config_dir());
+            shell.incoming = incoming;
             if let Some(p) = open {
                 shell.open_path(p);
             }
@@ -57,6 +80,10 @@ pub struct Shell {
     quitting: bool,
     disk: DiskSpace,
     notifications: bool,
+    /// Paths other launches of KDCP handed over (see [`crate::instance`]).
+    incoming: Option<crossbeam_channel::Receiver<Vec<std::path::PathBuf>>>,
+    /// The Dock badge now showing (unfinished job count).
+    badge: Option<String>,
 }
 
 impl Shell {
@@ -111,6 +138,8 @@ impl Shell {
             quitting: false,
             disk: DiskSpace::default(),
             notifications: true,
+            incoming: None,
+            badge: None,
         }
     }
 
@@ -142,6 +171,34 @@ impl Shell {
         } else {
             NavRequest::OpenDcp(vec![p])
         });
+    }
+
+    /// Opens what another launch of KDCP handed over, and brings the window forward.
+    fn pump_incoming(&mut self, egui_ctx: &egui::Context) {
+        let Some(rx) = &self.incoming else { return };
+        let batches: Vec<_> = rx.try_iter().collect();
+        if batches.is_empty() {
+            return;
+        }
+        for p in batches.into_iter().flatten() {
+            self.open_path(p);
+        }
+        egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Shows the number of unfinished jobs on the Dock icon.
+    fn update_badge(&mut self) {
+        let n = self
+            .ctx
+            .jobs
+            .iter()
+            .filter(|j| !j.state.is_finished())
+            .count();
+        let text = crate::platform::badge_text(n);
+        if text != self.badge {
+            crate::platform::set_dock_badge(text.as_deref());
+            self.badge = text;
+        }
     }
 
     /// Applies engine events to the jobs snapshot; logs finished jobs.
@@ -365,6 +422,8 @@ impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t = self.ctx.tokens;
         self.pump_events();
+        self.pump_incoming(ui.ctx());
+        self.update_badge();
         self.shortcuts(ui);
         // Gaps between panels show the app background.
         ui.painter()
