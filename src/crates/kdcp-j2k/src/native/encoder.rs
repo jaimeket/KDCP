@@ -132,6 +132,7 @@ pub(crate) fn encode_frame_with(
         let t0 = std::time::Instant::now();
         // DC level shift + irreversible colour transform (G.2), then the DWT per component.
         let mut planes = ict(image);
+        let t_ict = t0.elapsed();
         for p in &mut planes {
             forward_2d(p, w, h, levels);
         }
@@ -154,11 +155,11 @@ pub(crate) fn encode_frame_with(
                         for (gx, gy, rect) in cbs {
                             let (bw, bh) = (rect.width() as usize, rect.height() as usize);
                             let mut vals = Vec::with_capacity(bw * bh);
+                            let d = delta as f32;
                             for y in rect.y0..rect.y1 {
                                 let row = (oy + y as usize) * w + ox;
-                                for x in rect.x0..rect.x1 {
-                                    vals.push(plane[row + x as usize] / delta as f32);
-                                }
+                                let src = &plane[row + rect.x0 as usize..row + rect.x1 as usize];
+                                vals.extend(src.iter().map(|v| v / d));
                             }
                             jobs.push(Job {
                                 values: vals,
@@ -250,8 +251,9 @@ pub(crate) fn encode_frame_with(
         if profile {
             let t_end = t0.elapsed();
             eprintln!(
-                "profile: dwt {:.1} gather {:.1} t1 {:.1} rc {:.1} ms",
-                t_dwt.as_secs_f64() * 1e3,
+                "profile: ict {:.1} dwt {:.1} gather {:.1} t1 {:.1} rc {:.1} ms",
+                t_ict.as_secs_f64() * 1e3,
+                (t_dwt - t_ict).as_secs_f64() * 1e3,
                 (t_gather - t_dwt).as_secs_f64() * 1e3,
                 (t_t1 - t_gather).as_secs_f64() * 1e3,
                 (t_end - t_t1).as_secs_f64() * 1e3
@@ -312,16 +314,15 @@ fn precinct_regions(res: &Resolution, band: &Band, r: u32) -> Vec<(usize, super:
 
 fn ict(image: &Xyz12Image) -> [Vec<f32>; 3] {
     let n = image.width() as usize * image.height() as usize;
-    let mut y = Vec::with_capacity(n);
-    let mut cb = Vec::with_capacity(n);
-    let mut cr = Vec::with_capacity(n);
-    for px in image.data().as_chunks::<3>().0 {
+    let (mut y, mut cb, mut cr) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
+    let pixels = image.data().as_chunks::<3>().0;
+    for (((px, y), cb), cr) in pixels.iter().zip(&mut y).zip(&mut cb).zip(&mut cr) {
         let r = px[0] as f32 - 2048.0;
         let g = px[1] as f32 - 2048.0;
         let b = px[2] as f32 - 2048.0;
-        y.push(0.299 * r + 0.587 * g + 0.114 * b);
-        cb.push(-0.168_75 * r - 0.331_26 * g + 0.5 * b);
-        cr.push(0.5 * r - 0.418_69 * g - 0.081_31 * b);
+        *y = 0.299 * r + 0.587 * g + 0.114 * b;
+        *cb = -0.168_75 * r - 0.331_26 * g + 0.5 * b;
+        *cr = 0.5 * r - 0.418_69 * g - 0.081_31 * b;
     }
     [y, cb, cr]
 }

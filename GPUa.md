@@ -74,6 +74,9 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-08 | gpu + blocks sorted by plane count/size, share 1.0 | ToS | 2K Scope | 150 | **7.4** | kernel ≈ 175 ms/frame (5424 blocks) |
 | 2026-10-08 | native (same build) | ToS | 2K Scope | 150 | 16.0–17.6 | |
 | 2026-10-09 | native, route B (linear distortion, stripe-column flags, table MQ), benchmark encodes per scene run | ToS | 2K Scope | 150 | 18.2 (OpenJPEG 18.0 same run) | PSNR 65.85 (OpenJPEG 66.11, −0.26) |
+| 2026-10-09 | native after branch-free MQ | ToS | 2K Scope | 150 | 24.1 (OpenJPEG 17.6) | 1.37× |
+| 2026-10-09 | native + cleanup/setup work | ToS | 2K Scope | 150 | 27.7 (single run) | later runs show the machine is noisy: use `--repeat 3` |
+| 2026-10-09 | **native + contiguous horizontal DWT, vectorised ICT/gather** (`--repeat 3`, 3 runs) | ToS | 2K Scope | 150 | **24.2–26.1** (OpenJPEG 17.7–17.9 same session) | **≈1.4×**. A/B vs previous commit in the same session: 23.0–23.7 → 25.3–26.1. PSNR 65.85–65.90 |
 | 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
 
 **Command:**
@@ -221,13 +224,21 @@ every pass; its checksum must stay `5ddcff5332d1faa6` (bit-identical codewords).
 | Linear f32 distortion (no per-coefficient f64 recon) | 378 | — |
 | Stripe-column flags (one `u64` per 4-row column; whole-column skips) | 341 | 255 |
 | Table-driven MQ (`STATES[94]`, combined index+MPS) | 322.7 | 248.4 |
-| **Branch-free MQ** (`select_unpredictable`, registers kept off the stack) | **268.6** | **203.1** |
+| Branch-free MQ (`select_unpredictable`, registers kept off the stack) | 268.6 | 203.1 |
+| SP/MR walk eligible rows via lane bitmasks (no gain by itself) | 269.4 | 204.4 |
+| Cleanup: lane masks + per-column max for run-length test; real "nothing to code" fast path | 242.1 | 190.3 |
+| Block setup in one pass without `/`/`%`; vectorised energy sum | **232.0** | **170.7** |
 
 **MQ coder in isolation** (`cargo run --release -p kdcp-j2k --example bench_mq`, mixed skewed
 symbols): 8.6 → **5.5 ns/symbol**. All-MPS floor 4.2–4.5 ns (the serial A-register chain).
 Two interleaved encoders give 5.0 ns, so it isn't worth restructuring for.
 
-**Stage profile** (`KDCP_J2K_PROFILE=1`, one thread, per frame, before branch-free MQ): ICT+DWT
+**Stage profile after this round** (one thread, ms/frame): ICT 1.9, DWT 8, gather 2.5–3,
+Tier-1 115–125 (more on scene cuts), rate control 6–7. Tier-1 without MQ coding (MQ replaced by a
+dummy) is about 156 of 232 ms in `bench_t1` full mode: context modelling, not the MQ coder, is the
+larger half.
+
+**Earlier stage profile** (`KDCP_J2K_PROFILE=1`, one thread, per frame, before branch-free MQ): ICT+DWT
 21 ms, code-block gather 5 ms, Tier-1 160–255 ms, rate control 7–15 ms. `KDCP_J2K_STATS=1`
 shows early stop keeps 83–87% of coded bytes (only about 15% wasted). The big lever is raw
 Tier-1 speed, not skipping.
@@ -241,11 +252,16 @@ Tier-1 speed, not skipping.
 
 ## Resume here
 
-**Next (route B), in order:**
-1. Re-measure `bench_encoders` end to end after branch-free MQ, and add a row above.
-2. Tier-1 modelling loop: the same mispredict treatment (branch-free MR context and
-   distortion). Look at SP/cleanup per-coefficient branches. SP is about 42% and MR about 30%
-   of T1 time.
+**Next (route B), in order.** Status: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
+Tier-1 must get to about 80 ms/frame single-thread.
+1. Tier-1 modelling (about 2/3 of Tier-1):
+   - Per-symbol costs: `set_significant` does 8 read-modify-writes.
+   - The `bit == 1` branch mispredicts.
+   - SP recomputes eligibility per row.
+   - Ideas: column-level precomputed bit-plane nibbles, i.e. pack the 4 rows' bits for plane p
+     from `mags` once per plane per column.
+2. Smarter early stop: decide per pass, not per plane, and skip coding MR/cleanup passes of the
+   final plane when predicted useless.
 3. MQ byte-out: the `n ≥ CT` branch mispredicts about once per byte. A 64-bit C with delayed
    byte output is possible, but its carry/0xFF equivalence needs care; the tests catch errors.
 4. DWT (21 ms): NEON/column blocking; gather + rate control (12–20 ms).

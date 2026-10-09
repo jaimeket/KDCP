@@ -130,7 +130,7 @@ fn lift_rows(plane: &mut [f32], stride: usize, cw: usize, ch: usize, start: usiz
         let up = if i == 0 { 1 } else { i - 1 };
         let down = if i + 1 >= ch { ch - 2 } else { i + 1 };
         let (head, tail) = plane.split_at_mut(i * stride);
-        let (row, rest) = tail.split_at_mut(stride);
+        let (row, rest) = tail.split_at_mut(stride.min(tail.len()));
         let pick = |r: usize| -> &[f32] {
             if r < i {
                 &head[r * stride..r * stride + cw]
@@ -146,62 +146,87 @@ fn lift_rows(plane: &mut [f32], stride: usize, cw: usize, ch: usize, start: usiz
     }
 }
 
+/// Columns per vertical strip. Measured 2026-10-09 (2K, M1): narrower strips (32–512) were
+/// slower than whole rows, both on one core and with 8 frames in parallel, so a strip is a whole
+/// 4K row. Kept as a knob for other machines.
+const STRIP: usize = 4096;
+
 fn vertical(plane: &mut [f32], stride: usize, cw: usize, ch: usize, tmp: &mut [f32]) {
-    lift_rows(plane, stride, cw, ch, 1, ALPHA);
-    lift_rows(plane, stride, cw, ch, 0, BETA);
-    lift_rows(plane, stride, cw, ch, 1, GAMMA);
-    lift_rows(plane, stride, cw, ch, 0, DELTA);
-    // Scale and de-interleave: even rows (low-pass) to the top, odd rows (high-pass) below.
     let lows = ch.div_ceil(2);
-    for i in 0..ch {
-        let (dst, scale) = if i % 2 == 0 {
-            (i / 2, 1.0 / K)
-        } else {
-            (lows + i / 2, K / 2.0)
-        };
-        let src = &plane[i * stride..i * stride + cw];
-        for (d, &v) in tmp[dst * cw..dst * cw + cw].iter_mut().zip(src) {
-            *d = v * scale;
+    for x0 in (0..cw).step_by(STRIP) {
+        let sw = STRIP.min(cw - x0);
+        let strip = &mut plane[x0..];
+        lift_rows(strip, stride, sw, ch, 1, ALPHA);
+        lift_rows(strip, stride, sw, ch, 0, BETA);
+        lift_rows(strip, stride, sw, ch, 1, GAMMA);
+        lift_rows(strip, stride, sw, ch, 0, DELTA);
+        // Scale and de-interleave: even rows (low-pass) to the top, odd rows (high-pass) below.
+        for i in 0..ch {
+            let (dst, scale) = if i % 2 == 0 {
+                (i / 2, 1.0 / K)
+            } else {
+                (lows + i / 2, K / 2.0)
+            };
+            let src = &strip[i * stride..i * stride + sw];
+            for (d, &v) in tmp[dst * sw..dst * sw + sw].iter_mut().zip(src) {
+                *d = v * scale;
+            }
+        }
+        for i in 0..ch {
+            strip[i * stride..i * stride + sw].copy_from_slice(&tmp[i * sw..i * sw + sw]);
         }
     }
-    for i in 0..ch {
-        plane[i * stride..i * stride + cw].copy_from_slice(&tmp[i * cw..i * cw + cw]);
-    }
 }
 
-/// One lifting step over the odd (`start = 1`) or even (`start = 0`) samples of a row.
+/// Predict step on de-interleaved samples: `hi[i] += c·(lo[i] + lo[i+1])`, mirroring the last
+/// low sample when the signal length is even.
 #[inline]
-fn lift_row(r: &mut [f32], start: usize, c: f32) {
-    let n = r.len();
-    let mut i = start;
-    if i == 0 {
-        r[0] += c * (r[1] + r[1]); // x[−1] = x[1]
-        i = 2;
+fn predict(hi: &mut [f32], lo: &[f32], c: f32) {
+    let m = hi.len().min(lo.len() - 1);
+    for ((h, &a), &b) in hi[..m].iter_mut().zip(&lo[..m]).zip(&lo[1..=m]) {
+        *h += c * (a + b);
     }
-    while i + 1 < n {
-        r[i] += c * (r[i - 1] + r[i + 1]);
-        i += 2;
-    }
-    if i < n {
-        r[i] += c * (r[i - 1] + r[i - 1]); // x[n] = x[n−2]
+    if m < hi.len() {
+        hi[m] += c * (lo[m] + lo[m]);
     }
 }
 
+/// Update step: `lo[i] += c·(hi[i−1] + hi[i])`, with `hi[−1] = hi[0]` and the last high sample
+/// mirrored when the signal length is odd.
+#[inline]
+fn update(lo: &mut [f32], hi: &[f32], c: f32) {
+    lo[0] += c * (hi[0] + hi[0]);
+    let m = lo.len().min(hi.len());
+    for ((l, &a), &b) in lo[1..m].iter_mut().zip(&hi[..m - 1]).zip(&hi[1..m]) {
+        *l += c * (a + b);
+    }
+    if m < lo.len() {
+        lo[m] += c * (hi[m - 1] + hi[m - 1]);
+    }
+}
+
+/// Horizontal transform of one row: de-interleave first so every lifting step runs over
+/// contiguous, vectorisable memory (same operations in the same order as [`forward_1d`]).
 fn horizontal(row: &mut [f32], tmp: &mut [f32]) {
-    lift_row(row, 1, ALPHA);
-    lift_row(row, 0, BETA);
-    lift_row(row, 1, GAMMA);
-    lift_row(row, 0, DELTA);
     let n = row.len();
     let lows = n.div_ceil(2);
-    for i in 0..n {
-        if i % 2 == 0 {
-            tmp[i / 2] = row[i] / K;
-        } else {
-            tmp[lows + i / 2] = row[i] * (K / 2.0);
-        }
+    let (lo, hi) = tmp[..n].split_at_mut(lows);
+    for (i, l) in lo.iter_mut().enumerate() {
+        *l = row[2 * i];
     }
-    row.copy_from_slice(&tmp[..n]);
+    for (i, h) in hi.iter_mut().enumerate() {
+        *h = row[2 * i + 1];
+    }
+    predict(hi, lo, ALPHA);
+    update(lo, hi, BETA);
+    predict(hi, lo, GAMMA);
+    update(lo, hi, DELTA);
+    for (d, &v) in row[..lows].iter_mut().zip(lo.iter()) {
+        *d = v / K;
+    }
+    for (d, &v) in row[lows..].iter_mut().zip(hi.iter()) {
+        *d = v * (K / 2.0);
+    }
 }
 
 /// The straightforward column-by-column version, kept as the reference for tests.

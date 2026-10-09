@@ -171,6 +171,27 @@ const SIG4: u64 = lanes(SIG);
 const NEIGHBOURS4: u64 = lanes(NEIGHBOURS);
 const RL_BLOCKERS4: u64 = lanes(SIG | VISITED | NEIGHBOURS);
 const VISITED4: u64 = lanes(VISITED);
+const ONE4: u64 = lanes(1);
+
+/// Bit 0 of each lane set where the lane has `bit` (a single flag bit) set.
+#[inline(always)]
+const fn lane_bit(col: u64, bit: u16) -> u64 {
+    (col >> bit.trailing_zeros()) & ONE4
+}
+
+/// Bit 0 of each lane set where the lane has any significant neighbour.
+#[inline(always)]
+const fn lane_has_neighbour(col: u64) -> u64 {
+    // Each lane's neighbour byte plus 0xFF carries into bit 8 iff it is non-zero; lanes are
+    // 16 bits wide so nothing crosses into the next lane.
+    (((col & NEIGHBOURS4) + lanes(0xFF)) >> 8) & ONE4
+}
+
+/// Lanes `0..rows` (bit 0 of each).
+#[inline(always)]
+const fn row_lanes(rows: usize) -> u64 {
+    ONE4 >> (16 * (4 - rows))
+}
 
 impl Flags {
     /// Column index of stripe `s`, column `x` (unpadded coordinates).
@@ -224,6 +245,22 @@ pub(crate) fn decay() -> f64 {
     })
 }
 
+/// Σ v², in f32 lanes (independent accumulators vectorise) summed in f64 per chunk.
+fn energy(absval: &[f32]) -> f64 {
+    let (chunks, rest) = absval.as_chunks::<8>();
+    let mut total: f64 = rest.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    for group in chunks.chunks(16) {
+        let mut acc = [0f32; 8];
+        for c in group {
+            for i in 0..8 {
+                acc[i] += c[i] * c[i];
+            }
+        }
+        total += acc.iter().map(|&a| a as f64).sum::<f64>();
+    }
+    total
+}
+
 pub fn encode_block(
     values: &[f32],
     w: usize,
@@ -231,8 +268,10 @@ pub fn encode_block(
     orient: Orient,
     stop_below: Option<f64>,
 ) -> CodedBlock {
-    let mags: Vec<u32> = values.iter().map(|v| v.abs() as u32).collect();
-    let max = mags.iter().copied().max().unwrap_or(0);
+    // |v| in f32 and its integer magnitude.
+    let absval: Vec<f32> = values.iter().map(|v| v.abs()).collect();
+    let mags: Vec<u32> = absval.iter().map(|&a| a as u32).collect();
+    let max = mags.iter().fold(0, |m, &v| m.max(v));
     if max == 0 {
         return CodedBlock::default();
     }
@@ -247,11 +286,11 @@ pub fn encode_block(
         cols: vec![0u64; (stripes + 2) * (w + 2)],
         cw: w + 2,
     };
-    for (i, v) in values.iter().enumerate() {
-        if *v < 0.0 {
-            let (y, x) = (i / w, i % w);
-            let ci = fl.ci(y / 4, x);
-            fl.or(ci, y % 4, NEG);
+    for (y, row) in values.chunks_exact(w).enumerate() {
+        let base = fl.ci(y / 4, 0);
+        let shift = 16 * (y % 4);
+        for (c, v) in fl.cols[base..base + w].iter_mut().zip(row) {
+            *c |= (u64::from(*v < 0.0) * NEG as u64) << shift;
         }
     }
     // |v| in f32. Distortion gains are linear in the coefficient's position t inside its
@@ -260,13 +299,24 @@ pub fn encode_block(
     //   refinement at plane p:    4^p · (t′ − 1.25) if bit=1,  4^p · (0.75 − t′) if bit=0,
     //                             t′ = (|v| − known bits above p) / 2^p ∈ [0, 2)
     // so each pass sums cheap f32 terms and scales by 4^p once.
-    let absval: Vec<f32> = values.iter().map(|v| v.abs()).collect();
+    // Per stripe column: the largest magnitude among its rows (run-length mode test).
+    let mut colmax = vec![0u32; stripes * w];
+    for (y, row) in mags.chunks_exact(w).enumerate() {
+        let cm = &mut colmax[(y / 4) * w..(y / 4 + 1) * w];
+        for (m, &v) in cm.iter_mut().zip(row) {
+            *m = (*m).max(v);
+        }
+    }
     let mut mq = MqEncoder::new();
     let mut passes = Vec::with_capacity(3 * nplanes as usize);
 
     // Distortion still removable by later passes: starts at the block's energy, minus each
     // pass's gain. Used for the early-stop bound below.
-    let mut remaining: f64 = absval.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    let mut remaining: f64 = if stop_below.is_some() {
+        energy(&absval)
+    } else {
+        0.0
+    };
     for p in (0..nplanes).rev() {
         let plane_start = (passes.len(), mq.num_bytes());
         let inv = 1.0 / (1u32 << p) as f32;
@@ -281,11 +331,18 @@ pub fn encode_block(
                     if fl.cols[ci] & NEIGHBOURS4 == 0 {
                         continue; // nothing in this column has a significant neighbour
                     }
-                    for r in 0..rows {
-                        let f = fl.get(ci, r);
-                        if f & SIG != 0 || f & NEIGHBOURS == 0 {
-                            continue;
+                    // Visit eligible rows (not significant, some significant neighbour) in
+                    // order. Coding row r can make row r+1 eligible, so recompute each time.
+                    let mut todo = row_lanes(rows);
+                    loop {
+                        let col = fl.cols[ci];
+                        let elig = lane_has_neighbour(col) & !lane_bit(col, SIG) & todo;
+                        if elig == 0 {
+                            break;
                         }
+                        let r = elig.trailing_zeros() as usize / 16;
+                        todo &= !((1u64 << (16 * r + 1)) - 1);
+                        let f = fl.get(ci, r);
                         let k = (4 * st + r) * w + x;
                         let bit = ((mags[k] >> p) & 1) as u8;
                         mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
@@ -307,17 +364,17 @@ pub fn encode_block(
             // Magnitude refinement.
             let mut dist = 0.0f32;
             for st in 0..stripes {
-                let rows = (h - 4 * st).min(4);
                 for x in 0..w {
                     let ci = fl.ci(st, x);
                     if fl.cols[ci] & SIG4 == 0 {
                         continue;
                     }
-                    for r in 0..rows {
+                    let col = fl.cols[ci];
+                    let mut elig = lane_bit(col, SIG) & !lane_bit(col, VISITED);
+                    while elig != 0 {
+                        let r = elig.trailing_zeros() as usize / 16;
+                        elig &= elig - 1;
                         let f = fl.get(ci, r);
-                        if f & (SIG | VISITED) != SIG {
-                            continue;
-                        }
                         let cx = if f & REFINED != 0 {
                             16
                         } else if f & NEIGHBOURS != 0 {
@@ -330,7 +387,8 @@ pub fn encode_block(
                         mq.encode(cx, bit as u8);
                         fl.or(ci, r, REFINED);
                         let t = (absval[k] - ((mags[k] >> (p + 1)) << (p + 1)) as f32) * inv;
-                        dist += if bit == 1 { t - 1.25 } else { 0.75 - t };
+                        // bit 1: t − 1.25, bit 0: 0.75 − t.
+                        dist += bit as f32 * (2.0 * t - 2.0) + 0.75 - t;
                     }
                 }
             }
@@ -347,38 +405,36 @@ pub fn encode_block(
             for x in 0..w {
                 let ci = fl.ci(st, x);
                 let col = fl.cols[ci];
-                let mut start = 0;
-                if rows == 4 && col & RL_BLOCKERS4 == 0 {
-                    let k0 = 4 * st * w + x;
-                    let first_one = (0..4).find(|&r| (mags[k0 + r * w] >> p) & 1 == 1);
-                    match first_one {
-                        None => {
-                            mq.encode(CTX_RL, 0);
-                            continue;
-                        }
-                        Some(r) => {
-                            mq.encode(CTX_RL, 1);
-                            mq.encode(CTX_UNI, (r >> 1) as u8);
-                            mq.encode(CTX_UNI, (r & 1) as u8);
-                            let f = fl.get(ci, r);
-                            let (cx, xor) = SC[sc_index(f)];
-                            mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                            fl.set_significant(ci, r);
-                            dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
-                            start = r + 1;
-                        }
-                    }
-                } else if col & VISITED4 != 0 && col & !lanes(SIG | VISITED | NEG | REFINED) == 0 {
-                    // Nothing to code; just clear the marks.
-                    fl.cols[ci] &= !VISITED4;
+                // Rows still to code: neither significant nor visited by significance
+                // propagation. The VISITED marks are cleared for the next bit-plane.
+                let mut need = row_lanes(rows) & !(lane_bit(col, SIG) | lane_bit(col, VISITED));
+                fl.cols[ci] = col & !VISITED4;
+                if need == 0 {
                     continue;
                 }
-                for r in start..rows {
-                    let f = fl.get(ci, r);
-                    if f & (SIG | VISITED) != 0 {
-                        fl.cols[ci] &= !((VISITED as u64) << (16 * r));
+                if rows == 4 && col & RL_BLOCKERS4 == 0 {
+                    // Run-length mode. No row is significant, so no bit above p is set and
+                    // "a 1 at plane p" is "the column's maximum magnitude ≥ 2^p".
+                    if colmax[st * w + x] >> p == 0 {
+                        mq.encode(CTX_RL, 0);
                         continue;
                     }
+                    let k0 = 4 * st * w + x;
+                    let r = (0..4).find(|&r| mags[k0 + r * w] >> p != 0).unwrap_or(3);
+                    mq.encode(CTX_RL, 1);
+                    mq.encode(CTX_UNI, (r >> 1) as u8);
+                    mq.encode(CTX_UNI, (r & 1) as u8);
+                    let f = fl.get(ci, r);
+                    let (cx, xor) = SC[sc_index(f)];
+                    mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
+                    fl.set_significant(ci, r);
+                    dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
+                    need &= !((1u64 << (16 * r + 1)) - 1);
+                }
+                while need != 0 {
+                    let r = need.trailing_zeros() as usize / 16;
+                    need &= need - 1;
+                    let f = fl.get(ci, r);
                     let k = (4 * st + r) * w + x;
                     let bit = ((mags[k] >> p) & 1) as u8;
                     mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
