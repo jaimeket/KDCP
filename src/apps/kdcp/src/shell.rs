@@ -86,7 +86,7 @@ impl Shell {
             Box::new(kdcp_mode_editor::EditorMode::default()),
             Box::new(kdcp_mode_player::PlayerMode::default()),
             Box::new(kdcp_mode_batch::BatchMode),
-            Box::new(kdcp_mode_kdm::KdmMode),
+            Box::new(kdcp_mode_kdm::KdmMode::default()),
         ];
         let jobs = engine.jobs();
         Shell {

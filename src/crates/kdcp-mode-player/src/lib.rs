@@ -514,6 +514,30 @@ impl PlayerMode {
                 self.export_certificate(ctx);
             }
         });
+        if encrypted {
+            // We can make KDMs when this DCP sits in one of our projects (the folder above holds
+            // keys.kdcp).
+            let project = self
+                .folders
+                .first()
+                .and_then(|f| f.parent())
+                .filter(|p| p.join("keys.kdcp").is_file())
+                .map(Path::to_path_buf);
+            let cpl = self.selected.and_then(|i| self.cpls.get(i)).map(|c| c.id);
+            let button = ui.add_enabled(
+                project.is_some(),
+                egui::Button::new("Make KDM for this DCP…"),
+            );
+            if project.is_none() {
+                button.on_disabled_hover_text(
+                    "Only possible when KDCP made this DCP (its project holds the keys); or use a DKDM in KDM mode",
+                );
+            } else if button.clicked()
+                && let (Some(project), Some(cpl)) = (project, cpl)
+            {
+                ctx.nav.push(NavRequest::MakeKdms { project, cpl });
+            }
+        }
         match &self.kdm_status {
             Some(Ok(m)) => {
                 ui.label(RichText::new(m).small().color(t.success));

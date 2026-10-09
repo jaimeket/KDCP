@@ -230,6 +230,68 @@ impl EditorMode {
         }
     }
 
+    /// The newest encrypted composition made from this project.
+    fn newest_encrypted(&self) -> Result<kdcp_pipeline::kdm::ProjectCpl, String> {
+        let Some(s) = &self.session else {
+            return Err("Open a film first.".into());
+        };
+        kdcp_pipeline::kdm::project_cpls(&s.dir)
+            .map_err(|e| format!("{e:#}"))?
+            .into_iter()
+            .find(|c| c.encrypted)
+            .ok_or_else(|| "Make the encrypted DCP first (Make DCP), then make KDMs.".to_string())
+    }
+
+    fn open_kdm_mode(&mut self, ctx: &mut AppContext) {
+        match self.newest_encrypted() {
+            Ok(c) => {
+                if let Some(s) = &self.session {
+                    ctx.nav.push(NavRequest::MakeKdms {
+                        project: s.dir.clone(),
+                        cpl: c.id,
+                    });
+                }
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// A KDM for our own Player, saved to a file the user chooses.
+    fn make_self_kdm(&mut self, ctx: &mut AppContext) {
+        let result = (|| -> Result<Option<PathBuf>, String> {
+            let cpl = self.newest_encrypted()?;
+            let dir = self
+                .session
+                .as_ref()
+                .map(|s| s.dir.clone())
+                .ok_or("no film")?;
+            let source =
+                kdcp_pipeline::kdm::project_source(&dir, &cpl).map_err(|e| format!("{e:#}"))?;
+            let player = kdcp_pipeline::certs::load_or_create_decryption(&ctx.config_dir)
+                .map_err(|e| format!("{e:#}"))?;
+            let signer = kdcp_pipeline::certs::load_or_create_signer(&ctx.config_dir)
+                .map_err(|e| format!("{e:#}"))?;
+            let kdm = kdcp_pipeline::kdm::self_kdm(
+                &source,
+                &player,
+                &signer,
+                kdcp_core::Timestamp::now(),
+            )
+            .map_err(|e| format!("{e:#}"))?;
+            let default = format!("KDM_self_{}.xml", kdcp_kdm::output::safe(&source.title));
+            let Some(path) = kdcp_ui::files::save_file("Save the self-KDM", &default) else {
+                return Ok(None);
+            };
+            std::fs::write(&path, kdm.xml).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(Some(path))
+        })();
+        match result {
+            Ok(Some(p)) => ctx.log(format!("Self-KDM saved to {}", p.display())),
+            Ok(None) => {}
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     fn shortcuts(&mut self, ui: &egui::Ui, ctx: &mut AppContext) {
         let typing = ui.ctx().egui_wants_keyboard_input();
         let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -320,6 +382,23 @@ impl EditorMode {
                 && let Some(s) = &mut self.session
             {
                 s.redo();
+            }
+            if self.session.as_ref().is_some_and(|s| s.film.dcp.encrypted) {
+                ui.separator();
+                if ui
+                    .button("Make KDMs…")
+                    .on_hover_text("Open KDM mode for this film's encrypted DCP")
+                    .clicked()
+                {
+                    self.open_kdm_mode(ctx);
+                }
+                if ui
+                    .button("Self-KDM")
+                    .on_hover_text("A KDM for this app's own Player, saved where you choose")
+                    .clicked()
+                {
+                    self.make_self_kdm(ctx);
+                }
             }
             if let Some(s) = &self.session {
                 ui.separator();

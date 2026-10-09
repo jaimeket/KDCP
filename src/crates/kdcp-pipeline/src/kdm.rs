@@ -39,7 +39,7 @@ pub fn project_cpls(project: &Path) -> anyhow::Result<Vec<ProjectCpl>> {
             )
         })
         .collect();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     let mut out = Vec::new();
     for (_, dir) in dirs {
         let Ok(dcp) = Dcp::open(&dir) else { continue };
@@ -244,4 +244,60 @@ pub fn make_dkdm(
 /// The private key must belong to `cert`: a guard for DKDM use.
 pub fn key_matches(cert: &Certificate, key: &PrivateKey) -> bool {
     cert.public_key().is_ok_and(|p| p == key.public_key())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kdcp_crypto::{ChainSpec, generate_chain};
+
+    #[test]
+    fn self_kdm_unlocks_for_our_own_player() {
+        let from = Timestamp::now().add_seconds(-3600);
+        let signer = generate_chain(&ChainSpec::kdcp_signer(from)).unwrap();
+        let player = generate_chain(&ChainSpec::kdcp_decryption(from)).unwrap();
+        let source = Source {
+            cpl_id: Uuid::new_v4(),
+            title: "Self Test".into(),
+            keys: vec![KdmKey {
+                key_type: "MDIK".into(),
+                key_id: Uuid::new_v4(),
+                key: [3; 16],
+            }],
+            origin: String::new(),
+        };
+        let now = Timestamp::now();
+        let f = self_kdm(&source, &player, &signer, now).unwrap();
+        let kdm = Kdm::parse(&f.xml).unwrap();
+        kdm.validate(player.chain.leaf(), Some(source.cpl_id), now)
+            .unwrap();
+        assert_eq!(kdm.decrypt(&player.key).unwrap(), source.keys);
+        assert!(key_matches(player.chain.leaf(), &player.key));
+        assert!(!key_matches(signer.chain.leaf(), &player.key));
+    }
+
+    #[test]
+    fn rejects_backwards_windows() {
+        let from = Timestamp::now().add_seconds(-3600);
+        let signer = generate_chain(&ChainSpec::kdcp_signer(from)).unwrap();
+        let player = generate_chain(&ChainSpec::kdcp_decryption(from)).unwrap();
+        let source = Source {
+            cpl_id: Uuid::new_v4(),
+            title: "T".into(),
+            keys: vec![],
+            origin: String::new(),
+        };
+        let r = Recipient {
+            cinema: "c".into(),
+            screen: "s".into(),
+            certificate: player.chain.leaf().clone(),
+            trusted_devices: vec![],
+        };
+        let now = Timestamp::now();
+        let w = Window {
+            from: now,
+            to: now.add_seconds(-10),
+        };
+        assert!(make_kdms(&source, &[r], w, Options::default(), &signer, now).is_err());
+    }
 }

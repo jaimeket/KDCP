@@ -145,6 +145,7 @@ fn xmlsec1_verifies_the_by_id_signature() {
 /// encrypted DCP with it. (Stands in for "plays in DCP-o-matic Player", which uses the same
 /// libdcp decryption.)
 #[test]
+#[ignore = "needs DCP-o-matic 2 installed; an Intel app under Rosetta that can wedge on crashes. Run with --ignored"]
 fn dcpomatic_decrypts_our_encrypted_dcp_with_our_kdm() {
     use kdcp_pipeline::kdm as kdms;
     use kdcp_project::{Content, Film};

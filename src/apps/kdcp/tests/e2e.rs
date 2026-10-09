@@ -135,3 +135,122 @@ fn new_add_make_variants() {
         clairmeta_ok(&out_dir);
     }
 }
+
+/// KDMs from the command line: certs → kdm → parse/decrypt, and dkdm → kdm --dkdm.
+#[test]
+fn cli_makes_kdms_and_dkdms() {
+    use kdcp_core::Timestamp;
+    use kdcp_crypto::PrivateKey;
+    use kdcp_kdm::Kdm;
+    if require(Tool::Ffmpeg).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let clip = kdcp_testkit::generate_clip(
+        dir.path(),
+        "c.mov",
+        &kdcp_testkit::ClipSpec {
+            seconds: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let project = dir.path().join("p");
+    let p = project.to_str().unwrap();
+    kdcp(&config, &["new", p, "--name", "Kdm Cli"]);
+    kdcp(&config, &["add", p, clip.to_str().unwrap()]);
+    kdcp(
+        &config,
+        &["set", p, "dcp.encrypted=true", "dcp.content_kind=test"],
+    );
+    kdcp(&config, &["make", p]);
+
+    // A screen certificate (here: the player's own, exported) → one KDM file.
+    let cert = dir.path().join("screen.pem");
+    kdcp(&config, &["certs", "export", "-o", cert.to_str().unwrap()]);
+    let kdm_path = dir.path().join("k.xml");
+    let out = kdcp(
+        &config,
+        &[
+            "kdm",
+            "--project",
+            p,
+            "--cert",
+            cert.to_str().unwrap(),
+            "--to",
+            "+1w",
+            "-o",
+            kdm_path.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("1 KDM(s)"), "{out}");
+    let player_key = PrivateKey::from_pem(
+        &std::fs::read_to_string(config.join("certs/player-key.pem")).unwrap(),
+    )
+    .unwrap();
+    let kdm = Kdm::parse(&std::fs::read_to_string(&kdm_path).unwrap()).unwrap();
+    assert_eq!(kdm.decrypt(&player_key).unwrap().len(), 2);
+    let player_cert = kdcp_crypto::CertificateChain::from_pem(
+        &std::fs::read_to_string(config.join("certs/player-chain.pem")).unwrap(),
+    )
+    .unwrap();
+    kdm.validate(player_cert.leaf(), None, Timestamp::now())
+        .unwrap();
+
+    // A DKDM, then a KDM from it (with a zip output), unlock the same keys.
+    let dkdm = dir.path().join("d.xml");
+    kdcp(
+        &config,
+        &["dkdm", "--project", p, "-o", dkdm.to_str().unwrap()],
+    );
+    let zips = dir.path().join("zips");
+    kdcp(
+        &config,
+        &[
+            "kdm",
+            "--dkdm",
+            dkdm.to_str().unwrap(),
+            "--cert",
+            cert.to_str().unwrap(),
+            "--to",
+            "+1w",
+            "--zip",
+            "-o",
+            zips.to_str().unwrap(),
+        ],
+    );
+    let zip = std::fs::read_dir(&zips)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_index(0).unwrap(), &mut xml).unwrap();
+    assert_eq!(
+        Kdm::parse(&xml).unwrap().decrypt(&player_key).unwrap(),
+        kdm.decrypt(&player_key).unwrap()
+    );
+
+    // Errors are explained.
+    let bad = Command::new(env!("CARGO_BIN_EXE_kdcp"))
+        .args([
+            "kdm",
+            "--project",
+            p,
+            "--cert",
+            cert.to_str().unwrap(),
+            "--from",
+            "+2d",
+            "--to",
+            "+1d",
+        ])
+        .env("KDCP_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("ends before it starts"));
+}

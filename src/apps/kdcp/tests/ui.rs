@@ -286,3 +286,123 @@ fn player_plays_an_encrypted_dcp_after_loading_a_kdm() {
     h.get_by_label("🔓 Unlocked");
     h.get_by_label_contains("KDM accepted");
 }
+
+#[test]
+fn editor_to_kdm_mode_makes_kdms_for_ticked_screens() {
+    use kdcp_core::{Timestamp, Uuid};
+    use kdcp_kdm::db::{Cinema, CinemaDb, Screen};
+    let dir = tempfile::tempdir().unwrap();
+    let Some(project) = project_with_clip(dir.path()) else {
+        return;
+    };
+    let config = dir.path().join("config");
+    let mut film = kdcp_project::Film::load(&project).unwrap();
+    film.dcp.encrypted = true;
+    film.save(&project).unwrap();
+    let dcp = make_dcp_of(&project, &config);
+    let cpl = kdcp_dcp::reader::Dcp::open(&dcp).unwrap().cpls[0].cpl.id;
+
+    // A cinema with two screens, each with its own certificate.
+    let from = Timestamp::now().add_seconds(-3600);
+    let screens: Vec<(Screen, kdcp_crypto::Signer)> = ["1", "2"]
+        .iter()
+        .map(|n| {
+            let chain = kdcp_crypto::generate_chain(&kdcp_crypto::ChainSpec::kdcp_decryption(from))
+                .unwrap();
+            (
+                Screen {
+                    name: format!("Screen {n}"),
+                    certificate_pem: chain.chain.leaf().to_pem(),
+                    ..Screen::default()
+                },
+                chain,
+            )
+        })
+        .collect();
+    let db = CinemaDb {
+        cinemas: vec![Cinema {
+            name: "Rex".into(),
+            utc_offset_minutes: 60,
+            screens: screens.iter().map(|s| s.0.clone()).collect(),
+            ..Cinema::default()
+        }],
+    };
+    db.save(&config).unwrap();
+
+    let mut h = harness(&config);
+    h.state_mut().open_path(project.clone());
+    settle(&mut h);
+    // The Editor's "Make KDMs…" opens KDM mode on this film's encrypted composition.
+    h.get_by_label("Make KDMs…").click();
+    settle(&mut h);
+    assert_eq!(h.state().active_mode(), ModeId::Kdm);
+    h.get_by_label_contains("2 key(s)");
+    h.get_by_label("Select all screens of Rex").click();
+    settle(&mut h);
+    h.get_by_label("Create 2 KDM(s)").click();
+    settle(&mut h);
+    h.get_by_label_contains("Wrote 2 KDM(s)");
+
+    let out = project.join("KDMs");
+    let mut files: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let store = kdcp_project::keys::KeyStore::load(&project).unwrap();
+    for (file, (_, chain)) in files.iter().zip(&screens) {
+        let kdm = kdcp_kdm::Kdm::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(kdm.cpl_id, cpl);
+        let keys = kdm.decrypt(&chain.key).unwrap();
+        assert_eq!(keys.len(), store.keys.len());
+        kdm.validate(chain.chain.leaf(), Some(cpl), Timestamp::now())
+            .unwrap();
+        let _ = Uuid::nil();
+    }
+}
+
+/// A KDM mode screenshot with a small database (for visual checks).
+#[test]
+#[ignore = "writes a screenshot of KDM mode"]
+fn screenshot_kdm() {
+    use kdcp_kdm::db::{Cinema, CinemaDb, Screen};
+    let Some(out) = std::env::var_os("KDCP_SCREENSHOT") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let from = kdcp_core::Timestamp::now().add_seconds(-3600);
+    let mk = |n: &str| {
+        let c =
+            kdcp_crypto::generate_chain(&kdcp_crypto::ChainSpec::kdcp_decryption(from)).unwrap();
+        Screen {
+            name: n.into(),
+            certificate_pem: c.chain.leaf().to_pem(),
+            ..Screen::default()
+        }
+    };
+    CinemaDb {
+        cinemas: vec![
+            Cinema {
+                name: "Rex Cinema".into(),
+                utc_offset_minutes: 120,
+                screens: vec![mk("Screen 1"), mk("Screen 2")],
+                ..Cinema::default()
+            },
+            Cinema {
+                name: "Odeon".into(),
+                screens: vec![mk("Main")],
+                ..Cinema::default()
+            },
+        ],
+    }
+    .save(&config)
+    .unwrap();
+    let mut h = harness(&config);
+    h.get_by_label("KDM").click();
+    settle(&mut h);
+    h.get_by_label("Select all screens of Rex Cinema").click();
+    settle(&mut h);
+    h.render().unwrap().save(out).unwrap();
+}

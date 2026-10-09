@@ -8,8 +8,17 @@ publish = false
 description = "KDCP KDM mode."
 
 [dependencies]
+kdcp-core.workspace = true
 kdcp-ui.workspace = true
+kdcp-kdm.workspace = true
+kdcp-crypto.workspace = true
+kdcp-pipeline.workspace = true
 egui.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

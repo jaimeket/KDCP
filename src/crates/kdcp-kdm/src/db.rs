@@ -159,11 +159,7 @@ pub fn import_certificate(pem: &str, now: SystemTime) -> Result<ImportedCertific
         .map_err(|e| format!("not a valid certificate: {e}"))?;
     let leaf = certs
         .iter()
-        .find(|c| {
-            !certs
-                .iter()
-                .any(|o| o != *c && c.is_signed_by(o) == false && o.is_signed_by(c))
-        })
+        .find(|c| !certs.iter().any(|o| o != *c && o.is_signed_by(c)))
         .unwrap_or(&certs[0])
         .clone();
     let (mut errors, mut warnings) = (Vec::new(), Vec::new());

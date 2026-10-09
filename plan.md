@@ -1145,20 +1145,21 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Plays an encrypted DCP once a KDM is loaded.
 
 ### Phase 6 — KDM mode (≈4–5 days)
-- [ ] `kdcp-kdm` build: the ETM/KDM XML (ST 430-1/430-3), CipherValue block packing (§4),
+- [x] `kdcp-kdm` build: (**done 2026-10-09**) the ETM/KDM XML (ST 430-1/430-3), CipherValue block packing (§4),
       RSA-OAEP encryption to the recipient, XMLDSig with the signer chain, and all
       formulations. DKDM is the same with our own decryption cert.
-- [ ] Interop KDM variant.
-- [ ] Screens/cinemas DB (`cinemas.json`) with CRUD, certificate import and validation, and
+- [x] Interop KDM variant. **Not needed:** a KDM is the same ST 430-1/430-3 document for SMPTE
+      and Interop DCPs (both use the same key payload), so one format covers both.
+- [x] Screens/cinemas DB (**done 2026-10-09**: `kdcp_kdm::db`, with import/export of the whole database; certificate import picks the leaf out of a chain and checks dates and role) (`cinemas.json`) with CRUD, certificate import and validation, and
       trusted devices.
-- [ ] `kdcp-mode-kdm`: tree of cinemas and screens with checkboxes, a CPL/DKDM picker, a
+- [x] `kdcp-mode-kdm`: (**done 2026-10-09**; the validity window is typed in each cinema's local time) tree of cinemas and screens with checkboxes, a CPL/DKDM picker, a
       validity picker with timezone, formulation, output options (folder, zip, per cinema,
       filename template), preview of the KDM list, and Create.
-- [ ] Cross-mode integration: Editor "Make KDMs…" and Player "Make KDM for this DCP" switch to
+- [x] Cross-mode integration: (**done 2026-10-09**; the Player button is enabled when the DCP's project holds the keys) Editor "Make KDMs…" and Player "Make KDM for this DCP" switch to
       KDM mode preloaded with the CPL (`NavRequest::MakeKdms`). Editor "Make self-KDM" works
       without leaving the Editor.
-- [ ] CLI `kdcp kdm` / `kdcp dkdm` / `kdcp certs`.
-- **Acceptance:**
+- [x] CLI `kdcp kdm` (**done 2026-10-09**) / `kdcp dkdm` / `kdcp certs`.
+- **Acceptance (met 2026-10-09):**
   - A KDM made for **DCP-o-matic Player's** exported decryption cert lets DCP-o-matic Player
     play our encrypted DCP.
   - A KDM for **our** Player works in our Player.
@@ -1534,3 +1535,35 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Disk:** the debug `target/` reached 31 GB and filled the disk. The dev and test profiles
     now use line-table debug info and no incremental caches (about 8 GB total). Scratch DCPs go
     in temp folders that are deleted afterwards.
+- 2026-10-09: **Phase 6 done.**
+  - **Backend (`kdcp-kdm`):**
+    - Formulations: Modified Transitional 1, Multiple MT1, DCI Any (the SHA-1-of-nothing
+      thumbprint) and DCI Specific. DCI formulations never write forensic-marking flags.
+    - DKDMs: `build_dkdm` and `rekey` (a DKDM becomes a KDM for a screen).
+    - The cinemas database (`cinemas.json`).
+    - Output: file-name templates, a folder per cinema, a zip per cinema.
+    - `kdcp_pipeline::kdm` finds a project's encrypted compositions and their keys, then builds
+      the KDMs. It is shared by the CLI and KDM mode.
+  - **UI and CLI:**
+    - KDM mode: a tick-tree of cinemas and screens, the source picker, validity presets,
+      formulation, output options and a live preview with per-screen warnings.
+    - Editor: **Make KDMs…** and **Self-KDM** buttons.
+    - Player: **Make KDM for this DCP…**.
+    - CLI: `kdcp kdm`, `kdcp dkdm` and `kdcp certs init|show|export`.
+  - **Acceptance:**
+    - **DCP-o-matic accepts our KDM:** its decryption certificate is read from its generated
+      `config.xml`. The KDM we make for that certificate lets `dcpomatic2_create` + `_cli`
+      re-make our encrypted DCP with real picture. A KDM for any other certificate is refused
+      ("not made for DCP-o-matic's decryption certificate"). This is automated in
+      `kdm_oracle.rs` (opt-in: `cargo test -p kdcp-testkit --test kdm_oracle -- --ignored`); it
+      stands in for DCP-o-matic Player, which decrypts with the same libdcp code.
+    - Our Player plays with our KDM (`ui.rs`).
+    - `xmlsec1 --verify` accepts the by-ID signature.
+    - OpenSSL decrypts the key payload to the expected 138 bytes.
+    - The round trip build → parse → decrypt gives the same keys.
+  - **Not tested:** DCP-o-matic Player's GUI itself, and real cinema servers.
+  - **Environment note:** DCP-o-matic 2 here is an Intel build under Rosetta. When
+    `dcpomatic2_create` aborts (e.g. an encrypted DCP given without a KDM), the process can wedge
+    in macOS crash handling: 0% CPU, immune to SIGKILL, and new runs may hang afterwards. Only a
+    reboot clears them. So that oracle test is opt-in (`--ignored`), its commands run under a
+    timeout, and its probe step uses plain media.

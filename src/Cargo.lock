@@ -2694,6 +2694,7 @@ dependencies = [
  "kdcp-ui",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -2846,6 +2847,7 @@ dependencies = [
  "kdcp-dcp",
  "kdcp-engine",
  "kdcp-image",
+ "kdcp-kdm",
  "kdcp-pipeline",
  "kdcp-project",
  "kdcp-subs",
@@ -2859,7 +2861,14 @@ name = "kdcp-mode-kdm"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "kdcp-core",
+ "kdcp-crypto",
+ "kdcp-kdm",
+ "kdcp-pipeline",
  "kdcp-ui",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

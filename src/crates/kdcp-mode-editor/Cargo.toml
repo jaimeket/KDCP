@@ -17,6 +17,7 @@ kdcp-image.workspace = true
 kdcp-audio.workspace = true
 kdcp-dcp.workspace = true
 kdcp-subs.workspace = true
+kdcp-kdm.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
 tracing.workspace = true
