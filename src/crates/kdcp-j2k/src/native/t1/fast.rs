@@ -30,6 +30,19 @@ const NEG: u16 = 1 << 15;
 pub(crate) static ZC: [[u8; 256]; 3] = build_zc();
 /// SC (context, xor) indexed by N/W/E/S significance (4 bits) and their signs (4 bits).
 pub(crate) static SC: [(u8, u8); 256] = build_sc();
+/// SC (context, xor) indexed directly by the low 12 flag bits (8 neighbour-significance bits,
+/// then the N/W/E/S sign bits), so no bits need gathering per significant coefficient.
+static SC12: [(u8, u8); 4096] = build_sc12();
+
+const fn build_sc12() -> [(u8, u8); 4096] {
+    let mut t = [(0u8, 0u8); 4096];
+    let mut f = 0;
+    while f < 4096 {
+        t[f] = SC[sc_index(f as u16)];
+        f += 1;
+    }
+    t
+}
 
 const fn bit(bits: usize, b: usize) -> u32 {
     ((bits >> b) & 1) as u32
@@ -144,7 +157,7 @@ const fn clamp1(x: i32) -> i32 {
 }
 
 #[inline(always)]
-fn sc_index(f: u16) -> usize {
+const fn sc_index(f: u16) -> usize {
     ((f & S_N != 0) as usize)
         | (((f & S_W != 0) as usize) << 1)
         | (((f & S_E != 0) as usize) << 2)
@@ -193,42 +206,81 @@ const fn row_lanes(rows: usize) -> u64 {
     ONE4 >> (16 * (4 - rows))
 }
 
+/// What becoming significant at row `r` (sign `neg`) sets in its own column, the west column and
+/// the east column (rows r−1..r+1 inside the stripe), indexed `[r][neg]`. Rows outside the
+/// stripe (r−1 < 0, r+1 > 3) are handled separately.
+struct SigMasks {
+    own: [[u64; 2]; 4],
+    west: [[u64; 2]; 4],
+    east: [[u64; 2]; 4],
+}
+
+const fn at(bits: u16, row: usize) -> u64 {
+    (bits as u64) << (16 * row)
+}
+
+const fn sig_masks() -> SigMasks {
+    let mut m = SigMasks {
+        own: [[0; 2]; 4],
+        west: [[0; 2]; 4],
+        east: [[0; 2]; 4],
+    };
+    let mut r = 0;
+    while r < 4 {
+        let mut neg = 0;
+        while neg < 2 {
+            let n = neg == 1;
+            let mut own = at(SIG, r);
+            let mut west = at(S_E | if n { E_NEG } else { 0 }, r);
+            let mut east = at(S_W | if n { W_NEG } else { 0 }, r);
+            if r > 0 {
+                own |= at(S_S | if n { S_NEG } else { 0 }, r - 1);
+                west |= at(S_SE, r - 1);
+                east |= at(S_SW, r - 1);
+            }
+            if r < 3 {
+                own |= at(S_N | if n { N_NEG } else { 0 }, r + 1);
+                west |= at(S_NE, r + 1);
+                east |= at(S_NW, r + 1);
+            }
+            m.own[r][neg] = own;
+            m.west[r][neg] = west;
+            m.east[r][neg] = east;
+            neg += 1;
+        }
+        r += 1;
+    }
+    m
+}
+
+static SIG_MASKS: SigMasks = sig_masks();
+
 impl Flags {
+    /// Row `r` of column `ci` becomes significant: updates every *other* column in memory and
+    /// returns the bits for the column itself, which the caller keeps in a register.
+    #[inline(always)]
+    fn significant_except_own(&mut self, ci: usize, r: usize, neg: bool) -> u64 {
+        let n = neg as usize;
+        self.cols[ci - 1] |= SIG_MASKS.west[r][n];
+        self.cols[ci + 1] |= SIG_MASKS.east[r][n];
+        if r == 0 {
+            let up = ci - self.cw;
+            self.cols[up] |= ((S_S | if neg { S_NEG } else { 0 }) as u64) << 48;
+            self.cols[up - 1] |= (S_SE as u64) << 48;
+            self.cols[up + 1] |= (S_SW as u64) << 48;
+        } else if r == 3 {
+            let down = ci + self.cw;
+            self.cols[down] |= (S_N | if neg { N_NEG } else { 0 }) as u64;
+            self.cols[down - 1] |= S_NE as u64;
+            self.cols[down + 1] |= S_NW as u64;
+        }
+        SIG_MASKS.own[r][n]
+    }
+
     /// Column index of stripe `s`, column `x` (unpadded coordinates).
     #[inline(always)]
     fn ci(&self, s: usize, x: usize) -> usize {
         (s + 1) * self.cw + x + 1
-    }
-
-    #[inline(always)]
-    fn get(&self, ci: usize, r: usize) -> u16 {
-        (self.cols[ci] >> (16 * r)) as u16
-    }
-
-    #[inline(always)]
-    fn or(&mut self, ci: usize, r: usize, bits: u16) {
-        self.cols[ci] |= (bits as u64) << (16 * r);
-    }
-
-    /// Marks row `r` of column `ci` significant and tells its eight neighbours.
-    #[inline(always)]
-    fn set_significant(&mut self, ci: usize, r: usize) {
-        let neg = self.get(ci, r) & NEG != 0;
-        let (up, down) = (ci - self.cw, ci + self.cw); // same column, stripe above/below
-        self.or(ci, r, SIG);
-        // North neighbour (row r−1) learns its south is significant.
-        let (nci, nr) = if r == 0 { (up, 3) } else { (ci, r - 1) };
-        self.or(nci, nr, S_S | if neg { S_NEG } else { 0 });
-        self.or(nci - 1, nr, S_SE);
-        self.or(nci + 1, nr, S_SW);
-        // South neighbour (row r+1).
-        let (sci, sr) = if r == 3 { (down, 0) } else { (ci, r + 1) };
-        self.or(sci, sr, S_N | if neg { N_NEG } else { 0 });
-        self.or(sci - 1, sr, S_NE);
-        self.or(sci + 1, sr, S_NW);
-        // West and east neighbours (same row).
-        self.or(ci - 1, r, S_E | if neg { E_NEG } else { 0 });
-        self.or(ci + 1, r, S_W | if neg { W_NEG } else { 0 });
     }
 }
 
@@ -328,32 +380,34 @@ pub fn encode_block(
                 let rows = (h - 4 * st).min(4);
                 for x in 0..w {
                     let ci = fl.ci(st, x);
-                    if fl.cols[ci] & NEIGHBOURS4 == 0 {
+                    let mut col = fl.cols[ci];
+                    if col & NEIGHBOURS4 == 0 {
                         continue; // nothing in this column has a significant neighbour
                     }
                     // Visit eligible rows (not significant, some significant neighbour) in
                     // order. Coding row r can make row r+1 eligible, so recompute each time.
+                    // The column word stays in a register; other columns are updated in memory.
                     let mut todo = row_lanes(rows);
                     loop {
-                        let col = fl.cols[ci];
                         let elig = lane_has_neighbour(col) & !lane_bit(col, SIG) & todo;
                         if elig == 0 {
                             break;
                         }
                         let r = elig.trailing_zeros() as usize / 16;
                         todo &= !((1u64 << (16 * r + 1)) - 1);
-                        let f = fl.get(ci, r);
+                        let f = (col >> (16 * r)) as u16;
                         let k = (4 * st + r) * w + x;
                         let bit = ((mags[k] >> p) & 1) as u8;
                         mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
                         if bit == 1 {
-                            let (cx, xor) = SC[sc_index(f)];
+                            let (cx, xor) = SC12[(f & 0xFFF) as usize];
                             mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                            fl.set_significant(ci, r);
+                            col |= fl.significant_except_own(ci, r, f & NEG != 0);
                             dist += 3.0 * absval[k] * inv - 2.25;
                         }
-                        fl.or(ci, r, VISITED);
+                        col |= (VISITED as u64) << (16 * r);
                     }
+                    fl.cols[ci] = col;
                 }
             }
             passes.push(Pass {
@@ -366,15 +420,15 @@ pub fn encode_block(
             for st in 0..stripes {
                 for x in 0..w {
                     let ci = fl.ci(st, x);
-                    if fl.cols[ci] & SIG4 == 0 {
+                    let mut col = fl.cols[ci];
+                    if col & SIG4 == 0 {
                         continue;
                     }
-                    let col = fl.cols[ci];
                     let mut elig = lane_bit(col, SIG) & !lane_bit(col, VISITED);
                     while elig != 0 {
                         let r = elig.trailing_zeros() as usize / 16;
                         elig &= elig - 1;
-                        let f = fl.get(ci, r);
+                        let f = (col >> (16 * r)) as u16;
                         let cx = if f & REFINED != 0 {
                             16
                         } else if f & NEIGHBOURS != 0 {
@@ -385,11 +439,12 @@ pub fn encode_block(
                         let k = (4 * st + r) * w + x;
                         let bit = (mags[k] >> p) & 1;
                         mq.encode(cx, bit as u8);
-                        fl.or(ci, r, REFINED);
+                        col |= (REFINED as u64) << (16 * r);
                         let t = (absval[k] - ((mags[k] >> (p + 1)) << (p + 1)) as f32) * inv;
                         // bit 1: t − 1.25, bit 0: 0.75 − t.
                         dist += bit as f32 * (2.0 * t - 2.0) + 0.75 - t;
                     }
+                    fl.cols[ci] = col;
                 }
             }
             passes.push(Pass {
@@ -404,47 +459,51 @@ pub fn encode_block(
             let rows = (h - 4 * st).min(4);
             for x in 0..w {
                 let ci = fl.ci(st, x);
-                let col = fl.cols[ci];
+                let orig = fl.cols[ci];
                 // Rows still to code: neither significant nor visited by significance
-                // propagation. The VISITED marks are cleared for the next bit-plane.
-                let mut need = row_lanes(rows) & !(lane_bit(col, SIG) | lane_bit(col, VISITED));
-                fl.cols[ci] = col & !VISITED4;
-                if need == 0 {
-                    continue;
-                }
-                if rows == 4 && col & RL_BLOCKERS4 == 0 {
-                    // Run-length mode. No row is significant, so no bit above p is set and
-                    // "a 1 at plane p" is "the column's maximum magnitude ≥ 2^p".
-                    if colmax[st * w + x] >> p == 0 {
-                        mq.encode(CTX_RL, 0);
-                        continue;
+                // propagation. The VISITED marks are cleared for the next bit-plane. The column
+                // word stays in a register and is written back once.
+                let mut need = row_lanes(rows) & !(lane_bit(orig, SIG) | lane_bit(orig, VISITED));
+                let mut col = orig & !VISITED4;
+                'column: {
+                    if need == 0 {
+                        break 'column;
                     }
-                    let k0 = 4 * st * w + x;
-                    let r = (0..4).find(|&r| mags[k0 + r * w] >> p != 0).unwrap_or(3);
-                    mq.encode(CTX_RL, 1);
-                    mq.encode(CTX_UNI, (r >> 1) as u8);
-                    mq.encode(CTX_UNI, (r & 1) as u8);
-                    let f = fl.get(ci, r);
-                    let (cx, xor) = SC[sc_index(f)];
-                    mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                    fl.set_significant(ci, r);
-                    dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
-                    need &= !((1u64 << (16 * r + 1)) - 1);
-                }
-                while need != 0 {
-                    let r = need.trailing_zeros() as usize / 16;
-                    need &= need - 1;
-                    let f = fl.get(ci, r);
-                    let k = (4 * st + r) * w + x;
-                    let bit = ((mags[k] >> p) & 1) as u8;
-                    mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
-                    if bit == 1 {
-                        let (cx, xor) = SC[sc_index(f)];
+                    if rows == 4 && orig & RL_BLOCKERS4 == 0 {
+                        // Run-length mode. No row is significant, so no bit above p is set and
+                        // "a 1 at plane p" is "the column's maximum magnitude ≥ 2^p".
+                        if colmax[st * w + x] >> p == 0 {
+                            mq.encode(CTX_RL, 0);
+                            break 'column;
+                        }
+                        let k0 = 4 * st * w + x;
+                        let r = (0..4).find(|&r| mags[k0 + r * w] >> p != 0).unwrap_or(3);
+                        mq.encode(CTX_RL, 1);
+                        mq.encode(CTX_UNI, (r >> 1) as u8);
+                        mq.encode(CTX_UNI, (r & 1) as u8);
+                        let f = (col >> (16 * r)) as u16;
+                        let (cx, xor) = SC12[(f & 0xFFF) as usize];
                         mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                        fl.set_significant(ci, r);
-                        dist += 3.0 * absval[k] * inv - 2.25;
+                        col |= fl.significant_except_own(ci, r, f & NEG != 0);
+                        dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
+                        need &= !((1u64 << (16 * r + 1)) - 1);
+                    }
+                    while need != 0 {
+                        let r = need.trailing_zeros() as usize / 16;
+                        need &= need - 1;
+                        let f = (col >> (16 * r)) as u16;
+                        let k = (4 * st + r) * w + x;
+                        let bit = ((mags[k] >> p) & 1) as u8;
+                        mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
+                        if bit == 1 {
+                            let (cx, xor) = SC12[(f & 0xFFF) as usize];
+                            mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
+                            col |= fl.significant_except_own(ci, r, f & NEG != 0);
+                            dist += 3.0 * absval[k] * inv - 2.25;
+                        }
                     }
                 }
+                fl.cols[ci] = col;
             }
         }
         passes.push(Pass {

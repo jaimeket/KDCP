@@ -98,8 +98,11 @@ pub struct MqEncoder {
     a: u32,
     c: u32,
     ct: u32,
-    /// Output; `buf[0]` is the dummy byte "before the start" the standard's BP points at.
+    /// Output bytes `buf[..len]`; `buf[0]` is the dummy byte "before the start" the
+    /// standard's BP points at. `buf` is kept at least two bytes longer than `len` so the
+    /// common byte output can write `buf[len]` unconditionally.
     buf: Vec<u8>,
+    len: usize,
     /// Combined state per context (see [`STATES`]).
     state: [u8; NUM_CTX],
 }
@@ -113,8 +116,6 @@ impl Default for MqEncoder {
 impl MqEncoder {
     #[inline(always)]
     pub fn new() -> Self {
-        let mut buf = Vec::with_capacity(4096);
-        buf.push(0);
         let mut state = [0u8; NUM_CTX];
         for (s, c) in state.iter_mut().zip(initial_contexts()) {
             *s = 2 * c.index + c.mps;
@@ -123,7 +124,8 @@ impl MqEncoder {
             a: 0x8000,
             c: 0,
             ct: 12,
-            buf,
+            buf: vec![0; 4096],
+            len: 1,
             state,
         }
     }
@@ -131,7 +133,7 @@ impl MqEncoder {
     /// Bytes produced so far (the last one can still change through a carry), as OpenJPEG's
     /// `opj_mqc_numbytes` counts them.
     pub fn num_bytes(&self) -> usize {
-        self.buf.len() - 1
+        self.len - 1
     }
 
     /// ENCODE (C.2.2), table-driven and branch-free: the coded symbol takes the upper
@@ -139,8 +141,9 @@ impl MqEncoder {
     /// (A − Qe < Qe) swaps the two; otherwise the lower one (A = Qe). Real Tier-1 data codes at
     /// about half a bit per symbol, so MPS/LPS branches would mispredict constantly.
     ///
-    /// A, C and CT never have their address taken (the byte output path receives and returns
-    /// them by value), so they stay in registers across the Tier-1 loops.
+    /// Renormalisation is branch-free too: the common byte output (no carry, previous byte not
+    /// 0xFF, at most one byte) is a conditional store; only the rare cases branch, to
+    /// [`renorm_slow`]. A, C and CT never have their address taken, so they stay in registers.
     #[inline(always)]
     pub fn encode(&mut self, cx: usize, d: u8) {
         let st = self.state[cx];
@@ -154,20 +157,43 @@ impl MqEncoder {
         let n = a.leading_zeros() - 16; // renormalisation shifts (0 when A ≥ 0x8000)
         let next = select_unpredictable(mps, next_mps, next_lps);
         self.state[cx] = select_unpredictable(n != 0, next, st);
-        if n < self.ct {
-            self.a = a << n;
-            self.c = c << n;
-            self.ct -= n;
-        } else {
-            (self.a, self.c, self.ct) = renorm(&mut self.buf, a, c, self.ct, n);
+        self.a = a << n;
+
+        // Shift up to the byte boundary; `emit` when CT reaches 0 there.
+        let s1 = n.min(self.ct);
+        let c = c << s1;
+        let ct = self.ct - s1;
+        let rem = n - s1;
+        let emit = ct == 0;
+        let last = self.buf[self.len - 1];
+        if (emit & ((last == 0xFF) | (c >= 0x800_0000))) | (rem >= 8) {
+            (self.c, self.ct, self.len) = renorm_slow(&mut self.buf, self.len, c, ct, rem);
+            return;
+        }
+        // BYTEOUT's common case: no carry, previous byte not 0xFF.
+        self.buf[self.len] = (c >> 19) as u8;
+        self.len += emit as usize;
+        let c = select_unpredictable(emit, c & 0x7FFFF, c);
+        let ct = select_unpredictable(emit, 8, ct);
+        self.c = c << rem;
+        self.ct = ct - rem;
+        if self.len + 2 > self.buf.len() {
+            grow(&mut self.buf);
         }
     }
 
     /// Terminates the codeword (FLUSH, C.2.9) and returns the bytes (without the dummy).
     #[inline(always)]
-    pub fn flush(self) -> Vec<u8> {
+    pub fn flush(mut self) -> Vec<u8> {
+        self.buf.truncate(self.len);
         finish(self.buf, self.a, self.c, self.ct)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn grow(buf: &mut Vec<u8>) {
+    buf.resize(buf.len() * 2, 0);
 }
 
 /// FLUSH (C.2.9) for the final register values; returns the bytes without the dummy.
@@ -189,22 +215,34 @@ fn finish(mut buf: Vec<u8>, a: u32, c: u32, ct: u32) -> Vec<u8> {
     buf
 }
 
-/// RENORME for `n` shifts that reach a byte boundary, in chunks that stop each time CT reaches
-/// 0. Returns the new (A, C, CT).
+/// The general RENORME tail: C has been shifted to the byte boundary (CT may be 0, meaning a
+/// byte is due) and `rem` shifts remain. Handles carries, 0xFF stuffing and several bytes.
+/// Returns the new (C, CT, len).
 #[cold]
 #[inline(never)]
-fn renorm(buf: &mut Vec<u8>, mut a: u32, mut c: u32, mut ct: u32, mut n: u32) -> (u32, u32, u32) {
-    while n > 0 {
-        let s = n.min(ct);
-        a <<= s;
-        c <<= s;
-        ct -= s;
-        n -= s;
+fn renorm_slow(
+    buf: &mut Vec<u8>,
+    len: usize,
+    mut c: u32,
+    mut ct: u32,
+    mut rem: u32,
+) -> (u32, u32, usize) {
+    buf.truncate(len);
+    loop {
         if ct == 0 {
             (c, ct) = byte_out(buf, c);
         }
+        if rem == 0 {
+            break;
+        }
+        let s = rem.min(ct);
+        c <<= s;
+        ct -= s;
+        rem -= s;
     }
-    (a, c, ct)
+    let len = buf.len();
+    buf.resize((2 * len).max(4096), 0);
+    (c, ct, len)
 }
 
 /// BYTEOUT (C.2.5) with carry propagation into the previous byte. Returns the new (C, CT).

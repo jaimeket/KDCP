@@ -24,6 +24,8 @@ pub struct CodestreamInfo {
     pub decomposition_levels: u8,
     pub codeblock_width: u32,
     pub codeblock_height: u32,
+    /// Code-block style (SPcod): mode switches such as arithmetic-coding bypass.
+    pub codeblock_style: u8,
     /// True for the irreversible 9/7 wavelet.
     pub irreversible: bool,
     pub size_bytes: usize,
@@ -102,6 +104,7 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
         decomposition_levels: byte(c + 5)?,
         codeblock_width: 1 << (byte(c + 6)? + 2),
         codeblock_height: 1 << (byte(c + 7)? + 2),
+        codeblock_style: byte(c + 8)?,
         irreversible: byte(c + 9)? == 0,
         size_bytes: cs.len(),
     })
@@ -168,6 +171,13 @@ pub fn dci_violations(info: &CodestreamInfo, params: &J2kParams) -> Vec<String> 
     }
     if !info.irreversible {
         v.push("wavelet must be the irreversible 9/7".into());
+    }
+    // The cinema profiles allow no mode switch (no bypass, reset, termination, …).
+    if info.codeblock_style != 0 {
+        v.push(format!(
+            "code-block style {:#04x} (DCI requires 0: no mode switches)",
+            info.codeblock_style
+        ));
     }
     if info.size_bytes > params.max_codestream_bytes() {
         v.push(format!(

@@ -59,7 +59,12 @@ fn main() {
     let nblocks: usize = all.iter().map(Vec::len).sum();
 
     // A fixed early-stop λ typical for 2K/150 (see GPUa.md stats): 30.
-    for (label, cut) in [("full", None), ("early-stop λ=30×0.5", Some(15.0))] {
+    for (label, cut) in [
+        ("full", None),
+        ("early-stop λ=30×0.5", Some(15.0)),
+        ("cut 30", Some(30.0)),
+        ("cut 60", Some(60.0)),
+    ] {
         let t = Instant::now();
         let mut checksum = 0u64;
         let mut bytes = 0usize;

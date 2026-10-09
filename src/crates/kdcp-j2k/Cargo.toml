@@ -11,6 +11,7 @@ description = "JPEG2000 encode/decode (OpenJPEG backend) with DCI cinema profile
 kdcp-core.workspace = true
 kdcp-image.workspace = true
 thiserror.workspace = true
+rayon.workspace = true
 openjpeg-sys.workspace = true
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
@@ -25,7 +26,6 @@ workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-rayon.workspace = true
 
 [[bench]]
 name = "encode"

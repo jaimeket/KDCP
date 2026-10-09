@@ -77,6 +77,7 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-09 | native after branch-free MQ | ToS | 2K Scope | 150 | 24.1 (OpenJPEG 17.6) | 1.37× |
 | 2026-10-09 | native + cleanup/setup work | ToS | 2K Scope | 150 | 27.7 (single run) | later runs show the machine is noisy: use `--repeat 3` |
 | 2026-10-09 | **native + contiguous horizontal DWT, vectorised ICT/gather** (`--repeat 3`, 3 runs) | ToS | 2K Scope | 150 | **24.2–26.1** (OpenJPEG 17.7–17.9 same session) | **≈1.4×**. A/B vs previous commit in the same session: 23.0–23.7 → 25.3–26.1. PSNR 65.85–65.90 |
+| 2026-10-09 | **native + register column flags, SC12, branch-free MQ byte output** (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **27.3–27.6** (OpenJPEG 18.1–18.5) | **1.5×**, PSNR 65.87–65.90 (−0.22), 0 violations |
 | 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
 
 **Command:**
@@ -227,7 +228,33 @@ every pass; its checksum must stay `5ddcff5332d1faa6` (bit-identical codewords).
 | Branch-free MQ (`select_unpredictable`, registers kept off the stack) | 268.6 | 203.1 |
 | SP/MR walk eligible rows via lane bitmasks (no gain by itself) | 269.4 | 204.4 |
 | Cleanup: lane masks + per-column max for run-length test; real "nothing to code" fast path | 242.1 | 190.3 |
-| Block setup in one pass without `/`/`%`; vectorised energy sum | **232.0** | **170.7** |
+| Block setup in one pass without `/`/`%`; vectorised energy sum | 232.0 | 170.7 |
+| Column flags word kept in a register; neighbour updates via per-row mask tables | 219.6 | 168.2 |
+| 12-bit SC table (`SC12[f & 0xFFF]`) instead of gathering 8 bits | 216.2 | 166.2 |
+| **MQ: branch-free common byte output** (pre-sized buffer, conditional store; carry/0xFF/multi-byte go to `renorm_slow`) | **197.9** | **151.9** |
+
+**Profiling works now** (2026-10-09). Recipe:
+- Install `cargo install samply`, then build with
+  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release -p kdcp-testkit --example bench_t1`.
+- Record with `samply record --save-only --unstable-presymbolicate -r 4000 -o t1.json.gz ./target/release/examples/bench_t1 --media …`.
+- Run `dsymutil` on the binary.
+- Aggregate leaf `frameTable.address` per sample from the gecko JSON and map each address with
+  `atos -i -o bench_t1.dSYM/Contents/Resources/DWARF/bench_t1 -l 0x100000000 <0x1000000000+addr>`.
+
+  That gives per-source-line costs including inlined frames; the scratch script was in the
+  session's scratchpad, so rewrite it as needed.
+- The profile before the MQ byte-output change: MQ renorm call + `n < CT` mispredict about 28% of
+  Tier-1; MR `mq.encode` about 10%; SP/cleanup `mq.encode(zc…)` about 15%.
+
+**Tried and rejected (2026-10-09):**
+- **Per-pass early stop**, predicting from the same pass type one plane up, or using the
+  measured slope of the pass just coded: PSNR collapsed to 47–49 dB. Pass slopes inside a plane
+  are not monotone, so only the plane-level rule is safe.
+- **Arithmetic-coding bypass / any code-block mode switch:** the DCI profiles require
+  code-block style 0. `inspect::dci_violations` now checks this.
+- **Narrow DWT column strips:** slower than whole rows.
+- **Nested block-level rayon tasks:** kept (helps latency), but no throughput change.
+  E-cores only add about 25% (8 threads 26.6 vs 4 threads 21.3 fps).
 
 **MQ coder in isolation** (`cargo run --release -p kdcp-j2k --example bench_mq`, mixed skewed
 symbols): 8.6 → **5.5 ns/symbol**. All-MPS floor 4.2–4.5 ns (the serial A-register chain).
@@ -252,7 +279,8 @@ Tier-1 speed, not skipping.
 
 ## Resume here
 
-**Next (route B), in order.** Status: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
+**Next (route B), in order.** Status: ≈1.5× OpenJPEG (2026-10-09 late); re-profile first with the
+samply recipe above. Earlier note: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
 Tier-1 must get to about 80 ms/frame single-thread.
 1. Tier-1 modelling (about 2/3 of Tier-1):
    - Per-symbol costs: `set_significant` does 8 read-modify-writes.

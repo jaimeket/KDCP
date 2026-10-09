@@ -83,8 +83,12 @@ fn encode_frame(
     params: &J2kParams,
     cut: Option<f64>,
 ) -> Result<(Vec<u8>, f64)> {
+    use rayon::prelude::*;
+    // Code-blocks are rayon tasks too: when frames are encoded in parallel, a core that runs
+    // out of frames steals blocks from frames still in progress (efficiency cores are slow).
     encode_frame_with(image, params, &|jobs: &[Job]| {
-        jobs.iter()
+        jobs.par_iter()
+            .with_min_len(256)
             .map(|j| encode_block(&j.values, j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
             .collect()
     })
