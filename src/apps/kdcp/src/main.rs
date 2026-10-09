@@ -131,6 +131,15 @@ enum Command {
         #[arg(long, short)]
         output: PathBuf,
     },
+    /// Headless queue: `kdcp batch run <project...>` makes each project in order.
+    Batch {
+        /// Only `run` for now.
+        action: String,
+        /// Project folders, or folders of projects.
+        projects: Vec<PathBuf>,
+        #[arg(long)]
+        threads: Option<usize>,
+    },
     /// Certificates: `init` (create), `show`, `export` the player certificate (for KDM makers).
     Certs {
         action: String,
@@ -221,6 +230,19 @@ fn main() -> anyhow::Result<()> {
             folder_per_cinema,
             zip,
         }),
+        Some(Command::Batch {
+            action,
+            projects,
+            threads,
+        }) => {
+            if action != "run" {
+                anyhow::bail!("unknown batch action {action:?} (run)");
+            }
+            if !cli::batch_run(&projects, threads)? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some(Command::Dkdm {
             project,
             cpl,

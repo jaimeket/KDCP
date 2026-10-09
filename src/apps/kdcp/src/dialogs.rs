@@ -8,6 +8,7 @@ const ATTRIBUTION: &str = include_str!("../../../ATTRIBUTION.md");
 
 #[derive(Default)]
 pub struct Dialogs {
+    pub confirm_regenerate: bool,
     pub preferences: bool,
     pub about: bool,
     pub log: bool,
@@ -18,6 +19,26 @@ impl Dialogs {
         let egui_ctx = ui.ctx().clone();
         if self.preferences {
             self.preferences_window(&egui_ctx, ctx);
+        }
+        if self.confirm_regenerate {
+            let t = ctx.tokens;
+            egui::Modal::new(egui::Id::new("regen-certs")).show(&egui_ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Make new certificates?").size(16.0).color(t.text_strong));
+                ui.label("KDMs already made for the old player certificate won't work with the new one. Existing DCPs keep working.");
+                ui.horizontal(|ui| {
+                    if ui.button("Regenerate").clicked() {
+                        for n in ["signer-chain.pem", "signer-key.pem", "player-chain.pem", "player-key.pem"] {
+                            let _ = std::fs::remove_file(ctx.config_dir.join("certs").join(n));
+                        }
+                        ctx.log("Certificates regenerated");
+                        self.confirm_regenerate = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_regenerate = false;
+                    }
+                });
+            });
         }
         if self.about {
             about_window(&egui_ctx, ctx, &mut self.about);
@@ -84,17 +105,58 @@ impl Dialogs {
                         p.default_bandwidth_mbps = v as u32;
                     }
                 });
+                section(ui, &t, "New films");
+                row(ui, &t, "Container", |ui| {
+                    for (v, label) in [("flat", "Flat"), ("scope", "Scope"), ("full", "Full")] {
+                        ui.selectable_value(&mut p.default_container, v.to_string(), label);
+                    }
+                });
+                row(ui, &t, "Resolution", |ui| {
+                    ui.selectable_value(&mut p.default_resolution, "2k".to_string(), "2K");
+                    ui.selectable_value(&mut p.default_resolution, "4k".to_string(), "4K");
+                });
+                for (label, value, width) in [
+                    ("Audio language", &mut p.default_audio_language, 50.0),
+                    ("Territory", &mut p.default_territory, 50.0),
+                    ("Studio", &mut p.default_studio, 60.0),
+                    ("Facility", &mut p.default_facility, 60.0),
+                ] {
+                    row(ui, &t, label, |ui| {
+                        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                    });
+                }
+                section(ui, &t, "Notifications");
+                row(ui, &t, "Job finished", |ui| {
+                    kdcp_ui::widgets::toggle(ui, &t, &mut p.notify_jobs);
+                    ui.label(RichText::new("a macOS notification").small().color(t.text_faint));
+                });
                 section(ui, &t, "Certificates");
                 row(ui, &t, "Config folder", |ui| {
-                    ui.label(
-                        RichText::new(ctx.config_dir.display().to_string())
-                            .small()
-                            .color(t.text_dim),
-                    );
+                    ui.label(RichText::new(ctx.config_dir.display().to_string()).small().color(t.text_dim));
                     if ui.small_button("Show").clicked() {
                         kdcp_ui::jobs::reveal(&ctx.config_dir);
                     }
                 });
+                for (label, loaded) in [
+                    ("Signer", kdcp_pipeline::certs::load_or_create_signer(&ctx.config_dir)),
+                    ("Player", kdcp_pipeline::certs::load_or_create_decryption(&ctx.config_dir)),
+                ] {
+                    row(ui, &t, label, |ui| match &loaded {
+                        Ok(s) => {
+                            ui.label(RichText::new(s.chain.leaf().thumbprint()).small().monospace().color(t.text_dim));
+                        }
+                        Err(e) => {
+                            ui.label(RichText::new(format!("{e:#}")).small().color(t.danger));
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(kdcp_ui::widgets::LABEL_W + 8.0);
+                    if ui.small_button("Regenerate…").on_hover_text("New signer and player certificates. Old DCPs stay valid; KDMs made for the old player certificate stop working.").clicked() {
+                        self.confirm_regenerate = true;
+                    }
+                });
+                ui.label(RichText::new("The signer chain signs DCPs and KDMs; the player certificate receives KDMs (export it from the Player).").small().color(t.text_faint));
             });
         if ctx.prefs != before {
             ctx.prefs_dirty = true;

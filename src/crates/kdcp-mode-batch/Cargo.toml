@@ -9,6 +9,8 @@ description = "KDCP Batch mode."
 
 [dependencies]
 kdcp-ui.workspace = true
+kdcp-engine.workspace = true
+kdcp-project.workspace = true
 egui.workspace = true
 
 [lints]

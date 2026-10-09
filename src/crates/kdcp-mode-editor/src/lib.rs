@@ -43,6 +43,8 @@ enum BottomTab {
 struct NewFilm {
     name: String,
     folder: PathBuf,
+    /// A template to start from (from `<config>/templates`).
+    template: Option<PathBuf>,
 }
 
 type ExamineResult = (Uuid, Result<Examined, String>);
@@ -116,17 +118,24 @@ impl EditorMode {
         }
     }
 
-    fn create(&mut self, ctx: &mut AppContext, name: &str, folder: &Path) {
+    fn create(&mut self, ctx: &mut AppContext, name: &str, folder: &Path, template: Option<&Path>) {
         let dir = folder.join(name);
         if kdcp_project::project_file(&dir).exists() {
             self.error = Some(format!("{} already holds a project", dir.display()));
             return;
         }
-        let mut film = Film::new(name);
-        film.dcp.bandwidth_mbps = ctx.prefs.default_bandwidth_mbps;
-        film.metadata.issuer = ctx.prefs.issuer.clone();
-        film.metadata.creator = ctx.prefs.issuer.clone();
-        // A sensible default while there's no feature-marker UI habit: start as a test.
+        let film = match template.map(Film::load).transpose() {
+            Ok(Some(t)) => Film::from_template(&t, name),
+            Ok(None) => {
+                let mut film = Film::new(name);
+                apply_defaults(&mut film, ctx);
+                film
+            }
+            Err(e) => {
+                self.error = Some(format!("Could not read the template: {e}"));
+                return;
+            }
+        };
         match film.save(&dir) {
             Ok(()) => self.open(&dir, ctx),
             Err(e) => self.error = Some(format!("Could not create {}: {e}", dir.display())),
@@ -335,6 +344,7 @@ impl EditorMode {
                 .projects_folder
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(".")),
+            template: None,
         });
     }
 
@@ -353,6 +363,22 @@ impl EditorMode {
             }
             if ui.button("Open").on_hover_text("Open film (⌘O)").clicked() {
                 self.choose_open(ctx);
+            }
+            if ui
+                .add_enabled(
+                    self.session.is_some(),
+                    egui::Button::new("Save as template"),
+                )
+                .on_hover_text(
+                    "Keep this film's settings (not its content) to start new films from",
+                )
+                .clicked()
+                && let Some(s) = &self.session
+            {
+                match kdcp_project::templates::save(&ctx.config_dir, &s.film.name, &s.film) {
+                    Ok(p) => ctx.log(format!("Saved template {}", p.display())),
+                    Err(e) => self.error = Some(format!("Could not save the template: {e}")),
+                }
             }
             let dirty = self.session.as_ref().is_some_and(Session::dirty);
             if ui
@@ -511,6 +537,24 @@ impl EditorMode {
                     nf.folder = d;
                 }
             });
+            let templates = kdcp_project::templates::list(&ctx.config_dir);
+            if !templates.is_empty() {
+                kdcp_ui::widgets::row(ui, &t, "Template", |ui| {
+                    let current = nf
+                        .template
+                        .as_ref()
+                        .and_then(|p| p.file_stem())
+                        .map_or("none".to_string(), |s| s.to_string_lossy().into_owned());
+                    egui::ComboBox::from_id_salt("new-film-template")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut nf.template, None, "none");
+                            for (n, p) in &templates {
+                                ui.selectable_value(&mut nf.template, Some(p.clone()), n);
+                            }
+                        });
+                });
+            }
             ui.label(
                 RichText::new(format!("Folder: {}", nf.folder.join(&nf.name).display()))
                     .small()
@@ -530,9 +574,13 @@ impl EditorMode {
             });
         });
         if create {
-            let (name, folder) = (nf.name.trim().to_string(), nf.folder.clone());
+            let (name, folder, template) = (
+                nf.name.trim().to_string(),
+                nf.folder.clone(),
+                nf.template.clone(),
+            );
             self.new_film = None;
-            self.create(ctx, &name, &folder);
+            self.create(ctx, &name, &folder, template.as_deref());
         } else if cancel {
             self.new_film = None;
         }
@@ -799,4 +847,25 @@ impl Mode for EditorMode {
     fn can_close(&self) -> bool {
         !self.session.as_ref().is_some_and(Session::dirty)
     }
+}
+
+/// Preferences → settings of a brand-new film.
+fn apply_defaults(film: &mut Film, ctx: &AppContext) {
+    let p = &ctx.prefs;
+    film.dcp.bandwidth_mbps = p.default_bandwidth_mbps;
+    film.metadata.issuer = p.issuer.clone();
+    film.metadata.creator = p.issuer.clone();
+    let json = |s: &str| serde_json::Value::String(s.to_string());
+    if let Ok(c) = serde_json::from_value(json(&p.default_container)) {
+        film.dcp.container = c;
+    }
+    if let Ok(r) = serde_json::from_value(json(&p.default_resolution)) {
+        film.dcp.resolution = r;
+    }
+    film.audio.language = p.default_audio_language.to_lowercase();
+    film.isdcf.audio_language = p.default_audio_language.to_uppercase();
+    film.isdcf.territory = p.default_territory.clone();
+    film.metadata.release_territory = p.default_territory.clone();
+    film.isdcf.studio = p.default_studio.clone();
+    film.isdcf.facility = p.default_facility.clone();
 }

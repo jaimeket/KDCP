@@ -90,6 +90,39 @@ impl PipelineRunner {
         })
     }
 
+    /// Creates `<parent>/<media stem>` (made unique if it exists) holding one film with the
+    /// media as its only content and the template's settings.
+    fn import(
+        &self,
+        media: &Path,
+        template: Option<&Path>,
+        parent: &Path,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        let stem = media
+            .file_stem()
+            .map_or_else(|| "film".to_string(), |s| s.to_string_lossy().into_owned());
+        let mut film = match template {
+            Some(t) => Film::from_template(&Film::load(t)?, stem.clone()),
+            None => {
+                // No template: a short, which needs no end-credit markers.
+                let mut f = Film::new(stem.clone());
+                f.dcp.content_kind = kdcp_dcp::cpl::ContentKind::Short;
+                f
+            }
+        };
+        let mut dir = parent.join(kdcp_project::safe_name(&stem));
+        let mut n = 2;
+        while dir.exists() {
+            dir = parent.join(format!("{}_{n}", kdcp_project::safe_name(&stem)));
+            n += 1;
+        }
+        let mut content = kdcp_project::Content::new(std::fs::canonicalize(media)?);
+        kdcp_pipeline::examine::examine_content(&mut content, film.audio.channels)?;
+        film.content.push(content);
+        film.save(&dir)?;
+        Ok(dir)
+    }
+
     fn examine(&self, project: &Path) -> anyhow::Result<JobState> {
         let mut film = Film::load(project)?;
         let channels = film.audio.channels;
@@ -118,6 +151,13 @@ impl JobRunner for PipelineRunner {
                 overwrite,
             } => self.make(project, output.clone(), *overwrite, cancel, progress),
             JobSpec::Examine { project } => self.examine(project),
+            JobSpec::ImportAndMake {
+                media,
+                template,
+                parent,
+            } => self
+                .import(media, template.as_deref(), parent)
+                .and_then(|project| self.make(&project, None, true, cancel, progress)),
         };
         result.unwrap_or_else(|e| JobState::Failed {
             error: format!("{e:#}"),

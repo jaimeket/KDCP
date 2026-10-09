@@ -2833,6 +2833,8 @@ name = "kdcp-mode-batch"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "kdcp-engine",
+ "kdcp-project",
  "kdcp-ui",
 ]
 
@@ -2852,6 +2854,7 @@ dependencies = [
  "kdcp-project",
  "kdcp-subs",
  "kdcp-ui",
+ "serde_json",
  "tempfile",
  "tracing",
 ]

@@ -56,6 +56,7 @@ pub struct Shell {
     confirm_quit: bool,
     quitting: bool,
     disk: DiskSpace,
+    notifications: bool,
 }
 
 impl Shell {
@@ -85,7 +86,7 @@ impl Shell {
         let modes: Vec<Box<dyn Mode>> = vec![
             Box::new(kdcp_mode_editor::EditorMode::default()),
             Box::new(kdcp_mode_player::PlayerMode::default()),
-            Box::new(kdcp_mode_batch::BatchMode),
+            Box::new(kdcp_mode_batch::BatchMode::default()),
             Box::new(kdcp_mode_kdm::KdmMode::default()),
         ];
         let jobs = engine.jobs();
@@ -109,7 +110,18 @@ impl Shell {
             confirm_quit: false,
             quitting: false,
             disk: DiskSpace::default(),
+            notifications: true,
         }
+    }
+
+    /// The engine (tests submit jobs through it).
+    pub fn engine(&self) -> Arc<LocalEngine> {
+        self.engine.clone()
+    }
+
+    /// Turns macOS notifications on or off (tests turn them off).
+    pub fn set_notifications(&mut self, on: bool) {
+        self.notifications = on;
     }
 
     /// The mode on screen.
@@ -140,14 +152,22 @@ impl Shell {
                     let was = self.ctx.job(status.id).map(|j| j.state.clone());
                     if was.as_ref() != Some(&status.state) {
                         match &status.state {
-                            JobState::Done { summary, .. } => self
-                                .ctx
-                                .log
-                                .push(format!("{}: done. {summary}", status.spec.title())),
-                            JobState::Failed { error } => self
-                                .ctx
-                                .log
-                                .push(format!("{}: failed. {error}", status.spec.title())),
+                            JobState::Done { summary, .. } => {
+                                self.ctx
+                                    .log
+                                    .push(format!("{}: done. {summary}", status.spec.title()));
+                                if self.notifications && self.ctx.prefs.notify_jobs {
+                                    notify(&status.spec.title(), &format!("Finished. {summary}"));
+                                }
+                            }
+                            JobState::Failed { error } => {
+                                self.ctx
+                                    .log
+                                    .push(format!("{}: failed. {error}", status.spec.title()));
+                                if self.notifications && self.ctx.prefs.notify_jobs {
+                                    notify(&status.spec.title(), "Failed. Open Batch to see why.");
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -406,4 +426,17 @@ impl eframe::App for Shell {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+/// A macOS notification (`osascript`, so no extra dependency). Failures are ignored.
+fn notify(title: &str, body: &str) {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "display notification \"{}\" with title \"KDCP\" subtitle \"{}\"",
+        esc(body),
+        esc(title)
+    );
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .spawn();
 }

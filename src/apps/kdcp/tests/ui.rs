@@ -9,7 +9,11 @@ fn harness(config: &std::path::Path) -> Harness<'static, Shell> {
     let config = config.to_path_buf();
     Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
-        .build_eframe(move |cc| Shell::new(&cc.egui_ctx, Some(ModeId::Editor), config))
+        .build_eframe(move |cc| {
+            let mut shell = Shell::new(&cc.egui_ctx, Some(ModeId::Editor), config);
+            shell.set_notifications(false);
+            shell
+        })
 }
 
 #[test]

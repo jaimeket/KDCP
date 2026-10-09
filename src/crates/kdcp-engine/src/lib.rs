@@ -40,6 +40,16 @@ pub enum JobSpec {
     },
     /// Re-examine every content item of a project and save it.
     Examine { project: PathBuf },
+    /// Make a project from one media file (settings from `template`, a project folder or
+    /// template file), then make its DCP: "add many files, one DCP each".
+    ImportAndMake {
+        media: PathBuf,
+        /// A project or template whose settings the new film copies (none: a short film).
+        #[serde(default)]
+        template: Option<PathBuf>,
+        /// The folder the new project folder is created in.
+        parent: PathBuf,
+    },
 }
 
 impl JobSpec {
@@ -52,6 +62,7 @@ impl JobSpec {
         match self {
             JobSpec::MakeDcp { project, .. } => format!("Make DCP: {}", name(project)),
             JobSpec::Examine { project } => format!("Examine: {}", name(project)),
+            JobSpec::ImportAndMake { media, .. } => format!("Import and make: {}", name(media)),
         }
     }
 }

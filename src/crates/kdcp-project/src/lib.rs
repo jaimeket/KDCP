@@ -730,6 +730,23 @@ impl Film {
     }
 }
 
+/// A folder-safe version of a name: letters, digits, `-`, `_` and spaces; everything else
+/// becomes `_`. Never empty.
+pub fn safe_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let s = s.trim().trim_start_matches('.').to_string();
+    if s.is_empty() { "film".into() } else { s }
+}
+
 /// `project.kdcp` inside `path` if it is a folder, else `path` itself.
 pub fn project_file(path: &Path) -> PathBuf {
     if path.is_dir() || path.extension().is_none() {
@@ -817,5 +834,67 @@ mod tests {
         let t = Film::from_template(&film, "B");
         assert_eq!((t.name.as_str(), t.content.len()), ("B", 0));
         assert_eq!(t.dcp.resolution, Resolution::FourK);
+    }
+}
+
+/// Templates: a film's settings without its content, stored as `<config>/templates/<name>.kdcp`.
+pub mod templates {
+    use std::path::{Path, PathBuf};
+
+    use crate::{Film, Result, safe_name};
+
+    pub const EXTENSION: &str = "kdcp";
+
+    pub fn dir(config: &Path) -> PathBuf {
+        config.join("templates")
+    }
+
+    /// Saves `film`'s settings (no content) as template `name`; returns the file.
+    pub fn save(config: &Path, name: &str, film: &Film) -> Result<PathBuf> {
+        let d = dir(config);
+        std::fs::create_dir_all(&d).map_err(|e| crate::Error::Io(d.clone(), e))?;
+        let path = d.join(format!("{}.{EXTENSION}", safe_name(name)));
+        let json = serde_json::to_string_pretty(&film.to_template()).expect("Film serialises");
+        std::fs::write(&path, json + "\n").map_err(|e| crate::Error::Io(path.clone(), e))?;
+        Ok(path)
+    }
+
+    /// `(name, file)` of every template, sorted by name.
+    pub fn list(config: &Path) -> Vec<(String, PathBuf)> {
+        let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir(config))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == EXTENSION))
+            .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p)))
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn save_list_and_use_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut film = Film::new("Ad");
+        film.dcp.container = Container::Scope;
+        film.content.push(Content::new("x.mov"));
+        let file = templates::save(dir.path(), "Cinema ads / 2K", &film).unwrap();
+        assert!(file.ends_with("Cinema ads _ 2K.kdcp"));
+        let listed = templates::list(dir.path());
+        assert_eq!(listed.len(), 1);
+        let loaded = Film::load(&listed[0].1).unwrap();
+        assert!(loaded.content.is_empty());
+        let fresh = Film::from_template(&loaded, "New");
+        assert_eq!(
+            (fresh.name.as_str(), fresh.dcp.container),
+            ("New", Container::Scope)
+        );
+        assert_eq!(safe_name("../x"), "___x");
+        assert_eq!(safe_name("   "), "film");
     }
 }

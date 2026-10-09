@@ -21,6 +21,7 @@ kdcp-kdm.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
 tracing.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

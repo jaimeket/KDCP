@@ -651,3 +651,72 @@ pub fn certs(action: &str, output: Option<&Path>) -> anyhow::Result<()> {
         other => bail!("unknown action {other:?} (init, show, export)"),
     }
 }
+
+/// `kdcp batch run <project...>`: makes each project (or each project inside a folder), one
+/// after the other, through the same engine the app uses. Exit code 1 if any job fails.
+pub fn batch_run(projects: &[PathBuf], threads: Option<usize>) -> anyhow::Result<bool> {
+    use kdcp_engine::{EngineClient, JobSpec, JobState, LocalEngine, PipelineRunner};
+    let mut found = Vec::new();
+    for p in projects {
+        if p.join(kdcp_project::PROJECT_FILE).is_file() {
+            found.push(p.clone());
+        } else {
+            let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
+                .with_context(|| format!("{}", p.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|q| q.join(kdcp_project::PROJECT_FILE).is_file())
+                .collect();
+            inside.sort();
+            found.append(&mut inside);
+        }
+    }
+    if found.is_empty() {
+        bail!("no projects found (a project folder holds project.kdcp)");
+    }
+    let engine = LocalEngine::new(
+        std::sync::Arc::new(PipelineRunner {
+            config_dir: kdcp_pipeline::certs::config_dir(),
+            threads,
+        }),
+        None,
+        1,
+    );
+    let ids: Vec<_> = found
+        .iter()
+        .map(|p| {
+            engine.submit(JobSpec::MakeDcp {
+                project: p.clone(),
+                output: None,
+                overwrite: true,
+            })
+        })
+        .collect();
+    println!("{} project(s) queued", ids.len());
+    let mut done = std::collections::HashSet::new();
+    let mut all_ok = true;
+    while done.len() < ids.len() {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for j in engine.jobs() {
+            if ids.contains(&j.id) && j.state.is_finished() && done.insert(j.id) {
+                match &j.state {
+                    JobState::Done { output, summary } => println!(
+                        "ok     {} → {} ({summary})",
+                        j.spec.title(),
+                        output
+                            .as_ref()
+                            .map_or(String::new(), |o| o.display().to_string())
+                    ),
+                    JobState::Failed { error } => {
+                        all_ok = false;
+                        println!("FAILED {}: {error}", j.spec.title());
+                    }
+                    s => {
+                        all_ok = false;
+                        println!("{:?} {}", s, j.spec.title());
+                    }
+                }
+            }
+        }
+    }
+    Ok(all_ok)
+}

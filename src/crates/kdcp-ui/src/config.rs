@@ -23,6 +23,15 @@ pub struct Preferences {
     /// Mode open at launch (restored from last time).
     pub last_mode: String,
     pub recent_projects: Vec<PathBuf>,
+    /// Show a macOS notification when a job finishes or fails.
+    pub notify_jobs: bool,
+    /// Defaults for new films.
+    pub default_container: String,
+    pub default_resolution: String,
+    pub default_audio_language: String,
+    pub default_territory: String,
+    pub default_studio: String,
+    pub default_facility: String,
 }
 
 impl Default for Preferences {
@@ -35,6 +44,13 @@ impl Default for Preferences {
             issuer: "KDCP".into(),
             last_mode: "Editor".into(),
             recent_projects: Vec::new(),
+            notify_jobs: true,
+            default_container: "flat".into(),
+            default_resolution: "2k".into(),
+            default_audio_language: "EN".into(),
+            default_territory: "US".into(),
+            default_studio: "KET".into(),
+            default_facility: "KET".into(),
         }
     }
 }
