@@ -1384,3 +1384,10 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Next:** Phase 2.5a (baseline on real footage).
 - 2026-10-09 — **Phase 2.5 re-scoped (route B):** fast CPU encoder, target ≥2× OpenJPEG (≥38 fps
   2K, ≥13 fps 4K). GPU acceleration moved to the Phase 8+ backlog. Details in GPUa.md.
+- 2026-10-09: **Route B progress.** The native encoder is now faster than OpenJPEG on the M1:
+  - 2K Scope 150 Mbit/s: **27.9 fps vs 17.9 (1.56×)**, −0.08 dB.
+  - 4K Scope 250 Mbit/s: **9.6 fps vs 5.6 (1.7×)**, −0.10 dB.
+  - DCI-conformant (0 violations, CI oracles clean).
+  - The work: Tier-1 rewrite (stripe-column flags, branch-free MQ), DWT/ICT vectorisation,
+    rate-control indexing, and an early-stop quality fix.
+  - The 2× target is not reached yet; GPUa.md "Resume here" lists what's left.
