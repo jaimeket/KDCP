@@ -326,6 +326,7 @@ pub struct Content {
     pub examined: Option<Examined>,
     pub video: VideoSettings,
     pub audio: AudioSettings,
+    pub text: TextSettings,
     pub timing: Timing,
 }
 
@@ -337,6 +338,7 @@ impl Default for Content {
             examined: None,
             video: VideoSettings::default(),
             audio: AudioSettings::default(),
+            text: TextSettings::default(),
             timing: Timing::default(),
         }
     }
@@ -366,6 +368,15 @@ impl Content {
 
     pub fn has_video(&self) -> bool {
         self.video.use_video && self.examined.as_ref().is_some_and(|e| e.video.is_some())
+    }
+
+    /// Subtitle content that is in use.
+    pub fn has_text(&self) -> bool {
+        self.text.use_text
+            && self
+                .examined
+                .as_ref()
+                .is_some_and(|e| e.kind == ContentType::Subtitles)
     }
 
     pub fn has_audio(&self) -> bool {
@@ -417,6 +428,8 @@ pub enum ContentType {
     ImageSequence,
     /// A single image shown for `timing.still_length` frames.
     Still,
+    /// A subtitle file (SRT, ASS/SSA, SMPTE or Interop XML).
+    Subtitles,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -505,7 +518,39 @@ impl Default for AudioSettings {
     }
 }
 
-/// The content's Timing tab. Positions are DCP frames; trims are content frames.
+/// The content's Timed Text tab (subtitle content).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextSettings {
+    pub use_text: bool,
+    /// Render into the picture instead of writing a subtitle track.
+    pub burn_in: bool,
+    /// RFC 5646 language, e.g. `fr`. Defaults to what the file says, else the film's audio
+    /// language.
+    pub language: Option<String>,
+    /// Added to every line's position, as fractions of the picture width/height (positive
+    /// moves right/up).
+    pub x_offset: f64,
+    pub y_offset: f64,
+    /// Font size in DCP points (792 = picture height).
+    pub size: u32,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        TextSettings {
+            use_text: true,
+            burn_in: false,
+            language: None,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            size: 42,
+        }
+    }
+}
+
+/// The content's Timing tab. Positions are DCP frames; trims are content frames (DCP frames
+/// for audio-only and subtitle content).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timing {
@@ -587,7 +632,7 @@ impl Film {
             aspect: self.dcp.container.isdcf().into(),
             image_aspect: None,
             audio_language: i.audio_language.clone(),
-            subtitle_language: i.subtitle_language.clone(),
+            subtitle_language: self.isdcf_subtitle_language(),
             territory: i.territory.clone(),
             rating: i.rating.clone(),
             audio: audio.into(),
@@ -605,6 +650,36 @@ impl Film {
             },
             package: i.package.clone(),
         }
+    }
+
+    /// The ISDCF subtitle field: the setting if given, else derived from the first subtitle
+    /// content in use (upper case for a subtitle track, lower case when burned in), else `XX`.
+    pub fn isdcf_subtitle_language(&self) -> String {
+        if self.isdcf.subtitle_language != "XX" {
+            return self.isdcf.subtitle_language.clone();
+        }
+        self.content.iter().find(|c| c.has_text()).map_or_else(
+            || "XX".into(),
+            |c| {
+                let lang = c
+                    .text
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| self.audio.language.clone());
+                let code: String = lang
+                    .split('-')
+                    .next()
+                    .unwrap_or("xx")
+                    .chars()
+                    .take(2)
+                    .collect();
+                if c.text.burn_in {
+                    code.to_lowercase()
+                } else {
+                    code.to_uppercase()
+                }
+            },
+        )
     }
 
     /// Loads `project.kdcp` from a project folder (or a direct path to the file).

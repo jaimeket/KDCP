@@ -119,6 +119,8 @@ pub struct Piece {
     pub frc: FrameRateChange,
     pub has_video: bool,
     pub has_audio: bool,
+    /// Subtitle content (a timed-text track or burn-in).
+    pub has_text: bool,
     /// Content frames trimmed from the start (video), as set in the Timing tab.
     pub trim_start: u64,
     pub kind: ContentType,
@@ -152,8 +154,8 @@ impl Playlist {
         let mut next = 0u64;
         for (i, c) in film.content.iter().enumerate() {
             let Some(ex) = &c.examined else { continue };
-            let (has_video, has_audio) = (c.has_video(), c.has_audio());
-            if !has_video && !has_audio {
+            let (has_video, has_audio, has_text) = (c.has_video(), c.has_audio(), c.has_text());
+            if !has_video && !has_audio && !has_text {
                 continue;
             }
             let frc = match c.frame_rate() {
@@ -165,6 +167,12 @@ impl Playlist {
             let t = &c.timing;
             let length = match (ex.kind, &ex.video) {
                 (ContentType::Still, _) => t.still_length.unwrap_or(10 * fps.fps() as u64),
+                // Subtitles: up to the last one's end (DCP frames), trims in DCP frames.
+                (ContentType::Subtitles, _) => {
+                    let total =
+                        (ex.duration_seconds.unwrap_or(0.0) * fps.fps() as f64).ceil() as u64;
+                    total.saturating_sub(t.trim_start + t.trim_end)
+                }
                 (_, Some(v)) if has_video => {
                     frc.dcp_frames(v.frames.saturating_sub(t.trim_start + t.trim_end))
                 }
@@ -178,8 +186,15 @@ impl Playlist {
             if length == 0 {
                 continue;
             }
-            let start = t.position.unwrap_or(next);
-            next = start + length;
+            // Subtitles overlay the picture: without a position they start at 0 and don't push
+            // later content along.
+            let start = if has_text {
+                t.position.unwrap_or(0)
+            } else {
+                let s = t.position.unwrap_or(next);
+                next = s + length;
+                s
+            };
             pieces.push(Piece {
                 content: i,
                 start,
@@ -187,6 +202,7 @@ impl Playlist {
                 frc,
                 has_video,
                 has_audio,
+                has_text,
                 trim_start: t.trim_start,
                 kind: ex.kind,
             });

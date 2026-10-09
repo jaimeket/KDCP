@@ -45,6 +45,8 @@ pub(crate) struct VideoJob<'a> {
     pub threads: usize,
     pub cancel: &'a CancelToken,
     pub progress: &'a (dyn Fn(Progress) + Sync),
+    /// Subtitles to burn into the picture.
+    pub burn: Option<&'a crate::text::BurnIn>,
 }
 
 pub(crate) struct VideoResult {
@@ -72,6 +74,8 @@ enum Work {
         /// `None` is a black frame.
         image: Option<(Arc<Rgb16Image>, usize)>,
         fade: f32,
+        /// Burn-in subtitles showing on this frame.
+        burn: Vec<usize>,
         key: Key,
     },
     Cached {
@@ -211,6 +215,7 @@ impl Reader {
                 ImageSequenceBackend { frame_rate: rate }.open(&c.path, select)
             }
             ContentType::Movie => FfmpegBackend.open(&c.path, select),
+            ContentType::Subtitles => return Err(anyhow!("subtitle content has no video")),
         }
         .with_context(|| format!("{}", c.path.display()))?;
         Ok(Reader::Stream {
@@ -300,6 +305,16 @@ fn decode_all(
                 (*h.finalize().as_bytes(), Some((piece, pi, frame, fade)))
             }
         };
+        let burn = job.burn.map_or_else(Vec::new, |b| b.at(index));
+        let key = if burn.is_empty() {
+            key
+        } else {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(&job.burn.expect("non-empty").fingerprint);
+            h.update(format!("{burn:?}").as_bytes());
+            *h.finalize().as_bytes()
+        };
         let sent = if prev == Some(key) {
             done_tx.send(Done::Same(index)).is_ok()
         } else if job.cache.contains(&key) {
@@ -322,6 +337,7 @@ fn decode_all(
                     index,
                     image,
                     fade,
+                    burn,
                     key,
                 })
                 .is_ok()
@@ -355,8 +371,9 @@ fn worker(
                 index,
                 image,
                 fade,
+                burn,
                 key,
-            } => match encode(job, piece_video, container, image, fade) {
+            } => match encode(job, piece_video, container, image, fade, &burn) {
                 Ok(data) => {
                     job.cache.put(&key, &data);
                     Done::Frame {
@@ -380,19 +397,41 @@ fn encode(
     container: (u32, u32),
     image: Option<(Arc<Rgb16Image>, usize)>,
     fade: f32,
+    burn: &[usize],
 ) -> anyhow::Result<Vec<u8>> {
+    let burn_into = |rgb: &mut kdcp_image::RgbF32Image| {
+        if let Some(b) = job.burn {
+            for &i in burn {
+                let (lines, size) = b.lines(i);
+                kdcp_subs::Burner::new(size as f64).burn(rgb, lines);
+            }
+        }
+    };
     let xyz = match image {
-        None => Xyz12Image::new(container.0, container.1),
+        None if burn.is_empty() => Xyz12Image::new(container.0, container.1),
+        None => {
+            // Black with subtitles; black R'G'B' converts to X'Y'Z' code 0 like an empty frame.
+            let mut rgb = kdcp_image::RgbF32Image::new(container.0, container.1);
+            burn_into(&mut rgb);
+            black_converter().convert_f32(&rgb)
+        }
         Some((img, pi)) => {
             let pv = piece_video[pi].as_ref().expect("video piece");
             let mut rgb = prepare_frame(&img, &pv.settings)?;
             if fade < 1.0 {
                 rgb.data_mut().iter_mut().for_each(|v| *v *= fade);
             }
+            burn_into(&mut rgb);
             pv.converter.convert_f32(&rgb)
         }
     };
     Ok(job.encoder.encode(&xyz, &job.params)?)
+}
+
+/// The converter for subtitles on black (gaps): the default Rec. 709 conversion.
+fn black_converter() -> &'static XyzConverter {
+    static C: std::sync::OnceLock<XyzConverter> = std::sync::OnceLock::new();
+    C.get_or_init(|| XyzConverter::new(&kdcp_image::colour::ColourConversion::REC709))
 }
 
 /// Receives frames in any order and writes them in order, one MXF per reel.

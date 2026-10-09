@@ -47,6 +47,14 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Liberation Sans 2.1.5 (SIL Open Font License 1.1)
+`assets/fonts/LiberationSans-{Regular,Bold,Italic,BoldItalic}.ttf`, from
+https://github.com/liberationfonts/liberation-fonts (release 2.1.5). Used as the default
+subtitle font: embedded in SMPTE timed-text MXFs and used for burn-in. Copyright (c) 2010
+Google Corporation (Reserved Font Arimo, Tinos and Cousine), Copyright (c) 2012 Red Hat, Inc.
+(Reserved Font Name Liberation). The full licence is in
+`assets/fonts/LiberationSans-LICENSE.txt`.
+
 ## Planned bundled components (added when they land)
 - Inter and JetBrains Mono fonts (SIL Open Font License 1.1)
 - FFmpeg libraries (LGPL 2.1+, dynamically linked)

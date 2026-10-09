@@ -9,6 +9,8 @@ description = "Subtitles: SRT/ASS/SSA/SMPTE/Interop import, SMPTE ST 428-7 expor
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-image.workspace = true
+ab_glyph.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 thiserror.workspace = true

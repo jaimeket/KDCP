@@ -15,6 +15,22 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
             .with_context(|| format!("{}", path.display()))?;
         return Ok(from_info(seq.info(), ContentType::ImageSequence));
     }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "srt" | "ass" | "ssa" | "xml") {
+        let subs =
+            kdcp_subs::Subtitles::load(path).with_context(|| format!("{}", path.display()))?;
+        return Ok(Examined {
+            kind: ContentType::Subtitles,
+            format: ext,
+            duration_seconds: Some(subs.entries.iter().map(|e| e.end).fold(0.0, f64::max)),
+            video: None,
+            audio: Vec::new(),
+        });
+    }
     let is_image = path
         .extension()
         .and_then(|e| e.to_str())

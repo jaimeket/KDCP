@@ -71,7 +71,13 @@ fn oracles(dcp: &Path) {
     }
     if require(Tool::DcpVerify).is_some() {
         let out = run_tool(Tool::DcpVerify, &["-q", dcp.to_str().unwrap()]).unwrap();
-        assert!(out.trim().is_empty(), "dcpverify:\n{out}");
+        // Without a KDM dcpverify can't read encrypted subtitles; it says so, which is fine.
+        let real: Vec<&str> = out
+            .lines()
+            .filter(|l| !l.contains("could not be checked because it is encrypted"))
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        assert!(real.is_empty(), "dcpverify:\n{out}");
     }
 }
 
@@ -176,6 +182,116 @@ fn features_require_end_credit_markers() {
         },
     )
     .unwrap();
+    assert!(made.report.as_ref().unwrap().is_ok());
+    oracles(&made.dir);
+}
+
+/// Bv2.1-friendly subtitles: the first at 4 s, each ≥ 15 frames, ≤ 2 lines of ≤ 52 chars.
+const SRT: &str = "1\n00:00:04,000 --> 00:00:05,500\nHello, <i>cinema</i>.\n\n2\n00:00:06,000 --> 00:00:07,500\nA second subtitle\non two lines\n";
+
+fn film_with_subtitles(dir: &Path, burn_in: bool) -> Option<Film> {
+    let mut film = film_with_clip(dir, 10.0)?;
+    let srt = dir.join("subs.srt");
+    std::fs::write(&srt, SRT).unwrap();
+    let mut c = Content::new(srt);
+    examine_content(&mut c, film.audio.channels).unwrap();
+    c.text.language = Some("fr".into());
+    c.text.burn_in = burn_in;
+    film.content.push(c);
+    Some(film)
+}
+
+#[test]
+fn subtitle_track_in_every_reel() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_subtitles(dir.path(), false) else {
+        return;
+    };
+    // 10 s of 25 fps = 250 frames. 0.15 GB at 150 Mbit/s is 192 frames (8 s), so the cut
+    // falls after the last subtitle and the second reel has none (Bv2.1 still wants an
+    // asset there).
+    film.dcp.reels = ReelMode::ByLength { gigabytes: 0.15 };
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(made.reels, 2);
+    assert!(made.name.contains("_EN-FR_"), "{}", made.name);
+    let report = made.report.as_ref().unwrap();
+    assert!(report.is_ok(), "{:#?}", report.findings);
+    let dcp = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
+    let cpl = &dcp.cpls[0].cpl;
+    assert!(cpl.reels.iter().all(|r| r.subtitle.is_some()));
+    assert_eq!(cpl.reels[0].subtitle_language.as_deref(), Some("fr"));
+    // The first reel's track holds both subtitles; the XML Id matches the MXF resource id.
+    let mxf = dcp.assets[&cpl.reels[0].subtitle.as_ref().unwrap().id].clone();
+    let mut tf = kdcp_mxf::TrackFile::open(&mxf).unwrap();
+    let xml = tf.timed_text_xml(None).unwrap();
+    assert!(
+        xml.contains("TimeIn=\"00:00:04:00\"")
+            && xml.contains("<Font Italic=\"yes\">cinema</Font>"),
+        "{xml}"
+    );
+    let kdcp_mxf::Descriptor::TimedText { resource_id, .. } = tf.descriptor().clone() else {
+        panic!("not timed text")
+    };
+    assert!(xml.contains(&format!("<Id>urn:uuid:{resource_id}</Id>")));
+    oracles(&made.dir);
+}
+
+#[test]
+fn encrypted_subtitles() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_subtitles(dir.path(), false) else {
+        return;
+    };
+    film.dcp.encrypted = true;
+    let project = dir.path().join("project");
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(project.clone()),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(made.report.as_ref().unwrap().is_ok(), "{:#?}", made.report);
+    let keys = kdcp_project::keys::KeyStore::load(&project).unwrap();
+    assert!(keys.of_kind("MDSK").is_some(), "subtitle key saved");
+    oracles(&made.dir);
+}
+
+#[test]
+fn burned_in_subtitles_change_the_picture_not_the_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(film) = film_with_subtitles(dir.path(), true) else {
+        return;
+    };
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        made.name.contains("_EN-fr_"),
+        "lower case = burned in: {}",
+        made.name
+    );
+    let dcp = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
+    assert!(dcp.cpls[0].cpl.reels.iter().all(|r| r.subtitle.is_none()));
     assert!(made.report.as_ref().unwrap().is_ok());
     oracles(&made.dir);
 }

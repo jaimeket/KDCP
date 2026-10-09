@@ -17,6 +17,7 @@ kdcp-j2k.workspace = true
 kdcp-mxf.workspace = true
 kdcp-dcp.workspace = true
 kdcp-crypto.workspace = true
+kdcp-subs.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

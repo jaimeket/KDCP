@@ -23,6 +23,8 @@ pub struct SmpteOptions<'a> {
     pub font_uuid: Uuid,
     /// Font size in points (DCP convention: 792 points = picture height). 42 by default.
     pub size: u32,
+    /// The reel's length in seconds (for the placeholder in an empty reel).
+    pub reel_duration: f64,
 }
 
 /// Writes `subs` (times relative to the reel start) as a ST 428-7 document.
@@ -41,9 +43,7 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
         )
     };
     let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    x += &format!(
-        "<SubtitleReel xmlns=\"{SMPTE_SUBTITLE_NS}\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n"
-    );
+    x += &format!("<SubtitleReel xmlns=\"{SMPTE_SUBTITLE_NS}\">\n");
     let leaf = |x: &mut String, tag: &str, v: &str| {
         x.push_str(&format!("  <{tag}>{}</{tag}>\n", esc(v)));
     };
@@ -52,7 +52,13 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
     if let Some(a) = o.annotation {
         leaf(&mut x, "AnnotationText", a);
     }
-    leaf(&mut x, "IssueDate", &o.issue_date.to_string());
+    // Plain local date-time: dcpverify flags zone offsets here (even DCP-o-matic's own).
+    let (y, mo, d, h, mi, sec) = o.issue_date.to_utc();
+    leaf(
+        &mut x,
+        "IssueDate",
+        &format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}"),
+    );
     leaf(&mut x, "ReelNumber", &o.reel_number.to_string());
     leaf(&mut x, "Language", o.language);
     leaf(&mut x, "EditRate", &format!("{} 1", o.frame_rate.fps()));
@@ -69,6 +75,14 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
         esc(o.font_id),
         o.size
     );
+    // The schema needs at least one Subtitle: an empty reel gets one blank subtitle spanning
+    // the reel.
+    if subs.entries.is_empty() {
+        x += &format!(
+            "      <Subtitle SpotNumber=\"1\" TimeIn=\"00:00:00:00\" TimeOut=\"{}\" FadeUpTime=\"00:00:00:00\" FadeDownTime=\"00:00:00:00\">\n        <Text Valign=\"bottom\" Vposition=\"8\"> </Text>\n      </Subtitle>\n",
+            tc(o.reel_duration)
+        );
+    }
     for (i, s) in subs.entries.iter().enumerate() {
         x += &format!(
             "      <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"00:00:00:00\" FadeDownTime=\"00:00:00:00\">\n",
@@ -172,6 +186,7 @@ mod tests {
                 font_id: "font",
                 font_uuid: Uuid::nil(),
                 size: 42,
+                reel_duration: 10.0,
             },
         );
         assert!(

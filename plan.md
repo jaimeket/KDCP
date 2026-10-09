@@ -1036,7 +1036,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - [x] (**done 2026-10-09**) `kdcp-pipeline`: the full transcoder from §5.4, with bounded channels, rayon encode,
       reorder buffer, the encode cache with BLAKE3 keys, cancel, and progress events.
       Encryption keys come from the project when `encrypted = true`.
-- [ ] `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
+- [x] (**done 2026-10-09**; font picker, appearance dialog and Interop export later) `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
       (font embedded) into a timed-text MXF, or Interop XML + font. Burn-in rendering into the
       RGB image before XYZ conversion.
 - [x] Branding switch (small, do first; **done 2026-10-09**): copy `image/Icon Logo KDCP.svg` to
@@ -1439,3 +1439,33 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
       frames). Examine now cross-checks the container frame count against duration × rate.
     - dcpverify warns for frames above about 230 Mbit/s. The Editor hints panel (Phase 4)
       should warn when the bandwidth is set above 230.
+- 2026-10-09: **Phase 3 subtitles done; Phase 3 complete.**
+  - **`kdcp-subs`:**
+    - Import: SRT, ASS/SSA (styles, overrides, alignment), and SMPTE/Interop XML.
+    - Export: SMPTE ST 428-7 XML.
+    - Burn-in renderer (`ab_glyph`, white text with a black border).
+    - Bundled Liberation Sans 2.1.5 (OFL), credited in ATTRIBUTION.md.
+  - **`kdcp-mxf`:**
+    - ST 429-5 timed-text writer and reader. The XML is in the body; fonts are in generic-stream
+      partitions (BodySID 10+, OP1a label); encryption covers XML and fonts.
+    - Structure identical to `asdcp-wrap`, including its 16 538-byte timed-text header.
+    - asdcplib was rebuilt with Xerces-C (`/opt/homebrew/opt/xerces-c`, build dir `build3`),
+      which it needs for timed text.
+  - **Pipeline:**
+    - Subtitle content is placed at 0 by default and overlays the picture.
+    - One subtitle track per reel, with the CPL MainSubtitle `Language` and a
+      `MainSubtitleLanguageList`.
+    - The MDSK key lives in `keys.kdcp`.
+    - The ISDCF subtitle field is derived from the content (upper case for a track, lower case
+      when burned in).
+    - Burn-in goes through the frame cache: the key includes the subtitles showing on that
+      frame.
+  - **Validator findings:**
+    - dcpverify flags a zone offset in the subtitle `IssueDate` and a second namespace
+      declaration; DCP-o-matic's own output gets both. We write a plain date-time and only the
+      default namespace.
+    - The 428-7 schema needs at least one `Subtitle`, so reels without subtitles get one blank
+      subtitle spanning the reel. Bv2.1 needs a subtitle asset in every reel once any reel has
+      one.
+    - Without a KDM, dcpverify can't read encrypted subtitles and warns that it can't check
+      them (expected).

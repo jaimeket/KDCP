@@ -139,6 +139,7 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
             }),
             sound: Some(asset(snd_id, &snd_key)),
             subtitle: None,
+            subtitle_language: None,
             // Bv2.1 / libdcp: FFOC at offset 1 of the first reel, LFOC on the last frame.
             markers: Some(ReelMarkers {
                 id: Uuid::new_v4(),

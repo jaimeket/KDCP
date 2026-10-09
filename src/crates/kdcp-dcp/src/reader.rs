@@ -185,6 +185,10 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
                 picture,
                 sound: asset("MainSound")?,
                 subtitle: asset("MainSubtitle")?,
+                subtitle_language: list
+                    .and_then(|l| child(l, "MainSubtitle"))
+                    .and_then(|s| text(s, "Language"))
+                    .map(|l| l.trim().to_string()),
                 markers,
             })
         })
@@ -331,6 +335,7 @@ mod tests {
                 }),
                 sound: Some(asset(4, None)),
                 subtitle: None,
+                subtitle_language: None,
                 markers: Some(ReelMarkers {
                     id: Uuid::from_u128(6),
                     markers: vec![

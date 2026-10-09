@@ -8,12 +8,14 @@
 
 mod ass;
 mod dcsubtitle;
+pub mod render;
 mod smpte;
 mod srt;
 
 use std::path::Path;
 
-pub use smpte::{SmpteOptions, write_smpte};
+pub use render::{Burner, DEFAULT_FONT};
+pub use smpte::{SMPTE_SUBTITLE_NS, SmpteOptions, write_smpte};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

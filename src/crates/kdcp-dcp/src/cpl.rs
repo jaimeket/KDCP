@@ -77,6 +77,8 @@ pub struct Reel {
     pub picture: Option<PictureAsset>,
     pub sound: Option<ReelAsset>,
     pub subtitle: Option<ReelAsset>,
+    /// RFC 5646 language of `subtitle` (written as its `Language`; Bv2.1 requires it).
+    pub subtitle_language: Option<String>,
     /// `MainMarkers` (FFOC/LFOC etc.). Bv2.1 expects FFOC in the first reel and LFOC in the last.
     pub markers: Option<ReelMarkers>,
 }
@@ -226,6 +228,9 @@ impl Cpl {
             if let Some(s) = &reel.subtitle {
                 w.open("MainSubtitle", &[]);
                 asset_fields(&mut w, s);
+                if let Some(l) = &reel.subtitle_language {
+                    w.leaf("Language", l);
+                }
                 w.close("MainSubtitle");
             }
 

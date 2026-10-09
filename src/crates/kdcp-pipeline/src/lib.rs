@@ -18,6 +18,7 @@ pub mod cache;
 pub mod certs;
 pub mod examine;
 mod make;
+mod text;
 mod video;
 
 use std::sync::Arc;

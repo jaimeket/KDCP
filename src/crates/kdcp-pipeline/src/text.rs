@@ -1,0 +1,210 @@
+//! Subtitles in a make: load each subtitle content onto the DCP timeline, then either burn it
+//! into the picture (the video workers ask [`BurnIn::lines_at`]) or write one SMPTE
+//! timed-text track per reel (XML + MXF with the subtitle font embedded).
+
+use std::ops::Range;
+use std::path::Path;
+
+use anyhow::Context;
+use kdcp_core::{FrameRate, Timestamp, Uuid};
+use kdcp_mxf::{ContentKey, Essence, TimedTextInfo, TrackFileWriter, WriterOptions};
+use kdcp_project::playlist::Playlist;
+use kdcp_project::{Content, Film};
+use kdcp_subs::{Line, SMPTE_SUBTITLE_NS, SmpteOptions, Subtitle, Subtitles, VAlign, write_smpte};
+
+/// Subtitles of one content item on the DCP timeline (times in DCP seconds).
+pub(crate) struct PlacedText {
+    pub subs: Subtitles,
+    pub burn_in: bool,
+    pub language: String,
+    pub size: u32,
+}
+
+/// Loads every subtitle content in use, placed and offset as its settings say.
+pub(crate) fn load(film: &Film, playlist: &Playlist) -> anyhow::Result<Vec<PlacedText>> {
+    let fps = playlist.frame_rate.fps() as f64;
+    let mut out = Vec::new();
+    for p in playlist.pieces.iter().filter(|p| p.has_text) {
+        let c = &film.content[p.content];
+        let subs = Subtitles::load(&c.path)
+            .with_context(|| format!("{}", c.path.display()))?
+            .normalised();
+        // File time 0 is at DCP frame `start - trim_start`; keep only the piece's span.
+        let offset = (p.start as f64 - p.trim_start as f64) / fps;
+        let mut placed = subs.shifted(offset, p.end() as f64 / fps);
+        placed.entries.retain(|e| e.end > p.start as f64 / fps);
+        for e in &mut placed.entries {
+            e.start = e.start.max(p.start as f64 / fps);
+            for l in &mut e.lines {
+                offset_line(l, c);
+            }
+        }
+        out.push(PlacedText {
+            language: c
+                .text
+                .language
+                .clone()
+                .or_else(|| subs.language.clone())
+                .unwrap_or_else(|| film.audio.language.clone()),
+            subs: placed,
+            burn_in: c.text.burn_in,
+            size: c.text.size,
+        });
+    }
+    Ok(out)
+}
+
+/// Applies the Timed Text tab's X/Y offsets (positive moves right/up).
+fn offset_line(l: &mut Line, c: &Content) {
+    l.v_position += match l.v_align {
+        VAlign::Bottom | VAlign::Center => c.text.y_offset,
+        VAlign::Top => -c.text.y_offset,
+    };
+    l.h_position += match l.h_align {
+        kdcp_subs::HAlign::Right => -c.text.x_offset,
+        _ => c.text.x_offset,
+    };
+}
+
+/// Burn-in subtitles indexed by DCP frame.
+pub(crate) struct BurnIn {
+    /// (first frame, end frame, lines, font size).
+    entries: Vec<(u64, u64, Vec<Line>, u32)>,
+    /// Hash of everything above, part of every frame's cache key.
+    pub fingerprint: [u8; 32],
+}
+
+impl BurnIn {
+    pub fn new(texts: &[PlacedText], fps: FrameRate) -> Option<BurnIn> {
+        let fps = fps.fps() as f64;
+        let mut entries: Vec<(u64, u64, Vec<Line>, u32)> = texts
+            .iter()
+            .filter(|t| t.burn_in)
+            .flat_map(|t| {
+                t.subs.entries.iter().map(move |e| {
+                    let first = (e.start * fps).round() as u64;
+                    let end = (e.end * fps).round() as u64;
+                    (first, end, e.lines.clone(), t.size)
+                })
+            })
+            .filter(|e| e.1 > e.0)
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        entries.sort_by_key(|e| e.0);
+        let mut h = blake3::Hasher::new();
+        h.update(format!("{entries:?}").as_bytes());
+        Some(BurnIn {
+            fingerprint: *h.finalize().as_bytes(),
+            entries,
+        })
+    }
+
+    /// Indices of the subtitles showing at `frame` (for cache keys) and their lines with sizes.
+    pub fn at(&self, frame: u64) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .take_while(|(_, e)| e.0 <= frame)
+            .filter(|(_, e)| frame < e.1)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn lines(&self, index: usize) -> (&[Line], u32) {
+        let e = &self.entries[index];
+        (&e.2, e.3)
+    }
+}
+
+/// A written subtitle track file.
+pub(crate) struct TextReel {
+    pub id: Uuid,
+    pub file_name: String,
+    pub language: String,
+}
+
+/// Writes one timed-text MXF per reel for the non-burned subtitles (empty reels get an empty
+/// subtitle list: Bv2.1 wants a subtitle asset in every reel once any reel has one). `None`
+/// when there are no such subtitles.
+pub(crate) fn write_tracks(
+    film: &Film,
+    texts: &[PlacedText],
+    reels: &[Range<u64>],
+    fps: FrameRate,
+    dir: &Path,
+    key: Option<ContentKey>,
+    name: &str,
+    issue_date: Timestamp,
+) -> anyhow::Result<Option<Vec<TextReel>>> {
+    let tracks: Vec<&PlacedText> = texts.iter().filter(|t| !t.burn_in).collect();
+    let Some(first) = tracks.first() else {
+        return Ok(None);
+    };
+    let language = first.language.clone();
+    let size = first.size;
+    let mut all: Vec<Subtitle> = tracks
+        .iter()
+        .flat_map(|t| t.subs.entries.iter().cloned())
+        .collect();
+    all.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let all = Subtitles {
+        language: Some(language.clone()),
+        entries: all,
+    };
+    let f = fps.fps() as f64;
+    let font_uuid = Uuid::new_v4();
+    let mut out = Vec::new();
+    for (i, reel) in reels.iter().enumerate() {
+        let (start, len) = (reel.start as f64 / f, (reel.end - reel.start) as f64 / f);
+        let in_reel = all.shifted(-start, len);
+        let doc_id = Uuid::new_v4();
+        let xml = write_smpte(
+            &in_reel,
+            &SmpteOptions {
+                id: doc_id,
+                content_title: name,
+                annotation: Some(&film.name),
+                issue_date,
+                reel_number: i as u32 + 1,
+                language: &language,
+                frame_rate: fps,
+                font_id: "font",
+                font_uuid,
+                size,
+                reel_duration: len,
+            },
+        );
+        let id = Uuid::new_v4();
+        let file_name = format!("sub_{id}.mxf");
+        let mut w = TrackFileWriter::create(
+            &dir.join(&file_name),
+            Essence::TimedText(TimedTextInfo {
+                edit_rate: fps,
+                duration: reel.end - reel.start,
+                resource_id: doc_id,
+                namespace: SMPTE_SUBTITLE_NS.into(),
+                language: language.clone(),
+            }),
+            WriterOptions {
+                asset_id: id,
+                key: key.clone(),
+                ..WriterOptions::default()
+            },
+        )?;
+        w.write_frame(xml.as_bytes())?;
+        w.write_resource(
+            font_uuid,
+            "application/x-font-opentype",
+            kdcp_subs::DEFAULT_FONT,
+        )?;
+        w.finish()?;
+        out.push(TextReel {
+            id,
+            file_name,
+            language: language.clone(),
+        });
+    }
+    Ok(Some(out))
+}

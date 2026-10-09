@@ -2703,6 +2703,7 @@ dependencies = [
  "kdcp-media",
  "kdcp-mxf",
  "kdcp-project",
+ "kdcp-subs",
  "serde",
  "serde_json",
  "tempfile",
@@ -2736,7 +2737,9 @@ dependencies = [
 name = "kdcp-subs"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "kdcp-core",
+ "kdcp-image",
  "roxmltree 0.21.1",
  "serde",
  "tempfile",
@@ -2758,6 +2761,7 @@ dependencies = [
  "kdcp-mxf",
  "kdcp-pipeline",
  "kdcp-project",
+ "kdcp-subs",
  "rayon",
  "serde_json",
  "tempfile",

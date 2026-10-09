@@ -128,15 +128,25 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         .context("no output folder (give a project folder or an output path)")?;
     prepare_output(&dir, opts.overwrite)?;
 
-    // 3. Keys (reused from keys.kdcp so existing KDMs keep working).
-    let (pic_key, snd_key) = if film.dcp.encrypted {
+    // 3. Subtitles: burn-in for the picture, tracks written after the sound.
+    let texts = crate::text::load(film, &playlist)?;
+    let burn = crate::text::BurnIn::new(&texts, fps);
+    let has_tracks = texts.iter().any(|t| !t.burn_in);
+
+    // 4. Keys (reused from keys.kdcp so existing KDMs keep working).
+    let (pic_key, snd_key, sub_key) = if film.dcp.encrypted {
         let pd = opts
             .project_dir
             .as_deref()
             .context("encrypted DCPs need a project folder to keep keys.kdcp in")?;
-        content_keys(pd)?
+        let mut kinds = vec!["MDIK", "MDAK"];
+        if has_tracks {
+            kinds.push("MDSK");
+        }
+        let mut keys = content_keys(pd, &kinds)?.into_iter();
+        (keys.next(), keys.next(), keys.next())
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     // 4. Picture.
@@ -157,6 +167,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         threads,
         cancel: &opts.cancel,
         progress,
+        burn: burn.as_ref(),
     })?;
 
     // 5. Sound.
@@ -169,6 +180,13 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         &opts.cancel,
         progress,
     )?;
+
+    let text =
+        crate::text::write_tracks(film, &texts, &reels, fps, &dir, sub_key.clone(), &name, now)?;
+    let subtitle_language = text
+        .as_ref()
+        .and_then(|t| t.first())
+        .map(|t| t.language.clone());
 
     // 6. CPL.
     let edit_rate = (fps.fps(), 1);
@@ -197,8 +215,9 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     );
     let cpl_reels: Vec<Reel> = reels
         .iter()
+        .enumerate()
         .zip(video.reels.iter().zip(&sound))
-        .map(|(range, (pic, snd))| {
+        .map(|((ri, range), (pic, snd))| {
             let n = range.end - range.start;
             let mut reel_markers: Vec<Marker> = markers
                 .iter()
@@ -217,7 +236,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
                     screen_aspect: container,
                 }),
                 sound: Some(asset(snd.id, n, &snd_key)),
-                subtitle: None,
+                subtitle: text.as_ref().map(|t| asset(t[ri].id, n, &sub_key)),
+                subtitle_language: text.as_ref().map(|t| t[ri].language.clone()),
                 markers: (!reel_markers.is_empty()).then(|| ReelMarkers {
                     id: Uuid::new_v4(),
                     markers: reel_markers,
@@ -259,7 +279,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             main_sound_sample_rate: film.audio.sample_rate,
             stored_area: container,
             active_area: container,
-            subtitle_languages: Vec::new(),
+            subtitle_languages: subtitle_language.into_iter().collect(),
         }),
     };
     let tracks: Vec<TrackFileEntry> = video
@@ -272,6 +292,10 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         .chain(sound.iter().map(|s| TrackFileEntry {
             id: s.id,
             file_name: s.file_name.clone(),
+        }))
+        .chain(text.iter().flatten().map(|t| TrackFileEntry {
+            id: t.id,
+            file_name: t.file_name.clone(),
         }))
         .collect();
 
@@ -369,7 +393,9 @@ fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))
 }
 
-fn content_keys(project_dir: &Path) -> anyhow::Result<(Option<ContentKey>, Option<ContentKey>)> {
+/// The film's content keys of each kind (`MDIK` picture, `MDAK` sound, `MDSK` subtitles),
+/// from `keys.kdcp`, generating and saving any that are missing.
+fn content_keys(project_dir: &Path, kinds: &[&str]) -> anyhow::Result<Vec<ContentKey>> {
     let mut store = KeyStore::load(project_dir)?;
     let mut changed = false;
     let mut get = |kind: &str| -> anyhow::Result<ContentKey> {
@@ -385,11 +411,14 @@ fn content_keys(project_dir: &Path) -> anyhow::Result<(Option<ContentKey>, Optio
         changed = true;
         Ok(k)
     };
-    let (pic, snd) = (get("MDIK")?, get("MDAK")?);
+    let keys = kinds
+        .iter()
+        .map(|k| get(k))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     if changed {
         store.save(project_dir)?;
     }
-    Ok((Some(pic), Some(snd)))
+    Ok(keys)
 }
 
 fn parse_key(e: &KeyEntry) -> anyhow::Result<ContentKey> {

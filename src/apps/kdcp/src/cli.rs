@@ -77,6 +77,7 @@ fn describe(c: &Content, film: &Film) -> String {
             ContentType::Movie => "movie",
             ContentType::ImageSequence => "image sequence",
             ContentType::Still => "still image",
+            ContentType::Subtitles => "subtitles",
         }
     )];
     if let Some(v) = &ex.video {
@@ -91,6 +92,17 @@ fn describe(c: &Content, film: &Film) -> String {
                 parts.push(h);
             }
         }
+    }
+    if ex.kind == ContentType::Subtitles {
+        parts.push(format!(
+            "until {:.1} s, language {}{}",
+            ex.duration_seconds.unwrap_or(0.0),
+            c.text
+                .language
+                .as_deref()
+                .unwrap_or("(film audio language)"),
+            if c.text.burn_in { ", burned in" } else { "" }
+        ));
     }
     for a in &ex.audio {
         parts.push(format!("audio {} ch @ {} Hz", a.channels, a.sample_rate));

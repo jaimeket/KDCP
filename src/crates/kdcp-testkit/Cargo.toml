@@ -19,6 +19,7 @@ rayon.workspace = true
 [dev-dependencies]
 kdcp-project.workspace = true
 kdcp-pipeline.workspace = true
+kdcp-subs.workspace = true
 kdcp-media.workspace = true
 kdcp-image.workspace = true
 kdcp-audio.workspace = true
