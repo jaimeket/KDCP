@@ -79,7 +79,7 @@ fn encode_frame(
     // Code-blocks are rayon tasks too: when frames are encoded in parallel, a core that runs
     // out of frames steals blocks from frames still in progress (efficiency cores are slow).
     let recode = |j: &Job, c: f64, prev: CodedBlock| {
-        resume_block(&j.values, j.w, j.h, j.orient, Some(c / j.weight), prev)
+        resume_block(&j.values(), j.w, j.h, j.orient, Some(c / j.weight), prev)
     };
     encode_frame_with(
         image,
@@ -87,16 +87,21 @@ fn encode_frame(
         &|jobs: &[Job]| {
             jobs.par_iter()
                 .with_min_len(256)
-                .map(|j| encode_block(&j.values, j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
+                .map(|j| encode_block(&j.values(), j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
                 .collect()
         },
         cut.map(|c| (c, &recode as &Recode)),
     )
 }
 
-/// One code-block's coefficients, ready for Tier-1 (on the CPU or the GPU).
-pub(crate) struct Job {
-    pub values: Vec<f32>,
+/// One code-block, ready for Tier-1 (on the CPU or the GPU). Its quantised coefficients are
+/// read from the transformed plane by the task that codes it ([`Job::values`]), so they are
+/// produced while in cache instead of in a separate pass over the whole frame.
+pub(crate) struct Job<'a> {
+    /// The component's transformed plane, from the block's top-left sample on.
+    src: &'a [f32],
+    stride: usize,
+    delta: f32,
     pub w: usize,
     pub h: usize,
     pub orient: super::layout::Orient,
@@ -112,6 +117,18 @@ pub(crate) struct Job {
 /// Codes more of a block that stopped early, down to a new early-stop λ (see the recoding
 /// rounds in [`encode_frame_with`]).
 pub(crate) type Recode = dyn Fn(&Job, f64, CodedBlock) -> CodedBlock + Sync;
+
+impl Job<'_> {
+    /// The block's quantised coefficients (row-major, `w × h`).
+    pub(crate) fn values(&self) -> Vec<f32> {
+        let mut vals = Vec::with_capacity(self.w * self.h);
+        for y in 0..self.h {
+            let row = &self.src[y * self.stride..y * self.stride + self.w];
+            vals.extend(row.iter().map(|v| v / self.delta));
+        }
+        vals
+    }
+}
 
 /// The whole frame encoder with a pluggable Tier-1 stage (`code` must return one
 /// [`CodedBlock`] per job, in order).
@@ -163,15 +180,11 @@ pub(crate) fn encode_frame_with(
                         let gw = cbs.iter().map(|c| c.0).max().map_or(0, |m| m + 1) as usize;
                         for (gx, gy, rect) in cbs {
                             let (bw, bh) = (rect.width() as usize, rect.height() as usize);
-                            let mut vals = Vec::with_capacity(bw * bh);
-                            let d = delta as f32;
-                            for y in rect.y0..rect.y1 {
-                                let row = (oy + y as usize) * w + ox;
-                                let src = &plane[row + rect.x0 as usize..row + rect.x1 as usize];
-                                vals.extend(src.iter().map(|v| v / d));
-                            }
+                            let start = (oy + rect.y0 as usize) * w + ox + rect.x0 as usize;
                             jobs.push(Job {
-                                values: vals,
+                                src: &plane[start..],
+                                stride: w,
+                                delta: delta as f32,
                                 w: bw,
                                 h: bh,
                                 orient: band.orient,

@@ -102,9 +102,127 @@ pub fn inverse_1d(y: &[f32], out: &mut [f32]) {
 
 /// `levels` decompositions of a `w × h` row-major plane, in place.
 ///
-/// The vertical transform lifts whole rows at a time (contiguous memory, auto-vectorised);
-/// the horizontal transform lifts each row in place. Same maths as [`forward_1d`].
-pub fn forward_2d(plane: &mut [f32], w: usize, h: usize, levels: u32) {
+/// Line-based: per level, one sweep down the rows runs all four vertical lifting steps on each
+/// row while it is in cache (row `2k+1` gets step 1, `2k` step 2, `2k−1` step 3, `2k−2` step 4),
+/// then scales each finished row, transforms it horizontally and stores it in its subband
+/// position in a scratch region, which is copied back at the end. Earlier versions swept the
+/// plane once per lifting step; with several frames in flight that made the DWT memory-bound.
+/// Same operations in the same order as the step-by-step version, so the result is identical.
+pub fn forward_2d(plane: &mut Vec<f32>, w: usize, h: usize, levels: u32) {
+    if levels == 0 {
+        return;
+    }
+    let mut row_tmp = vec![0f32; w];
+    // Level 1 reads `plane` and writes every subband straight into `out`, which becomes the
+    // result; deeper levels work inside its LL region through a small scratch buffer.
+    let mut out = vec![0f32; w * h];
+    level(plane, &mut out, w, w, h, &mut row_tmp);
+    std::mem::swap(plane, &mut out);
+    let (mut cw, mut ch) = (w.div_ceil(2), h.div_ceil(2));
+    let mut scratch = out;
+    for _ in 1..levels {
+        level(plane, &mut scratch, w, cw, ch, &mut row_tmp);
+        for r in 0..ch {
+            plane[r * w..r * w + cw].copy_from_slice(&scratch[r * cw..r * cw + cw]);
+        }
+        cw = cw.div_ceil(2);
+        ch = ch.div_ceil(2);
+    }
+}
+
+/// One decomposition level of the `cw × ch` region of `plane` (row stride `stride`, lifted in
+/// place) into `out`. Level 1 (`cw` = `stride`) writes the subbands at their final place; deeper
+/// levels write a packed `cw × ch` region that the caller copies back.
+fn level(
+    plane: &mut [f32],
+    out: &mut [f32],
+    stride: usize,
+    cw: usize,
+    ch: usize,
+    row_tmp: &mut [f32],
+) {
+    if ch == 1 {
+        out[..cw].copy_from_slice(&plane[..cw]);
+        if cw > 1 {
+            horizontal(&mut out[..cw], &mut row_tmp[..cw]);
+        }
+        return;
+    }
+    let lows = ch.div_ceil(2);
+    // A finished vertical row `r`: scale, horizontal transform, store at its subband row.
+    let mut emit = |plane: &[f32], out: &mut [f32], r: usize| {
+        let (dst, scale) = if r % 2 == 0 {
+            (r / 2, 1.0 / K)
+        } else {
+            (lows + r / 2, K / 2.0)
+        };
+        let o = &mut out[dst * cw..dst * cw + cw];
+        for (d, &v) in o.iter_mut().zip(&plane[r * stride..r * stride + cw]) {
+            *d = v * scale;
+        }
+        if cw > 1 {
+            horizontal(o, &mut row_tmp[..cw]);
+        }
+    };
+    let mirror = |i: isize| -> usize {
+        let n = ch as isize;
+        let i = i.abs();
+        (if i >= n { 2 * (n - 1) - i } else { i }) as usize
+    };
+    let step = |plane: &mut [f32], i: isize, c: f32| {
+        if i >= 0 && (i as usize) < ch {
+            lift_row(
+                plane,
+                stride,
+                cw,
+                i as usize,
+                mirror(i - 1),
+                mirror(i + 1),
+                c,
+            );
+        }
+    };
+    let mut k: isize = 0;
+    loop {
+        step(plane, 2 * k + 1, ALPHA);
+        step(plane, 2 * k, BETA);
+        step(plane, 2 * k - 1, GAMMA);
+        step(plane, 2 * k - 2, DELTA);
+        // Rows 2k−2 (low, after step 4) and 2k−3 (high, after step 3) are final.
+        for r in [2 * k - 3, 2 * k - 2] {
+            if r >= 0 && (r as usize) < ch {
+                emit(plane, out, r as usize);
+            }
+        }
+        if 2 * k - 2 >= ch as isize {
+            break;
+        }
+        k += 1;
+    }
+}
+
+/// `row i += c · (row a + row b)` over the first `cw` columns (`a`, `b` ≠ `i`; they may be equal).
+#[inline]
+fn lift_row(plane: &mut [f32], stride: usize, cw: usize, i: usize, a: usize, b: usize, c: f32) {
+    let (head, tail) = plane.split_at_mut(i * stride);
+    let (row, rest) = tail.split_at_mut(stride.min(tail.len()));
+    let pick = |r: usize| -> &[f32] {
+        if r < i {
+            &head[r * stride..r * stride + cw]
+        } else {
+            &rest[(r - i - 1) * stride..(r - i - 1) * stride + cw]
+        }
+    };
+    let (x, y) = (pick(a), pick(b));
+    for ((t, &x), &y) in row[..cw].iter_mut().zip(x).zip(y) {
+        *t += c * (x + y);
+    }
+}
+
+/// The previous step-by-step version (one sweep per lifting step), kept to check the
+/// line-based one against.
+#[cfg(test)]
+pub fn forward_2d_sweeps(plane: &mut [f32], w: usize, h: usize, levels: u32) {
     let (mut cw, mut ch) = (w, h);
     let mut tmp = vec![0f32; w * h.div_ceil(1).max(1)];
     let mut row_tmp = vec![0f32; w];
@@ -123,6 +241,7 @@ pub fn forward_2d(plane: &mut [f32], w: usize, h: usize, levels: u32) {
 }
 
 /// One lifting step over rows `start, start+2, …` of a `cw × ch` region with row `stride`.
+#[cfg(test)]
 fn lift_rows(plane: &mut [f32], stride: usize, cw: usize, ch: usize, start: usize, c: f32) {
     let mut i = start;
     while i < ch {
@@ -149,8 +268,10 @@ fn lift_rows(plane: &mut [f32], stride: usize, cw: usize, ch: usize, start: usiz
 /// Columns per vertical strip. Measured 2026-10-09 (2K, M1): narrower strips (32–512) were
 /// slower than whole rows, both on one core and with 8 frames in parallel, so a strip is a whole
 /// 4K row. Kept as a knob for other machines.
+#[cfg(test)]
 const STRIP: usize = 4096;
 
+#[cfg(test)]
 fn vertical(plane: &mut [f32], stride: usize, cw: usize, ch: usize, tmp: &mut [f32]) {
     let lows = ch.div_ceil(2);
     for x0 in (0..cw).step_by(STRIP) {
@@ -276,6 +397,32 @@ mod tests {
             for (a, b) in orig.iter().zip(&back) {
                 assert!((a - b).abs() < 1e-3, "n={n}: {orig:?} vs {back:?}");
             }
+        }
+    }
+
+    #[test]
+    fn line_based_matches_sweeps_exactly() {
+        for (w, h, levels) in [
+            (64, 48, 3),
+            (97, 61, 5),
+            (2, 2, 1),
+            (3, 3, 2),
+            (5, 2, 1),
+            (33, 2, 2),
+            (2, 33, 2),
+            (1, 9, 2),
+            (9, 1, 2),
+            (256, 120, 5),
+            (2048, 858, 5),
+        ] {
+            let orig: Vec<f32> = (0..w * h)
+                .map(|i| ((i * 7919 + 13) % 4096) as f32 - 2048.0)
+                .collect();
+            let mut a = orig.clone();
+            let mut b = orig.clone();
+            forward_2d(&mut a, w, h, levels);
+            forward_2d_sweeps(&mut b, w, h, levels);
+            assert!(a == b, "{w}×{h} L{levels}");
         }
     }
 

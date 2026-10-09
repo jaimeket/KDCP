@@ -32,7 +32,7 @@ pub mod bench_support {
                 let mut out = collected.lock().expect("lock");
                 for j in jobs {
                     out.push(BlockSample {
-                        values: j.values.clone(),
+                        values: j.values(),
                         w: j.w,
                         h: j.h,
                         orient: j.orient,

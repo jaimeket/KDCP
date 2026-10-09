@@ -447,7 +447,10 @@ mod tests {
             let full = resume_block(&vals, w, h, orient, None, first);
             assert_eq!(full.data, encode_block(&vals, w, h, orient, None).data);
         }
-        assert!(resumed > 50, "the test should exercise resuming ({resumed})");
+        assert!(
+            resumed > 50,
+            "the test should exercise resuming ({resumed})"
+        );
     }
 
     #[test]

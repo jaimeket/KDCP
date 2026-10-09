@@ -350,21 +350,23 @@ impl crate::J2kEncoder for GpuEncoder {
         let run = |cut: Option<f64>| {
             let code = |jobs: &[crate::native::encoder::Job]| {
                 // Split by work (coefficient count): the first `gpu_share` goes to the GPU.
-                let total: usize = jobs.iter().map(|j| j.values.len()).sum();
+                let total: usize = jobs.iter().map(|j| j.w * j.h).sum();
                 let target = (total as f64 * self.gpu_share) as usize;
                 let (mut acc, mut split) = (0usize, 0usize);
                 while split < jobs.len() && acc < target {
-                    acc += jobs[split].values.len();
+                    acc += jobs[split].w * jobs[split].h;
                     split += 1;
                 }
                 let (gpu_jobs, cpu_jobs) = jobs.split_at(split);
                 let stop = |j: &crate::native::encoder::Job| cut.map(|c| c / j.weight);
                 std::thread::scope(|scope| {
                     let gpu = scope.spawn(|| {
+                        let values: Vec<Vec<f32>> = gpu_jobs.iter().map(|j| j.values()).collect();
                         let inputs: Vec<BlockInput> = gpu_jobs
                             .iter()
-                            .map(|j| BlockInput {
-                                values: &j.values,
+                            .zip(&values)
+                            .map(|(j, values)| BlockInput {
+                                values,
                                 w: j.w,
                                 h: j.h,
                                 orient: j.orient,
@@ -376,7 +378,13 @@ impl crate::J2kEncoder for GpuEncoder {
                     let cpu: Vec<CodedBlock> = cpu_jobs
                         .iter()
                         .map(|j| {
-                            crate::native::t1::encode_block(&j.values, j.w, j.h, j.orient, stop(j))
+                            crate::native::t1::encode_block(
+                                &j.values(),
+                                j.w,
+                                j.h,
+                                j.orient,
+                                stop(j),
+                            )
                         })
                         .collect();
                     let mut all = gpu.join().expect("GPU thread");
