@@ -270,11 +270,20 @@ impl Composition {
             let Ok(key) = self.key(*key_id) else {
                 return Subtitles::default();
             };
-            let Ok(mut tf) = TrackFile::open(path) else {
-                continue;
-            };
-            let Ok(xml) = tf.timed_text_xml(key.as_ref()) else {
-                continue;
+            // Interop subtitles are plain XML files; SMPTE ones are timed-text MXFs.
+            let xml = if path.extension().is_some_and(|e| e == "xml") {
+                let Ok(xml) = std::fs::read_to_string(path) else {
+                    continue;
+                };
+                xml
+            } else {
+                let Ok(mut tf) = TrackFile::open(path) else {
+                    continue;
+                };
+                let Ok(xml) = tf.timed_text_xml(key.as_ref()) else {
+                    continue;
+                };
+                xml
             };
             let Ok(subs) = Subtitles::parse_dcp_xml(&xml) else {
                 continue;

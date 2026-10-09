@@ -117,6 +117,94 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
     x
 }
 
+pub struct InteropOptions<'a> {
+    pub id: Uuid,
+    pub movie_title: &'a str,
+    pub reel_number: u32,
+    /// A language name, e.g. `English` (Interop has no RFC 5646 codes).
+    pub language: &'a str,
+    pub frame_rate: FrameRate,
+    /// The `Id` of the font, and the file name `LoadFont` points at (next to the XML).
+    pub font_id: &'a str,
+    pub font_uri: &'a str,
+    pub size: u32,
+    pub reel_duration: f64,
+}
+
+/// Writes `subs` (times relative to the reel start) as an Interop `DCSubtitle` document
+/// (times `HH:MM:SS:TTT` in 4 ms ticks).
+pub fn write_interop(subs: &Subtitles, o: &InteropOptions) -> String {
+    let tc = |t: f64| {
+        let ticks = (t * 250.0).round().max(0.0) as u64;
+        let s = ticks / 250;
+        format!(
+            "{:02}:{:02}:{:02}:{:03}",
+            s / 3600,
+            s / 60 % 60,
+            s % 60,
+            ticks % 250
+        )
+    };
+    let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    x += "<DCSubtitle Version=\"1.0\">\n";
+    x += &format!("  <SubtitleID>{}</SubtitleID>\n", o.id);
+    x += &format!("  <MovieTitle>{}</MovieTitle>\n", esc(o.movie_title));
+    x += &format!("  <ReelNumber>{}</ReelNumber>\n", o.reel_number);
+    x += &format!("  <Language>{}</Language>\n", esc(o.language));
+    x += &format!(
+        "  <LoadFont Id=\"{}\" URI=\"{}\"/>\n",
+        esc(o.font_id),
+        esc(o.font_uri)
+    );
+    x += &format!(
+        "  <Font Id=\"{}\" Color=\"FFFFFFFF\" Effect=\"border\" EffectColor=\"FF000000\" Italic=\"no\" Size=\"{}\" Weight=\"normal\">\n",
+        esc(o.font_id),
+        o.size
+    );
+    if subs.entries.is_empty() {
+        x += &format!(
+            "    <Subtitle SpotNumber=\"1\" TimeIn=\"00:00:00:000\" TimeOut=\"{}\" FadeUpTime=\"0\" FadeDownTime=\"0\">\n      <Text VAlign=\"bottom\" VPosition=\"8\"> </Text>\n    </Subtitle>\n",
+            tc(o.reel_duration)
+        );
+    }
+    for (i, s) in subs.entries.iter().enumerate() {
+        x += &format!(
+            "    <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"0\" FadeDownTime=\"0\">\n",
+            i + 1,
+            tc(s.start),
+            tc(s.end)
+        );
+        for line in &s.lines {
+            let valign = match line.v_align {
+                VAlign::Top => "top",
+                VAlign::Center => "center",
+                VAlign::Bottom => "bottom",
+            };
+            let halign = match line.h_align {
+                HAlign::Left => "left",
+                HAlign::Center => "center",
+                HAlign::Right => "right",
+            };
+            x += &format!(
+                "      <Text HAlign=\"{halign}\" HPosition=\"{}\" VAlign=\"{valign}\" VPosition=\"{}\" Direction=\"horizontal\">",
+                pct(line.h_position),
+                pct(line.v_position)
+            );
+            for span in &line.spans {
+                // The Interop schema has no underline.
+                x += &span_xml(&Span {
+                    underline: false,
+                    ..span.clone()
+                });
+            }
+            x += "</Text>\n";
+        }
+        x += "    </Subtitle>\n";
+    }
+    x += "  </Font>\n</DCSubtitle>\n";
+    x
+}
+
 /// A percentage with at most one decimal (libdcp writes integers or one decimal).
 fn pct(f: f64) -> String {
     let v = (f * 1000.0).round() / 10.0;
@@ -159,6 +247,39 @@ fn esc(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::{Subtitle, parse_tags, stack_bottom};
+
+    #[test]
+    fn interop_round_trip() {
+        let subs = Subtitles {
+            language: None,
+            entries: vec![Subtitle {
+                start: 4.5,
+                end: 6.002,
+                lines: stack_bottom(vec![parse_tags("A <i>b</i>")], HAlign::Center),
+            }],
+        };
+        let xml = write_interop(
+            &subs,
+            &InteropOptions {
+                id: Uuid::nil(),
+                movie_title: "T",
+                reel_number: 1,
+                language: "English",
+                frame_rate: FrameRate::FPS_24,
+                font_id: "theFont",
+                font_uri: "font.ttf",
+                size: 42,
+                reel_duration: 10.0,
+            },
+        );
+        assert!(
+            xml.contains("TimeIn=\"00:00:04:125\" TimeOut=\"00:00:06:001\""),
+            "{xml}"
+        );
+        let back = crate::dcsubtitle::parse(&xml).unwrap();
+        assert_eq!(back.entries[0].lines[0].text(), "A b");
+        assert_eq!(back.entries[0].start, 4.5);
+    }
 
     #[test]
     fn writes_and_reads_back() {

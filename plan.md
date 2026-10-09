@@ -1173,7 +1173,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - [x] (**done 2026-10-09**) Complete the shared Preferences sections: threads, default container, default J2K
       bitrate, default output folder, ISDCF defaults, signer chain management, and
       certificates.
-- [x] (**done 2026-10-09**; Interop *subtitle tracks* — DCSubtitle XML + fonts — still open, burn-in works) Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf` (no body partition, OP-Atom label 04010101, SubDescriptors UL v02, RIP), Interop
+- [x] (**done 2026-10-09**; Interop subtitle tracks done 2026-10-10) Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf` (no body partition, OP-Atom label 04010101, SubDescriptors UL v02, RIP), Interop
       CPL/PKL/ASSETMAP/VOLINDEX (extensionless files, `asdcpKind` types, decimal ScreenAspectRatio, no CompositionMetadataAsset) and RSA-SHA1 signing. Validated with our verifier,
       ClairMeta, dcpverify (`--ignore-bv21-smpte`) and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`, `pipeline.rs`).
 - [x] (**done 2026-10-09**: `dcp.three_d` + per-content `video.eye` (left/right/side-by-side/top-bottom/both); two picture passes over "eye films" then interleaved into one ST 429-10 MXF (`stereo.rs`); `MainStereoscopicPicture` CPL; ISDCF `-3D`; structure matches `asdcp-wrap -3`; ClairMeta and dcpverify pass; the Player shows the left eye. Not yet: anaglyph/side-by-side 3D preview, Interop 3D oracle run) 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
@@ -1590,3 +1590,14 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   details in GPUa.md. GPU encoding stays parked in Phase 8+. Remaining Phase 7 leftovers:
   Interop subtitle tracks, encrypted VFs, VF + OV verifier, universal binary, native-Mac
   niceties, Developer ID/notarization (needs the Apple Developer account), manual QA (§10).
+- 2026-10-10 — **Interop subtitle tracks done.**
+  - `kdcp_subs::write_interop` writes `DCSubtitle` XML (4 ms ticks, no underline: the Interop
+    schema has none). Each reel gets `<subtitle-id>/subtitle.xml` + `font.ttf`, listed in the
+    PKL/ASSETMAP as `text/xml;asdcpKind=Subtitle` and `application/ttf` (the type libdcp knows).
+  - Works for `kdcp make` and for VFs of Interop OVs. Encrypted Interop subtitles are refused
+    (Interop has no encrypted XML): burn in, or use SMPTE.
+  - The Player reads plain-XML subtitle assets. ClairMeta, dcpverify (`--ignore-bv21-smpte`) and
+    our verifier are clean (`interop_subtitle_tracks_are_xml_plus_font`). fmt, clippy and the
+    workspace tests pass.
+  - Remaining Phase 7 leftovers: encrypted VFs, VF + OV verifier, universal binary, native-Mac
+    niceties, Developer ID/notarization (needs the Apple account), manual QA (§10).

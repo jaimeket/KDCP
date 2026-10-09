@@ -15,7 +15,7 @@ mod srt;
 use std::path::Path;
 
 pub use render::{Burner, DEFAULT_FONT};
-pub use smpte::{SMPTE_SUBTITLE_NS, SmpteOptions, write_smpte};
+pub use smpte::{InteropOptions, SMPTE_SUBTITLE_NS, SmpteOptions, write_interop, write_smpte};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

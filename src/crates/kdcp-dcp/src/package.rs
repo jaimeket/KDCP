@@ -70,8 +70,16 @@ pub fn write_package(
             }
         }
         let interop = options.standard == Standard::Interop;
+        let ext = Path::new(&tf.file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
         let mime = if !interop {
             "application/mxf".to_string()
+        } else if ext.as_deref() == Some("xml") {
+            "text/xml;asdcpKind=Subtitle".to_string()
+        } else if ext.as_deref() == Some("ttf") {
+            "application/ttf".to_string()
         } else {
             // asdcplib-style kind, as Interop readers expect.
             let kind = cpl.reels.iter().find_map(|r| {

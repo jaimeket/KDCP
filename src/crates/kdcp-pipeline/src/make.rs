@@ -151,8 +151,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let texts = crate::text::load(pfilm, &playlist)?;
     let burn = crate::text::BurnIn::new(&texts, fps);
     let has_tracks = texts.iter().any(|t| !t.burn_in);
-    if has_tracks && film.dcp.standard == Standard::Interop {
-        bail!("Interop subtitle tracks are not supported yet: burn the subtitles in, or use SMPTE");
+    if has_tracks && film.dcp.standard == Standard::Interop && film.dcp.encrypted {
+        bail!("Interop subtitle tracks can't be encrypted: burn the subtitles in, or use SMPTE");
     }
 
     // 4. Keys (reused from keys.kdcp so existing KDMs keep working).
@@ -336,10 +336,14 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             id: s.id,
             file_name: s.file_name.clone(),
         }))
-        .chain(text.iter().flatten().map(|t| TrackFileEntry {
-            id: t.id,
-            file_name: t.file_name.clone(),
-        }))
+        .chain(
+            text.iter()
+                .flatten()
+                .flat_map(|t| {
+                    std::iter::once((t.id, t.file_name.clone())).chain(t.extra.iter().cloned())
+                })
+                .map(|(id, file_name)| TrackFileEntry { id, file_name }),
+        )
         .collect();
 
     // 7. Package (hash, sign).

@@ -302,6 +302,61 @@ fn burned_in_subtitles_change_the_picture_not_the_tracks() {
 }
 
 #[test]
+fn interop_subtitle_tracks_are_xml_plus_font() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_subtitles(dir.path(), false) else {
+        return;
+    };
+    film.dcp.standard = kdcp_dcp::Standard::Interop;
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let report = made.report.as_ref().unwrap();
+    assert!(report.is_ok(), "{:#?}", report.findings);
+    let dcp = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
+    let sub = dcp.cpls[0].cpl.reels[0].subtitle.as_ref().unwrap();
+    let path = dcp.assets[&sub.id].clone();
+    let xml = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        xml.contains("<DCSubtitle") && xml.contains("TimeIn=\"00:00:04:000\""),
+        "{xml}"
+    );
+    assert!(xml.contains("<Language>French</Language>"), "{xml}");
+    let font = xml
+        .split("URI=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(
+        path.with_file_name(font).is_file(),
+        "font file {font} next to the XML"
+    );
+    let assetmap = std::fs::read_to_string(made.dir.join("ASSETMAP")).unwrap();
+    assert!(assetmap.contains("/font.ttf"));
+    let pkl = std::fs::read_dir(&made.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().starts_with("pkl_"))
+        .unwrap();
+    let pkl = std::fs::read_to_string(pkl.path()).unwrap();
+    assert!(pkl.contains("asdcpKind=Subtitle") && pkl.contains("application/ttf"));
+    let comp = kdcp_playback::Composition::open(&dcp, 0).unwrap();
+    let subs = comp.subtitles();
+    assert_eq!(subs.entries.len(), 2, "the Player reads Interop subtitles");
+    assert_eq!(subs.entries[0].start, 4.0);
+    oracles(&made.dir);
+}
+
+#[test]
 fn makes_interop_dcps_plain_and_encrypted() {
     let dir = tempfile::tempdir().unwrap();
     let Some(mut film) = film_with_clip(dir.path(), 1.0) else {

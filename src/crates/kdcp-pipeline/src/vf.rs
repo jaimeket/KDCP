@@ -84,9 +84,6 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     if texts.iter().any(|t| t.burn_in) {
         bail!("a VF can't burn subtitles into the picture: turn burn-in off");
     }
-    if !texts.is_empty() && ov.standard == kdcp_dcp::Standard::Interop {
-        bail!("Interop subtitle tracks are not supported yet");
-    }
     let sound = if new_audio {
         Some(write_sound(
             &film,
@@ -174,10 +171,14 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
             id: s.id,
             file_name: s.file_name.clone(),
         })
-        .chain(text.iter().flatten().map(|t| TrackFileEntry {
-            id: t.id,
-            file_name: t.file_name.clone(),
-        }))
+        .chain(
+            text.iter()
+                .flatten()
+                .flat_map(|t| {
+                    std::iter::once((t.id, t.file_name.clone())).chain(t.extra.iter().cloned())
+                })
+                .map(|(id, file_name)| TrackFileEntry { id, file_name }),
+        )
         .collect();
     let total_bytes: u64 = tracks
         .iter()

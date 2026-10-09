@@ -1,6 +1,7 @@
 //! Subtitles in a make: load each subtitle content onto the DCP timeline, then either burn it
 //! into the picture (the video workers ask [`BurnIn::lines_at`]) or write one SMPTE
-//! timed-text track per reel (XML + MXF with the subtitle font embedded).
+//! timed-text track per reel (XML + MXF with the subtitle font embedded), or for Interop one
+//! `DCSubtitle` XML per reel next to a shared font file.
 
 use std::ops::Range;
 use std::path::Path;
@@ -10,7 +11,10 @@ use kdcp_core::{FrameRate, Timestamp, Uuid};
 use kdcp_mxf::{ContentKey, Essence, TimedTextInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::Playlist;
 use kdcp_project::{Content, Film};
-use kdcp_subs::{Line, SMPTE_SUBTITLE_NS, SmpteOptions, Subtitle, Subtitles, VAlign, write_smpte};
+use kdcp_subs::{
+    InteropOptions, Line, SMPTE_SUBTITLE_NS, SmpteOptions, Subtitle, Subtitles, VAlign,
+    write_interop, write_smpte,
+};
 
 /// Subtitles of one content item on the DCP timeline (times in DCP seconds).
 pub(crate) struct PlacedText {
@@ -123,6 +127,35 @@ pub(crate) struct TextReel {
     pub id: Uuid,
     pub file_name: String,
     pub language: String,
+    /// Further files the track needs (Interop: the font, on the first reel only), as
+    /// (asset id, file name).
+    pub extra: Vec<(Uuid, String)>,
+}
+
+/// An Interop language name for an RFC 5646 code (`DCSubtitle` has no codes).
+fn interop_language(code: &str) -> String {
+    let name = match code.split('-').next().unwrap_or(code) {
+        "en" => "English",
+        "fr" => "French",
+        "de" => "German",
+        "es" => "Spanish",
+        "it" => "Italian",
+        "pt" => "Portuguese",
+        "nl" => "Dutch",
+        "sv" => "Swedish",
+        "da" => "Danish",
+        "nb" | "no" => "Norwegian",
+        "fi" => "Finnish",
+        "pl" => "Polish",
+        "ru" => "Russian",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "zh" => "Chinese",
+        "ar" => "Arabic",
+        "tr" => "Turkish",
+        _ => return code.to_string(),
+    };
+    name.to_string()
 }
 
 /// Writes one timed-text MXF per reel for the non-burned subtitles (empty reels get an empty
@@ -155,10 +188,42 @@ pub(crate) fn write_tracks(
     };
     let f = fps.fps() as f64;
     let font_uuid = Uuid::new_v4();
+    let interop = film.dcp.standard == kdcp_dcp::Standard::Interop;
     let mut out = Vec::new();
     for (i, reel) in reels.iter().enumerate() {
         let (start, len) = (reel.start as f64 / f, (reel.end - reel.start) as f64 / f);
         let in_reel = all.shifted(-start, len);
+        if interop {
+            // ClairMeta/DCP-o-matic layout: a folder named by the subtitle id holding the XML
+            // and its font.
+            let id = Uuid::new_v4();
+            let font_uuid = Uuid::new_v4();
+            let sub_dir = dir.join(id.to_string());
+            std::fs::create_dir_all(&sub_dir).with_context(|| format!("{}", sub_dir.display()))?;
+            let xml = write_interop(
+                &in_reel,
+                &InteropOptions {
+                    id,
+                    movie_title: name,
+                    reel_number: i as u32 + 1,
+                    language: &interop_language(&language),
+                    frame_rate: fps,
+                    font_id: "theFont",
+                    font_uri: "font.ttf",
+                    size,
+                    reel_duration: len,
+                },
+            );
+            std::fs::write(sub_dir.join("subtitle.xml"), xml)?;
+            std::fs::write(sub_dir.join("font.ttf"), kdcp_subs::DEFAULT_FONT)?;
+            out.push(TextReel {
+                id,
+                file_name: format!("{id}/subtitle.xml"),
+                language: language.clone(),
+                extra: vec![(font_uuid, format!("{id}/font.ttf"))],
+            });
+            continue;
+        }
         let doc_id = Uuid::new_v4();
         let xml = write_smpte(
             &in_reel,
@@ -204,6 +269,7 @@ pub(crate) fn write_tracks(
             id,
             file_name,
             language: language.clone(),
+            extra: Vec::new(),
         });
     }
     Ok(Some(out))
