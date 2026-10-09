@@ -137,7 +137,12 @@ pub enum Command {
     /// Probe a media file, image-sequence folder, still or subtitle file.
     Examine { path: PathBuf },
     /// Verify a DCP folder.
-    Verify { dir: PathBuf, check_hashes: bool },
+    Verify {
+        dir: PathBuf,
+        /// For a version file: the OV folders it refers to.
+        references: Vec<PathBuf>,
+        check_hashes: bool,
+    },
 }
 
 #[derive(Clone, Debug)]

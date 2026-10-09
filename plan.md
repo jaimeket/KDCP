@@ -1177,7 +1177,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
       CPL/PKL/ASSETMAP/VOLINDEX (extensionless files, `asdcpKind` types, decimal ScreenAspectRatio, no CompositionMetadataAsset) and RSA-SHA1 signing. Validated with our verifier,
       ClairMeta, dcpverify (`--ignore-bv21-smpte`) and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`, `pipeline.rs`).
 - [x] (**done 2026-10-09**: `dcp.three_d` + per-content `video.eye` (left/right/side-by-side/top-bottom/both); two picture passes over "eye films" then interleaved into one ST 429-10 MXF (`stereo.rs`); `MainStereoscopicPicture` CPL; ISDCF `-3D`; structure matches `asdcp-wrap -3`; ClairMeta and dcpverify pass; the Player shows the left eye. Not yet: anaglyph/side-by-side 3D preview, Interop 3D oracle run) 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
-- [x] (**done 2026-10-09**: `Film.reference` (Editor "Version of → Original DCP…", `kdcp set <p> reference=<OV dir>`); `vf.rs` writes only new subtitle/sound tracks and the CPL points at the OV's picture/sound assets with their hashes; the reader now parses ST 429-16 metadata and Interop decimal aspect ratios. Not yet: encrypted VFs, Interop VF subtitles, verifier support for a VF + OV pair) VF/OV support: reference assets from the OV instead of
+- [x] (**done 2026-10-09**: `Film.reference` (Editor "Version of → Original DCP…", `kdcp set <p> reference=<OV dir>`); `vf.rs` writes only new subtitle/sound tracks and the CPL points at the OV's picture/sound assets with their hashes; the reader now parses ST 429-16 metadata and Interop decimal aspect ratios. Encrypted VFs, Interop VF subtitles and VF + OV verification added 2026-10-10) VF/OV support: reference assets from the OV instead of
       re-encoding.
 - [x] (**done 2026-10-09**: new crate `kdcp-export`; `kdcp export <dcp> -o f.mp4|f.mov [--format prores] [--half] [--kdm]`; Player "Export video…". LGPL FFmpeg has no libx264, so MP4 = `h264_videotoolbox` + AAC, MOV = `prores_ks` + PCM) Export (DCP → MP4/ProRes via FFmpeg) for screeners.
 - [~] (**partly done 2026-10-09**: `cargo xtask package` builds an ad-hoc-signed arm64 KDCP.app with a bundled LGPL FFmpeg 9.0.2 (`cargo xtask ffmpeg`; Homebrew FFmpeg is GPL and is NOT bundled) and a .dmg; universal binary, Developer ID and notarization open) Packaging (`xtask package`):
@@ -1185,7 +1185,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
     bundled FFmpeg dylibs (LGPL build, relinked with `install_name_tool` to
     `@executable_path/../Frameworks`), fonts and licence files.
   - `Info.plist` document types for `.kdcp` projects and folders.
-  - A universal binary (arm64 + x86_64) and a `.dmg`.
+  - A `.dmg`. (The universal binary moved to Phase 9 on 2026-10-10.)
   - Codesign with ad-hoc signing for now. Developer ID signing and notarization need a Ketcom
     Apple Developer account (ask the user).
 - **Acceptance:** a full manual QA checklist (§10) passes on macOS.
@@ -1250,7 +1250,15 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - [ ] Emailing KDMs (`lettre`), TMS upload (FTP/SCP), DCP-o-matic project import.
 - [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping, an
       audio upmixer.
-- [ ] Windows and Linux installers, auto-update, i18n (es/en first).
+- [ ] Auto-update, i18n (es/en first). (Windows and Linux installers: Phase 9.)
+
+### Phase 9 — Other platforms (created 2026-10-10 at the user's request; not started)
+- [ ] macOS Intel (x86_64) build and a universal `KDCP.app`: needs an Intel build host or an
+      x86_64 LGPL FFmpeg and libs; then `lipo` the binaries and relink dylibs.
+- [ ] Windows build and installer (portable code behind `cfg`, FFmpeg LGPL DLLs, wgpu DX12).
+- [ ] Linux build and package (AppImage or .deb; wgpu Vulkan).
+- [ ] Per-platform CI, config/cert paths via `dirs`, and platform equivalents of the macOS shell
+      integration (menu bar, single instance, file association).
 
 ---
 
@@ -1601,3 +1609,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     workspace tests pass.
   - Remaining Phase 7 leftovers: encrypted VFs, VF + OV verifier, universal binary, native-Mac
     niceties, Developer ID/notarization (needs the Apple account), manual QA (§10).
+- 2026-10-10 — **Encrypted VFs and VF + OV verification done; Phase 9 created.**
+  - **Phase 9 (new, not started):** Intel/universal binary, Windows and Linux, as asked. They
+    are no longer Phase 7 leftovers.
+  - **Encrypted VF:** only the VF's new sound/subtitle tracks are encrypted, with its own keys in
+    its `keys.kdcp`; the OV's assets keep the OV's keys. KDM mode / `kdcp kdm` for a VF carry the
+    VF's keys and say the OV's KDM is needed too (`project_source`). Interop VFs can't encrypt
+    subtitle tracks (refused).
+  - **Verifier:** `kdcp_dcp::verify::verify_with_references(vf, [ov], …)`, `kdcp verify <vf>
+    --with <ov>`. Borrowed assets must exist in the OV, with the CPL hash equal to the OV's PKL
+    hash. The Player's Verify checks each opened folder with the others as references.
+  - Tests: `encrypted_version_file`, and `version_file_references_the_ov` now also verifies. fmt,
+    clippy, workspace tests pass.
+  - **Remaining Phase 7:** native-Mac niceties (menu bar, single instance, Finder Open With, Dock
+    badge, background rendering), Developer ID/notarization (needs the Apple account), manual QA §10.

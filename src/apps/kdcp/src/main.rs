@@ -68,6 +68,9 @@ enum Command {
     /// Check a DCP: structure, hashes, signatures, JPEG2000 profile.
     Verify {
         dcp: PathBuf,
+        /// For a version file: the OV folder(s) it refers to (repeatable).
+        #[arg(long = "with")]
+        with: Vec<PathBuf>,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -212,8 +215,13 @@ fn main() -> anyhow::Result<()> {
             force,
             no_verify,
         }) => cli::make(&project, output, threads, force, !no_verify),
-        Some(Command::Verify { dcp, json, no_hash }) => {
-            if !cli::verify(&dcp, json, !no_hash)? {
+        Some(Command::Verify {
+            dcp,
+            with,
+            json,
+            no_hash,
+        }) => {
+            if !cli::verify(&dcp, &with, json, !no_hash)? {
                 std::process::exit(1);
             }
             Ok(())

@@ -169,15 +169,18 @@ impl JobRunner for PipelineRunner {
             Command::Examine { path } => {
                 CommandResult::Examined(kdcp_pipeline::examine::examine(path)?)
             }
-            Command::Verify { dir, check_hashes } => {
-                CommandResult::Verified(kdcp_dcp::verify::verify(
-                    dir,
-                    &kdcp_dcp::verify::Options {
-                        check_hashes: *check_hashes,
-                        ..Default::default()
-                    },
-                ))
-            }
+            Command::Verify {
+                dir,
+                references,
+                check_hashes,
+            } => CommandResult::Verified(kdcp_dcp::verify::verify_with_references(
+                dir,
+                references,
+                &kdcp_dcp::verify::Options {
+                    check_hashes: *check_hashes,
+                    ..Default::default()
+                },
+            )),
         })
     }
 }

@@ -442,7 +442,7 @@ pub(crate) fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> 
 
 /// The film's content keys of each kind (`MDIK` picture, `MDAK` sound, `MDSK` subtitles),
 /// from `keys.kdcp`, generating and saving any that are missing.
-fn content_keys(project_dir: &Path, kinds: &[&str]) -> anyhow::Result<Vec<ContentKey>> {
+pub(crate) fn content_keys(project_dir: &Path, kinds: &[&str]) -> anyhow::Result<Vec<ContentKey>> {
     let mut store = KeyStore::load(project_dir)?;
     let mut changed = false;
     let mut get = |kind: &str| -> anyhow::Result<ContentKey> {

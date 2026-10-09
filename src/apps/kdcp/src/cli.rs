@@ -236,10 +236,11 @@ fn print_findings(r: &kdcp_dcp::verify::Report) {
     }
 }
 
-/// `kdcp verify <dcp> [--json] [--no-hash]`; exit code 1 when there are errors.
-pub fn verify(dir: &Path, json: bool, hashes: bool) -> anyhow::Result<bool> {
-    let report = kdcp_dcp::verify::verify(
+/// `kdcp verify <dcp> [--with <ov>]... [--json] [--no-hash]`; exit code 1 when there are errors.
+pub fn verify(dir: &Path, with: &[PathBuf], json: bool, hashes: bool) -> anyhow::Result<bool> {
+    let report = kdcp_dcp::verify::verify_with_references(
         dir,
+        with,
         &kdcp_dcp::verify::Options {
             check_hashes: hashes,
             ..Default::default()

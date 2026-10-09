@@ -1,8 +1,8 @@
 //! DCP verification: structure, sizes, hashes, signatures, reel consistency, track files and
 //! JPEG2000 conformance. Produces a report the Player and CLI show (and serialise as JSON).
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use kdcp_core::FrameRate;
 use kdcp_j2k::inspect::{dci_violations, parse as parse_j2k};
@@ -72,14 +72,42 @@ impl Default for Options {
 }
 
 pub fn verify(dir: &Path, options: &Options) -> Report {
+    verify_with_references(dir, &[], options)
+}
+
+/// Verifies a version file together with the folders whose assets it references (its OV):
+/// the VF's own files are checked in full, and the assets it takes from the OV must exist
+/// there and match the CPL (durations, key ids, MXF ids, picture profile). The OV's own
+/// packing lists, hashes and CPLs are not re-checked: verify the OV on its own for that.
+pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Options) -> Report {
     let mut r = Report::default();
-    let dcp = match Dcp::open(dir) {
+    let mut dcp = match Dcp::open(dir) {
         Ok(d) => d,
         Err(e) => {
             r.push(Severity::Error, "unreadable", e.to_string());
             return r;
         }
     };
+    let mut ref_hashes = HashMap::new();
+    for reference in references {
+        match Dcp::open(reference) {
+            Ok(ov) => {
+                for pkl in &ov.pkls {
+                    for a in &pkl.pkl.assets {
+                        ref_hashes.insert(a.id, a.hash.clone());
+                    }
+                }
+                for (id, path) in ov.assets {
+                    dcp.assets.entry(id).or_insert(path);
+                }
+            }
+            Err(e) => r.push(
+                Severity::Error,
+                "unreadable-reference",
+                format!("{}: {e}", reference.display()),
+            ),
+        }
+    }
     if dcp.cpls.is_empty() {
         r.push(
             Severity::Error,
@@ -190,6 +218,29 @@ pub fn verify(dir: &Path, options: &Options) -> Report {
                         "short-reel",
                         format!("reel {}: asset {} is shorter than one second", i + 1, a.id),
                     );
+                }
+                if !listed.contains(&a.id) {
+                    match (ref_hashes.get(&a.id), &a.hash) {
+                        (Some(ov), Some(cpl)) if ov != cpl => r.push(
+                            Severity::Error,
+                            "reference-hash-mismatch",
+                            format!(
+                                "reel {}: asset {} has a different hash in the CPL than in its OV",
+                                i + 1,
+                                a.id
+                            ),
+                        ),
+                        (None, _) if !references.is_empty() => r.push(
+                            Severity::Error,
+                            "asset-not-in-reference",
+                            format!(
+                                "reel {}: asset {} is in none of the OV folders",
+                                i + 1,
+                                a.id
+                            ),
+                        ),
+                        _ => {}
+                    }
                 }
                 check_track_file(&mut r, &dcp, a, i + 1, options);
             }

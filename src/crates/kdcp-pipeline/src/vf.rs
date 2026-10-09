@@ -14,7 +14,7 @@ use kdcp_project::Film;
 use kdcp_project::playlist::Playlist;
 
 use crate::audio::write_sound;
-use crate::make::{MadeDcp, MakeOptions, prepare_output};
+use crate::make::{MadeDcp, MakeOptions, content_keys, prepare_output};
 use crate::{Progress, Stage};
 
 pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
@@ -22,9 +22,6 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     let noop = |_: Progress| {};
     let progress: &(dyn Fn(Progress) + Sync) = opts.progress.unwrap_or(&noop);
     let reference = film.reference.as_ref().context("not a VF")?;
-    if film.dcp.encrypted {
-        bail!("encrypted VFs are not supported yet: turn encryption off");
-    }
     if film.content.iter().any(|c| c.examined.is_none()) {
         bail!("add and examine the content first");
     }
@@ -84,30 +81,65 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     if texts.iter().any(|t| t.burn_in) {
         bail!("a VF can't burn subtitles into the picture: turn burn-in off");
     }
+    // An encrypted VF encrypts only what it adds, with its own keys (in keys.kdcp). The OV's
+    // assets keep the OV's keys, so a cinema needs the OV's KDM as well as the VF's.
+    if film.dcp.encrypted
+        && ov.standard == kdcp_dcp::Standard::Interop
+        && texts.iter().any(|t| !t.burn_in)
+    {
+        bail!("Interop subtitle tracks can't be encrypted: use SMPTE");
+    }
+    let (snd_key, sub_key) = if film.dcp.encrypted {
+        let pd = opts
+            .project_dir
+            .as_deref()
+            .context("encrypted DCPs need a project folder to keep keys.kdcp in")?;
+        let mut kinds = Vec::new();
+        if new_audio {
+            kinds.push("MDAK");
+        }
+        if texts.iter().any(|t| !t.burn_in) {
+            kinds.push("MDSK");
+        }
+        let mut keys = content_keys(pd, &kinds)?.into_iter();
+        let snd = if new_audio { keys.next() } else { None };
+        (snd, keys.next())
+    } else {
+        (None, None)
+    };
     let sound = if new_audio {
         Some(write_sound(
             &film,
             &playlist,
             &reels,
             &dir,
-            None,
+            snd_key.clone(),
             &opts.cancel,
             &|p| progress(p),
         )?)
     } else {
         None
     };
-    let text = crate::text::write_tracks(&film, &texts, &reels, fps, &dir, None, &name, now)?;
+    let text = crate::text::write_tracks(
+        &film,
+        &texts,
+        &reels,
+        fps,
+        &dir,
+        sub_key.clone(),
+        &name,
+        now,
+    )?;
 
     // CPL: the OV's picture, markers and (maybe) sound; our new assets.
-    let asset = |id, n: u64| ReelAsset {
+    let asset = |id, n: u64, key: &Option<kdcp_mxf::ContentKey>| ReelAsset {
         id,
         annotation: None,
         edit_rate: (fps_n, 1),
         intrinsic_duration: n,
         entry_point: 0,
         duration: n,
-        key_id: None,
+        key_id: key.as_ref().map(|k| k.id),
         hash: None,
     };
     let language = text
@@ -124,11 +156,11 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
                 id: Uuid::new_v4(),
                 picture: r.picture.clone(),
                 sound: match &sound {
-                    Some(s) => Some(asset(s[ri].id, n)),
+                    Some(s) => Some(asset(s[ri].id, n, &snd_key)),
                     None => r.sound.clone(),
                 },
                 subtitle: match &text {
-                    Some(t) => Some(asset(t[ri].id, n)),
+                    Some(t) => Some(asset(t[ri].id, n, &sub_key)),
                     None => r.subtitle.clone(),
                 },
                 subtitle_language: match &text {

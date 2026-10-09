@@ -241,18 +241,42 @@ impl PlayerMode {
     }
 
     fn verify(&mut self, ctx: &AppContext) {
-        let Some(dir) = self.folders.first().cloned() else {
+        let Some(first) = self.folders.first().cloned() else {
             return;
         };
         self.verifying = true;
+        // With several folders (OV + VF) each is verified with the others as references, so a
+        // version file's borrowed assets are checked against their OV.
+        let folders = self.folders.clone();
         let (engine, tx) = (ctx.engine.clone(), self.verify_tx.clone());
         std::thread::spawn(move || {
-            if let Ok(CommandResult::Verified(r)) = engine.command(Command::Verify {
-                dir: dir.clone(),
-                check_hashes: true,
-            }) {
-                let _ = tx.send((dir, r));
+            let mut merged = Report::default();
+            for dir in &folders {
+                let references = folders.iter().filter(|f| *f != dir).cloned().collect();
+                let Ok(CommandResult::Verified(r)) = engine.command(Command::Verify {
+                    dir: dir.clone(),
+                    references,
+                    check_hashes: true,
+                }) else {
+                    continue;
+                };
+                for mut f in r.findings {
+                    if folders.len() > 1 {
+                        let name = dir
+                            .file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        f.message = format!("{name}: {}", f.message);
+                    }
+                    merged.findings.push(f);
+                }
             }
+            // "no problems found" only stands when nothing else was found.
+            if merged.findings.iter().any(|f| f.code != "ok") {
+                merged.findings.retain(|f| f.code != "ok");
+            } else {
+                merged.findings.truncate(1);
+            }
+            let _ = tx.send((first, merged));
         });
     }
 

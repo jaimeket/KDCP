@@ -476,6 +476,86 @@ fn version_file_references_the_ov() {
         kdcp_dcp::verify::verify(&ov.dir, &Default::default()).is_ok(),
         "OV untouched"
     );
+    // Verified with its OV the VF is clean; alone it can't find the OV's assets.
+    let with_ov = kdcp_dcp::verify::verify_with_references(
+        &vf.dir,
+        std::slice::from_ref(&ov.dir),
+        &Default::default(),
+    );
+    assert!(with_ov.is_ok(), "{:#?}", with_ov.findings);
+    let alone = kdcp_dcp::verify::verify(&vf.dir, &Default::default());
+    assert!(
+        alone.errors().any(|f| f.code == "asset-not-in-assetmap"),
+        "{:#?}",
+        alone.findings
+    );
+}
+
+/// An encrypted VF encrypts only its own new tracks; the OV's assets keep the OV's keys.
+#[test]
+fn encrypted_version_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut ov_film) = film_with_clip(dir.path(), 4.0) else {
+        return;
+    };
+    ov_film.dcp.encrypted = true;
+    let s = signer();
+    let ov = make_dcp(
+        &ov_film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("ov-project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let srt = dir.path().join("subs.srt");
+    std::fs::write(&srt, SRT.replace("00:00:04", "00:00:01")).unwrap();
+    let mut vf_film = Film::new("Pipeline Test");
+    vf_film.dcp.content_kind = ContentKind::Test;
+    vf_film.dcp.encrypted = true;
+    vf_film.isdcf.rating = Some("NR".into());
+    let mut c = Content::new(srt);
+    examine_content(&mut c, vf_film.audio.channels).unwrap();
+    c.text.language = Some("fr".into());
+    vf_film.content.push(c);
+    vf_film.reference = Some(kdcp_project::Reference {
+        path: ov.dir.clone(),
+        cpl: None,
+    });
+    let project = dir.path().join("vf-project");
+    let vf = make_dcp(
+        &vf_film,
+        &MakeOptions {
+            project_dir: Some(project.clone()),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let ov_dcp = kdcp_dcp::reader::Dcp::open(&ov.dir).unwrap();
+    let vf_dcp = kdcp_dcp::reader::Dcp::open(&vf.dir).unwrap();
+    let (ov_reel, vf_reel) = (&ov_dcp.cpls[0].cpl.reels[0], &vf_dcp.cpls[0].cpl.reels[0]);
+    assert_eq!(
+        vf_reel.picture.as_ref().unwrap().asset.key_id,
+        ov_reel.picture.as_ref().unwrap().asset.key_id,
+        "picture keeps the OV's key"
+    );
+    let sub_key = vf_reel.subtitle.as_ref().unwrap().key_id;
+    assert!(sub_key.is_some(), "the VF's subtitles are encrypted");
+    let keys = kdcp_project::keys::KeyStore::load(&project).unwrap();
+    assert!(keys.of_kind("MDSK").is_some_and(|k| Some(k.id) == sub_key));
+    // KDMs for the VF carry the VF's key only.
+    let cpls = kdcp_pipeline::kdm::project_cpls(&project).unwrap();
+    let source = kdcp_pipeline::kdm::project_source(&project, &cpls[0]).unwrap();
+    assert_eq!(source.keys.len(), 1, "{}", source.origin);
+    assert!(source.origin.contains("OV"), "{}", source.origin);
+    let report = kdcp_dcp::verify::verify_with_references(
+        &vf.dir,
+        std::slice::from_ref(&ov.dir),
+        &Default::default(),
+    );
+    assert!(report.is_ok(), "{:#?}", report.findings);
 }
 
 /// Mean absolute difference between the two eyes of frame 3 (12-bit code values).

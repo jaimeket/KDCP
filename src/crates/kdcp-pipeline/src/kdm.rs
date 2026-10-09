@@ -88,13 +88,12 @@ pub fn project_source(project: &Path, cpl: &ProjectCpl) -> anyhow::Result<Source
     }
     let store = KeyStore::load(project)?;
     let mut keys = Vec::new();
+    let mut foreign = 0;
     for id in &cpl.key_ids {
-        let e = store.keys.iter().find(|k| k.id == *id).with_context(|| {
-            format!(
-                "key {id} is not in {}/keys.kdcp (was this DCP made elsewhere?)",
-                project.display()
-            )
-        })?;
+        let Some(e) = store.keys.iter().find(|k| k.id == *id) else {
+            foreign += 1;
+            continue;
+        };
         let mut key = [0u8; 16];
         for (i, b) in key.iter_mut().enumerate() {
             *b = e
@@ -109,11 +108,25 @@ pub fn project_source(project: &Path, cpl: &ProjectCpl) -> anyhow::Result<Source
             key,
         });
     }
+    if keys.is_empty() {
+        bail!(
+            "none of the keys of \"{}\" are in {}/keys.kdcp (was this DCP made elsewhere?)",
+            cpl.title,
+            project.display()
+        );
+    }
+    // A version file (VF) refers to the original's encrypted assets: their keys belong to the
+    // OV, whose own KDM unlocks them.
+    let note = if foreign > 0 {
+        format!(" ({foreign} key(s) of the referenced OV are not included: use the OV's KDM too)")
+    } else {
+        String::new()
+    };
     Ok(Source {
         cpl_id: cpl.id,
         title: cpl.title.clone(),
         keys,
-        origin: format!("project {}", project.display()),
+        origin: format!("project {}{note}", project.display()),
     })
 }
 
