@@ -1026,14 +1026,14 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   continues in Phase 8.
 
 ### Phase 3 — Pipeline + project model + CLI (≈4–5 days)
-- [ ] `kdcp-project`: the `Film` struct with every field in §7.1 (content list, per-content
+- [x] (**done 2026-10-09**; 3D and timed-text settings come with `kdcp-subs`/later) `kdcp-project`: the `Film` struct with every field in §7.1 (content list, per-content
       video/audio/text/timing settings, DCP settings, ISDCF metadata, markers, ratings,
       reels, encryption, keys reference). Serde with `#[serde(default)]`, `schema_version`,
       and a migration hook. Templates (a Film minus content).
-- [ ] `kdcp-project` playlist logic: lay content on the DCP timeline (positions, trims, frame
+- [x] (**done 2026-10-09**) `kdcp-project` playlist logic: lay content on the DCP timeline (positions, trims, frame
       rate change rules like DCP-o-matic: e.g. 25→24 speeds up, with audio resampled to match),
       and split into reels.
-- [ ] `kdcp-pipeline`: the full transcoder from §5.4, with bounded channels, rayon encode,
+- [x] (**done 2026-10-09**) `kdcp-pipeline`: the full transcoder from §5.4, with bounded channels, rayon encode,
       reorder buffer, the encode cache with BLAKE3 keys, cancel, and progress events.
       Encryption keys come from the project when `encrypted = true`.
 - [ ] `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
@@ -1047,19 +1047,19 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Keep `logo.svg` / `logo-simple.svg` only for the About dialog and credits (stubbed in
     Phase 4).
   - Update the brand unit tests to match.
-- [ ] Markers: always write FFOC (offset 1, first reel) and LFOC (last frame, last reel).
+- [x] (**done 2026-10-09**) Markers: always write FFOC (offset 1, first reel) and LFOC (last frame, last reel).
       For `content_kind = feature`, require FFEC and FFMC (Bv2.1; dcpverify errors without
       them). Expose them in the project model.
-- [ ] Sound MXFs carry MCA labels (`kdcp_mxf::mca::Mca`) matching the CPL
+- [x] (**done 2026-10-09**) Sound MXFs carry MCA labels (`kdcp_mxf::mca::Mca`) matching the CPL
       `MainSoundConfiguration`.
-- [ ] CLI in `apps/kdcp` (clap subcommands; no subcommand means GUI): the commands from §7.6
+- [x] (**done 2026-10-09**: `new`, `add`, `set`, `make`, `verify`, `info`; `kdm`/`dkdm`/`certs` come with Phase 6, `batch` with Phase 7) CLI in `apps/kdcp` (clap subcommands; no subcommand means GUI): the commands from §7.6
       (`new`, `add`, `set`, `make`, `verify`, `info`).
-- [ ] An end-to-end test (`#[ignore]` by default because it is slow; run in CI nightly):
+- [x] (**done 2026-10-09**: `apps/kdcp/tests/e2e.rs`) An end-to-end test (`#[ignore]` by default because it is slow; run in CI nightly):
   1. Generate a 10 s 1920×1080 25 fps H.264 + stereo AAC file.
   2. Run `kdcp new` → `add` → `make`.
   3. The result is a valid Flat 2K 24 fps DCP that passes ClairMeta.
   4. A 4K variant and an encrypted variant also pass.
-- [ ] Performance check: report fps for a 2K encode on the M1 (8 cores) in the progress log.
+- [x] (**done 2026-10-09**: 19.7 fps vs DCP-o-matic 6.2 fps; see progress log) Performance check: report fps for a 2K encode on the M1 (8 cores) in the progress log.
       Target: at least DCP-o-matic parity with OpenJPEG on the same machine.
 - **Acceptance:** `kdcp make` creates verified DCPs from real media. A rerun after a
   metadata-only change finishes in under 10% of the original time because of the cache.
@@ -1414,3 +1414,28 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - The work: Tier-1 rewrite (stripe-column flags, branch-free MQ), DWT/ICT vectorisation,
     rate-control indexing, and an early-stop quality fix.
   - The 2× target is not reached yet; GPUa.md "Resume here" lists what's left.
+- 2026-10-09: **Phase 3 core done** (subtitles, `kdcp-subs`, still to do).
+  - **Model and pipeline:**
+    - `kdcp-project`: Film model, playlist and reels, `set` by path, `keys.kdcp`.
+    - `kdcp-pipeline`: examine, the BLAKE3 frame cache, and the decode → workers → ordered
+      writer picture path.
+    - Audio: mixing with speed-change resampling, the channel matrix and MCA.
+    - CPL markers: FFOC/LFOC are automatic, and FFEC/FFMC are required for features.
+    - Signing uses a signer chain generated on first use in the config folder; encryption keys
+      are reused from `keys.kdcp`.
+  - **CLI:** `new`, `add`, `set`, `make`, `verify`, `info`.
+  - **Oracles:** `kdcp-testkit/tests/pipeline.rs` and `apps/kdcp/tests/e2e.rs` pass our
+    verifier, ClairMeta and dcpverify, for 2K, 4K Scope, two reels and encrypted.
+  - **Performance (M1, 8 cores, 30 s of Tears of Steel 1080p → 2K Flat 24 fps 150 Mbit/s,
+    decode to verified DCP):**
+    - KDCP: **19.7 fps** (36.7 s).
+    - DCP-o-matic 2 (`dcpomatic2_cli`, OpenJPEG): 6.2 fps (115.7 s). **About 3.2×.**
+    - Re-make after a metadata-only change: 1.7 s (4.6%; acceptance needs < 10%).
+    - The RGB→X'Y'Z' conversion was a quarter of the CPU (per-sample f64 `powf` for the
+      DCDM encode). Replaced by a branch-free polynomial `dcdm_encode_fast`, exact except
+      within 2e-3 of a code boundary. 160 → 25 ms/frame per thread.
+  - **Findings:**
+    - Stream-copied cuts carry pre-roll packets that an edit list hides (733 packets, 721
+      frames). Examine now cross-checks the container frame count against duration × rate.
+    - dcpverify warns for frames above about 230 Mbit/s. The Editor hints panel (Phase 4)
+      should warn when the bandwidth is set above 230.

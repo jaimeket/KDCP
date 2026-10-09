@@ -57,15 +57,27 @@ pub fn examine_content(content: &mut Content, dcp_channels: u16) -> anyhow::Resu
     Ok(())
 }
 
+/// The number of frames the decoder will actually return. The container's count includes
+/// packets an edit list hides (e.g. pre-roll before a stream-copied cut: 733 packets, 721
+/// frames shown), so when it disagrees with duration × rate by more than a frame, trust the
+/// smaller.
+fn frame_count(container: Option<u64>, duration: Option<f64>, fps: f64) -> u64 {
+    let from_duration = duration.map(|d| (d * fps).round() as u64);
+    match (container, from_duration) {
+        (Some(n), Some(d)) if n.abs_diff(d) > 1 => n.min(d),
+        (Some(n), _) => n,
+        (None, Some(d)) => d,
+        (None, None) => 0,
+    }
+}
+
 fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
     let video = info.video.as_ref().map(|v| ExaminedVideo {
         width: v.width,
         height: v.height,
         frame_rate: v.frame_rate,
         sample_aspect: v.sample_aspect,
-        frames: v.frames.unwrap_or_else(|| {
-            (info.duration_seconds.unwrap_or(0.0) * v.frame_rate.to_f64()).round() as u64
-        }),
+        frames: frame_count(v.frames, info.duration_seconds, v.frame_rate.to_f64()),
         colour_space: v.colour_space.clone(),
         full_range: v.full_range,
     });
@@ -85,5 +97,22 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
                 peak_dbfs: None,
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_count;
+
+    #[test]
+    fn edit_list_pre_roll_is_not_counted() {
+        assert_eq!(frame_count(Some(733), Some(30.041_667), 24.0), 721);
+        assert_eq!(frame_count(Some(250), Some(10.0), 25.0), 250);
+        assert_eq!(
+            frame_count(Some(251), Some(10.0), 25.0),
+            251,
+            "rounding slack"
+        );
+        assert_eq!(frame_count(None, Some(2.0), 25.0), 50);
     }
 }

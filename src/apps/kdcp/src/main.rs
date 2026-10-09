@@ -1,7 +1,10 @@
 //! KDCP: the single app. With no arguments it opens the GUI; with a subcommand it runs
 //! headless as the CLI (plan §7.6).
 
+mod cli;
 mod shell;
+
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use kdcp_ui::ModeId;
@@ -24,6 +27,55 @@ enum Command {
         #[arg(long, value_enum, default_value_t = ModeArg::Editor)]
         mode: ModeArg,
     },
+    /// Create a project folder.
+    New {
+        dir: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// A project file to copy settings from, or a template name from the config folder.
+        #[arg(long)]
+        template: Option<PathBuf>,
+    },
+    /// Examine media files (or image-sequence folders) and add them to a project.
+    Add {
+        project: PathBuf,
+        #[arg(required = true)]
+        media: Vec<PathBuf>,
+    },
+    /// Change settings: `dcp.container=scope`, `markers.ffec=1440`, `content.0.video.fit=105%`.
+    Set {
+        project: PathBuf,
+        #[arg(required = true)]
+        assignments: Vec<String>,
+    },
+    /// Make the DCP.
+    Make {
+        project: PathBuf,
+        /// Output folder (default: <project>/<DCP name>).
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Encode threads (default: all cores).
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Replace the DCP files in an existing output folder.
+        #[arg(long)]
+        force: bool,
+        /// Skip the verification at the end.
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// Check a DCP: structure, hashes, signatures, JPEG2000 profile.
+    Verify {
+        dcp: PathBuf,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Skip re-hashing the essence (fast).
+        #[arg(long)]
+        no_hash: bool,
+    },
+    /// Describe a project, DCP folder or MXF file.
+    Info { path: PathBuf },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -51,5 +103,29 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         None => shell::run(ModeId::Editor),
         Some(Command::Gui { mode }) => shell::run(mode.into()),
+        Some(Command::New {
+            dir,
+            name,
+            template,
+        }) => cli::new(&dir, &name, template.as_deref()),
+        Some(Command::Add { project, media }) => cli::add(&project, &media),
+        Some(Command::Set {
+            project,
+            assignments,
+        }) => cli::set(&project, &assignments),
+        Some(Command::Make {
+            project,
+            output,
+            threads,
+            force,
+            no_verify,
+        }) => cli::make(&project, output, threads, force, !no_verify),
+        Some(Command::Verify { dcp, json, no_hash }) => {
+            if !cli::verify(&dcp, json, !no_hash)? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Some(Command::Info { path }) => cli::info(&path),
     }
 }

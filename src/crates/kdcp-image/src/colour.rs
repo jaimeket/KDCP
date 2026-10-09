@@ -186,7 +186,56 @@ pub fn dcdm_encode(v: f64) -> u16 {
     (4095.0 * l.powf(1.0 / 2.6)).round() as u16
 }
 
-/// Converts whole frames. Build once per content (the LUT is 256 KiB) and share across threads.
+/// [`dcdm_encode`] for f32 linear XYZ without `powf` or branches, so a row of samples
+/// vectorises: `x^(1/2.6) = 2^(log2(x) / 2.6)` with polynomial `log2` (mantissa, degree 6) and
+/// `2^f` (degree 5), fitted at Chebyshev nodes. Relative error below 1e-6, i.e. about 0.003 of
+/// a code: the result equals `dcdm_encode` except, rarely, by one code right at a rounding
+/// boundary (tested). Per sample in f64, `dcdm_encode` was a quarter of a make's CPU time.
+#[inline(always)]
+pub fn dcdm_encode_fast(v: f32) -> u16 {
+    #[allow(clippy::excessive_precision)]
+    const LOG2: [f32; 7] = [
+        2.443_438_720_295_551e-6,
+        1.442_453_526_210_604_6,
+        -0.717_312_780_264_883,
+        0.454_508_492_199_751_4,
+        -0.272_697_564_852_821_4,
+        0.117_613_084_066_614_78,
+        -0.024_568_534_745_288_712,
+    ];
+    #[allow(clippy::excessive_precision)]
+    const EXP2: [f32; 6] = [
+        0.999_999_898_350_024_5,
+        0.693_154_489_663_228_6,
+        0.240_141_818_201_460_44,
+        0.055_860_337_077_208_27,
+        0.008_949_590_423_372_37,
+        0.001_893_754_058_192_097_5,
+    ];
+    // NaN and negatives become the 1e-30 floor (code 0); above 1 clamps to 1 (code 4095).
+    // Not `clamp`: it would pass NaN through.
+    #[allow(clippy::manual_clamp)]
+    let l = (v * (48.0 / 52.37)).max(1e-30).min(1.0);
+    let bits = l.to_bits();
+    let e = ((bits >> 23) as i32 - 127) as f32;
+    let u = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000) - 1.0;
+    let mut p = LOG2[6];
+    for c in LOG2[..6].iter().rev() {
+        p = p * u + c;
+    }
+    let t = (e + p) * (1.0 / 2.6);
+    let n = t.floor();
+    let f = t - n;
+    let mut q = EXP2[5];
+    for c in EXP2[..5].iter().rev() {
+        q = q * f + c;
+    }
+    let y = f32::from_bits(((n as i32 + 127) << 23) as u32) * q;
+    (y * 4095.0 + 0.5).min(4095.0) as u16
+}
+
+/// Converts whole frames. Build once per content (the tables are about 300 KiB) and share
+/// across threads.
 pub struct XyzConverter {
     /// 16-bit encoded value → linear light.
     linearise: Vec<f32>,
@@ -224,7 +273,10 @@ impl XyzConverter {
             .par_chunks_mut(stride)
             .zip(img.data().par_chunks(stride))
             .for_each(|(dst, src)| {
-                for (d, s) in dst
+                // Pass 1: linearise (table) and matrix into linear XYZ; pass 2: DCDM-encode
+                // the whole row, branch-free and vectorised.
+                let mut xyz = vec![0f32; dst.len()];
+                for (d, s) in xyz
                     .as_chunks_mut::<3>()
                     .0
                     .iter_mut()
@@ -232,9 +284,11 @@ impl XyzConverter {
                 {
                     let rgb = [0, 1, 2].map(|i| self.linearise[to_u16(s[i]) as usize]);
                     for (out_c, row) in d.iter_mut().zip(&self.matrix) {
-                        let v = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
-                        *out_c = dcdm_encode(v as f64);
+                        *out_c = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
                     }
+                }
+                for (d, &v) in dst.iter_mut().zip(&xyz) {
+                    *d = dcdm_encode_fast(v);
                 }
             });
         out
@@ -288,6 +342,32 @@ mod tests {
     use super::*;
 
     // Reference values computed independently with numpy (see plan §4).
+
+    #[test]
+    fn fast_dcdm_matches_dcdm_encode() {
+        // Exact except within 2e-3 of a code of a rounding boundary: the approximation's error
+        // is below about 1e-3 of a code (relative 7.5e-7), plus f32 input rounding.
+        let mut values: Vec<f64> = (0..=200_000).map(|i| i as f64 / 200_000.0 * 1.2).collect();
+        for c in 1..4096 {
+            let v = ((c as f64 - 0.5) / 4095.0).powf(2.6) * 52.37 / 48.0;
+            values.extend([v * (1.0 - 1e-5), v, v * (1.0 + 1e-5)]);
+        }
+        values.extend([-1.0, 0.0, 1e-30, f64::NAN, 2.0, f64::INFINITY]);
+        let (mut near, mut n) = (0, 0);
+        for v in values {
+            let (exact, fast) = (dcdm_encode(v), dcdm_encode_fast(v as f32));
+            let pos = 4095.0 * (48.0 * v / 52.37).clamp(0.0, 1.0).powf(1.0 / 2.6);
+            let at_boundary = (pos.fract() - 0.5).abs() < 2e-3;
+            n += 1;
+            if at_boundary {
+                near += 1;
+                assert!(exact.abs_diff(fast) <= 1, "v={v}: {exact} vs {fast}");
+            } else {
+                assert_eq!(exact, fast, "v={v} (code position {pos})");
+            }
+        }
+        assert!(near * 20 < n, "{near} of {n} values at a boundary");
+    }
 
     #[test]
     fn rec709_matrix_matches_the_standard() {

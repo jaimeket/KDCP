@@ -2512,11 +2512,18 @@ dependencies = [
  "eframe",
  "egui",
  "kdcp-core",
+ "kdcp-dcp",
  "kdcp-mode-batch",
  "kdcp-mode-editor",
  "kdcp-mode-kdm",
  "kdcp-mode-player",
+ "kdcp-mxf",
+ "kdcp-pipeline",
+ "kdcp-project",
+ "kdcp-testkit",
  "kdcp-ui",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

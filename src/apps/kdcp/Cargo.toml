@@ -9,6 +9,10 @@ description = "KDCP: the single app (GUI by default, CLI with subcommands)."
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-project.workspace = true
+kdcp-pipeline.workspace = true
+kdcp-dcp.workspace = true
+kdcp-mxf.workspace = true
 kdcp-ui.workspace = true
 kdcp-mode-editor.workspace = true
 kdcp-mode-player.workspace = true
@@ -18,6 +22,11 @@ egui.workspace = true
 eframe.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+kdcp-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
