@@ -17,6 +17,7 @@ mod audio;
 pub mod cache;
 pub mod certs;
 pub mod examine;
+pub mod kdm;
 mod make;
 pub mod preview;
 mod text;

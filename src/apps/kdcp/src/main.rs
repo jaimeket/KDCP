@@ -77,6 +77,66 @@ enum Command {
     },
     /// Describe a project, DCP folder or MXF file.
     Info { path: PathBuf },
+    /// Make KDMs for an encrypted project (or a DKDM) for one or more screens.
+    Kdm {
+        /// The project whose encrypted DCP to unlock.
+        #[arg(long, conflicts_with = "dkdm")]
+        project: Option<PathBuf>,
+        /// Make the KDMs from a DKDM file instead of a project.
+        #[arg(long)]
+        dkdm: Option<PathBuf>,
+        /// Composition id (default: the newest encrypted one).
+        #[arg(long)]
+        cpl: Option<kdcp_core::Uuid>,
+        /// A screen's certificate (PEM); repeat for several screens.
+        #[arg(long = "cert")]
+        certs: Vec<PathBuf>,
+        /// A cinema in the cinemas database (all its screens, or --screen).
+        #[arg(long)]
+        cinema: Option<String>,
+        #[arg(long, requires = "cinema")]
+        screen: Option<String>,
+        /// Valid from: 2026-10-09, 2026-10-09T12:00, ISO 8601, or +2d.
+        #[arg(long, default_value = "+0h")]
+        from: String,
+        /// Valid until, same forms (e.g. +1w).
+        #[arg(long)]
+        to: String,
+        /// mt1, mmt1, dci-any or dci-specific.
+        #[arg(long, default_value = "mt1")]
+        formulation: String,
+        /// Disable forensic marking of the picture (modified-transitional formulations).
+        #[arg(long)]
+        no_forensic_picture: bool,
+        #[arg(long)]
+        no_forensic_audio: bool,
+        /// A .xml file (one KDM) or a folder.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// File name template: {film} {cinema} {screen} {from} {to}.
+        #[arg(long)]
+        template: Option<String>,
+        #[arg(long)]
+        folder_per_cinema: bool,
+        /// One zip per cinema.
+        #[arg(long)]
+        zip: bool,
+    },
+    /// Make a DKDM for the project's encrypted composition, for our own decryption certificate.
+    Dkdm {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        cpl: Option<kdcp_core::Uuid>,
+        #[arg(long, short)]
+        output: PathBuf,
+    },
+    /// Certificates: `init` (create), `show`, `export` the player certificate (for KDM makers).
+    Certs {
+        action: String,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -128,5 +188,44 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Info { path }) => cli::info(&path),
+        Some(Command::Kdm {
+            project,
+            dkdm,
+            cpl,
+            certs,
+            cinema,
+            screen,
+            from,
+            to,
+            formulation,
+            no_forensic_picture,
+            no_forensic_audio,
+            output,
+            template,
+            folder_per_cinema,
+            zip,
+        }) => cli::kdm(cli::KdmArgs {
+            project,
+            dkdm,
+            cpl,
+            certs,
+            cinema,
+            screen,
+            from,
+            to,
+            formulation,
+            no_forensic_picture,
+            no_forensic_audio,
+            output,
+            template,
+            folder_per_cinema,
+            zip,
+        }),
+        Some(Command::Dkdm {
+            project,
+            cpl,
+            output,
+        }) => cli::dkdm(&project, cpl, &output),
+        Some(Command::Certs { action, output }) => cli::certs(&action, output.as_deref()),
     }
 }

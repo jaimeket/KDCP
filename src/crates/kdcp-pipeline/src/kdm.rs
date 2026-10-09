@@ -1,0 +1,247 @@
+//! Making KDMs for projects and DKDMs: find the composition and its keys, then build one KDM
+//! per recipient (shared by the CLI and KDM mode).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use kdcp_core::{Timestamp, Uuid};
+use kdcp_crypto::{Certificate, PrivateKey, Signer};
+use kdcp_dcp::reader::Dcp;
+use kdcp_kdm::output::KdmFile;
+use kdcp_kdm::{Formulation, Kdm, KdmKey, KdmRequest};
+use kdcp_project::keys::KeyStore;
+
+/// A composition in a project's output folders.
+#[derive(Clone, Debug)]
+pub struct ProjectCpl {
+    pub dcp_dir: PathBuf,
+    pub id: Uuid,
+    pub title: String,
+    pub encrypted: bool,
+    /// Key ids the CPL refers to.
+    pub key_ids: Vec<Uuid>,
+}
+
+/// Every composition found in the DCP folders directly inside `project` (the DCPs `make`
+/// wrote), newest folder first.
+pub fn project_cpls(project: &Path) -> anyhow::Result<Vec<ProjectCpl>> {
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(project)
+        .with_context(|| format!("{}", project.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.join("ASSETMAP.xml").is_file() || p.join("ASSETMAP").is_file())
+        .map(|p| {
+            (
+                p.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                p,
+            )
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = Vec::new();
+    for (_, dir) in dirs {
+        let Ok(dcp) = Dcp::open(&dir) else { continue };
+        for c in &dcp.cpls {
+            let mut ids: Vec<Uuid> = c
+                .cpl
+                .reels
+                .iter()
+                .flat_map(|r| {
+                    [
+                        r.picture.as_ref().and_then(|p| p.asset.key_id),
+                        r.sound.as_ref().and_then(|s| s.key_id),
+                        r.subtitle.as_ref().and_then(|s| s.key_id),
+                    ]
+                })
+                .flatten()
+                .collect();
+            ids.sort();
+            ids.dedup();
+            out.push(ProjectCpl {
+                dcp_dir: dir.clone(),
+                id: c.cpl.id,
+                title: c.cpl.content_title.clone(),
+                encrypted: !ids.is_empty(),
+                key_ids: ids,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// What the KDMs will unlock.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub cpl_id: Uuid,
+    pub title: String,
+    pub keys: Vec<KdmKey>,
+    /// Where the keys came from, for display.
+    pub origin: String,
+}
+
+/// The keys of one composition from the project's `keys.kdcp`.
+pub fn project_source(project: &Path, cpl: &ProjectCpl) -> anyhow::Result<Source> {
+    if !cpl.encrypted {
+        bail!("\"{}\" is not encrypted: it needs no KDM", cpl.title);
+    }
+    let store = KeyStore::load(project)?;
+    let mut keys = Vec::new();
+    for id in &cpl.key_ids {
+        let e = store.keys.iter().find(|k| k.id == *id).with_context(|| {
+            format!(
+                "key {id} is not in {}/keys.kdcp (was this DCP made elsewhere?)",
+                project.display()
+            )
+        })?;
+        let mut key = [0u8; 16];
+        for (i, b) in key.iter_mut().enumerate() {
+            *b = e
+                .key
+                .get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .with_context(|| format!("key {id} in keys.kdcp is not 16 hex bytes"))?;
+        }
+        keys.push(KdmKey {
+            key_type: e.kind.clone(),
+            key_id: e.id,
+            key,
+        });
+    }
+    Ok(Source {
+        cpl_id: cpl.id,
+        title: cpl.title.clone(),
+        keys,
+        origin: format!("project {}", project.display()),
+    })
+}
+
+/// The keys inside a DKDM, decrypted with our own decryption key.
+pub fn dkdm_source(path: &Path, own: &Signer, now: Timestamp) -> anyhow::Result<Source> {
+    let xml = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
+    let kdm = Kdm::parse(&xml)?;
+    kdm.validate(own.chain.leaf(), None, now)?;
+    Ok(Source {
+        cpl_id: kdm.cpl_id,
+        title: kdm.content_title.clone(),
+        keys: kdm.decrypt(&own.key)?,
+        origin: format!("DKDM {}", path.display()),
+    })
+}
+
+/// One KDM recipient.
+#[derive(Clone, Debug)]
+pub struct Recipient {
+    pub cinema: String,
+    pub screen: String,
+    pub certificate: Certificate,
+    pub trusted_devices: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub formulation: Formulation,
+    pub disable_forensic_picture: bool,
+    pub disable_forensic_audio: bool,
+}
+
+/// `YYYYMMDD` of a timestamp (UTC).
+pub fn ymd(t: Timestamp) -> String {
+    let (y, m, d, ..) = t.to_utc();
+    format!("{y:04}{m:02}{d:02}")
+}
+
+/// Builds one signed KDM per recipient.
+pub fn make_kdms(
+    source: &Source,
+    recipients: &[Recipient],
+    window: Window,
+    options: Options,
+    signer: &Signer,
+    now: Timestamp,
+) -> anyhow::Result<Vec<KdmFile>> {
+    if window.to.unix() <= window.from.unix() {
+        bail!("the KDM validity window ends before it starts");
+    }
+    recipients
+        .iter()
+        .map(|r| {
+            let xml = kdcp_kdm::build(
+                &KdmRequest {
+                    cpl_id: source.cpl_id,
+                    content_title: &source.title,
+                    annotation: None,
+                    keys: &source.keys,
+                    recipient: &r.certificate,
+                    not_valid_before: window.from,
+                    not_valid_after: window.to,
+                    issue_date: now,
+                    content_authenticator: None,
+                    disable_forensic_picture: options.disable_forensic_picture,
+                    disable_forensic_audio: options.disable_forensic_audio,
+                    formulation: options.formulation,
+                    trusted_devices: &r.trusted_devices,
+                },
+                signer,
+            )
+            .with_context(|| format!("KDM for {} / {}", r.cinema, r.screen))?;
+            Ok(KdmFile {
+                cinema: r.cinema.clone(),
+                screen: r.screen.clone(),
+                film: source.title.clone(),
+                from: ymd(window.from),
+                to: ymd(window.to),
+                xml,
+            })
+        })
+        .collect()
+}
+
+/// A KDM for our own Player, valid from yesterday for a year.
+pub fn self_kdm(
+    source: &Source,
+    player: &Signer,
+    signer: &Signer,
+    now: Timestamp,
+) -> anyhow::Result<KdmFile> {
+    let r = Recipient {
+        cinema: "self".into(),
+        screen: "player".into(),
+        certificate: player.chain.leaf().clone(),
+        trusted_devices: Vec::new(),
+    };
+    let w = Window {
+        from: now.add_seconds(-86_400),
+        to: now.add_seconds(365 * 86_400),
+    };
+    Ok(make_kdms(source, &[r], w, Options::default(), signer, now)?.remove(0))
+}
+
+/// A DKDM for the project's composition, addressed to `own`.
+pub fn make_dkdm(
+    source: &Source,
+    own: &Certificate,
+    signer: &Signer,
+    now: Timestamp,
+) -> anyhow::Result<String> {
+    Ok(kdcp_kdm::build_dkdm(
+        source.cpl_id,
+        &source.title,
+        &source.keys,
+        own,
+        signer,
+        now,
+    )?)
+}
+
+/// The private key must belong to `cert`: a guard for DKDM use.
+pub fn key_matches(cert: &Certificate, key: &PrivateKey) -> bool {
+    cert.public_key().is_ok_and(|p| p == key.public_key())
+}

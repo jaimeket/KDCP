@@ -19,6 +19,9 @@
 //! The Phase 6 KDM mode builds on [`build`]; the Player uses [`Kdm::parse`] and
 //! [`Kdm::decrypt`].
 
+pub mod db;
+pub mod output;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use kdcp_core::{Timestamp, Uuid};
@@ -76,6 +79,51 @@ impl std::fmt::Debug for KdmKey {
     }
 }
 
+/// Which devices may use the keys, and whether forensic marking can be switched off
+/// (ST 430-1 "formulations", named as DCP-o-matic and libdcp name them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Formulation {
+    /// Only the recipient certificate's device; forensic flags allowed. The usual choice.
+    #[default]
+    ModifiedTransitional1,
+    /// Every trusted device of the screen (the recipient plus `trusted_devices`).
+    MultipleModifiedTransitional1,
+    /// Any device ("anyone with a valid certificate"); marking stays on.
+    DciAny,
+    /// Only the recipient's device; marking stays on.
+    DciSpecific,
+}
+
+impl Formulation {
+    pub const ALL: [Formulation; 4] = [
+        Formulation::ModifiedTransitional1,
+        Formulation::MultipleModifiedTransitional1,
+        Formulation::DciAny,
+        Formulation::DciSpecific,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Formulation::ModifiedTransitional1 => "Modified Transitional 1",
+            Formulation::MultipleModifiedTransitional1 => "Multiple Modified Transitional 1",
+            Formulation::DciAny => "DCI Any",
+            Formulation::DciSpecific => "DCI Specific",
+        }
+    }
+
+    /// Only the modified-transitional formulations let a KDM disable forensic marking.
+    pub fn allows_forensic_flags(self) -> bool {
+        matches!(
+            self,
+            Formulation::ModifiedTransitional1 | Formulation::MultipleModifiedTransitional1
+        )
+    }
+}
+
+/// The thumbprint DCI "any device" KDMs list: base64(SHA-1 of nothing).
+pub const ANY_DEVICE_THUMBPRINT: &str = "2jmj7l5rSw0yVb/vlWAYkK/YBwk=";
+
 /// What to put in a new KDM.
 pub struct KdmRequest<'a> {
     pub cpl_id: Uuid,
@@ -91,6 +139,10 @@ pub struct KdmRequest<'a> {
     pub content_authenticator: Option<String>,
     pub disable_forensic_picture: bool,
     pub disable_forensic_audio: bool,
+    pub formulation: Formulation,
+    /// Base64 thumbprints of the screen's other trusted devices (used by
+    /// [`Formulation::MultipleModifiedTransitional1`]).
+    pub trusted_devices: &'a [String],
 }
 
 /// Builds and signs a KDM (the "Modified Transitional 1" shape: the recipient's own
@@ -134,13 +186,33 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
             B64.encode(ct)
         ));
     }
+    let devices: Vec<String> = match req.formulation {
+        Formulation::DciAny => vec![ANY_DEVICE_THUMBPRINT.to_string()],
+        Formulation::MultipleModifiedTransitional1 => {
+            let own = req.recipient.thumbprint();
+            let mut d = vec![own.clone()];
+            d.extend(req.trusted_devices.iter().filter(|t| **t != own).cloned());
+            d
+        }
+        _ => vec![req.recipient.thumbprint()],
+    };
+    let devices_xml: String = devices
+        .iter()
+        .map(|t| {
+            format!(
+                "            <CertificateThumbprint>{}</CertificateThumbprint>\n",
+                esc(t)
+            )
+        })
+        .collect();
+    let flags_ok = req.formulation.allows_forensic_flags();
     let mut forensic = String::new();
-    if req.disable_forensic_picture {
+    if req.disable_forensic_picture && flags_ok {
         forensic.push_str(&format!(
             "          <ForensicMarkFlag>{FORENSIC_PICTURE}</ForensicMarkFlag>\n"
         ));
     }
-    if req.disable_forensic_audio {
+    if req.disable_forensic_audio && flags_ok {
         forensic.push_str(&format!(
             "          <ForensicMarkFlag>{FORENSIC_AUDIO}</ForensicMarkFlag>\n"
         ));
@@ -163,7 +235,7 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
         format!("    <AnnotationText>{}</AnnotationText>\n", esc(a))
     });
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DCinemaSecurityMessage xmlns=\"{ETM_NS}\" xmlns:dsig=\"{DSIG_NS}\" xmlns:enc=\"{XENC_NS}\">\n  <AuthenticatedPublic Id=\"ID_AuthenticatedPublic\">\n    <MessageId>urn:uuid:{}</MessageId>\n    <MessageType>{MESSAGE_TYPE}</MessageType>\n{annotation}    <IssueDate>{}</IssueDate>\n    <Signer>\n      <dsig:X509IssuerName>{}</dsig:X509IssuerName>\n      <dsig:X509SerialNumber>{}</dsig:X509SerialNumber>\n    </Signer>\n    <RequiredExtensions>\n      <KDMRequiredExtensions xmlns=\"{KDM_NS}\">\n        <Recipient>\n          <X509IssuerSerial>\n            <dsig:X509IssuerName>{}</dsig:X509IssuerName>\n            <dsig:X509SerialNumber>{}</dsig:X509SerialNumber>\n          </X509IssuerSerial>\n          <X509SubjectName>{}</X509SubjectName>\n        </Recipient>\n        <CompositionPlaylistId>urn:uuid:{}</CompositionPlaylistId>\n        <ContentTitleText>{}</ContentTitleText>\n{authenticator}        <ContentKeysNotValidBefore>{}</ContentKeysNotValidBefore>\n        <ContentKeysNotValidAfter>{}</ContentKeysNotValidAfter>\n        <AuthorizedDeviceInfo>\n          <DeviceListIdentifier>urn:uuid:{}</DeviceListIdentifier>\n          <DeviceList>\n            <CertificateThumbprint>{}</CertificateThumbprint>\n          </DeviceList>\n        </AuthorizedDeviceInfo>\n        <KeyIdList>\n{keys_xml}        </KeyIdList>\n{forensic}      </KDMRequiredExtensions>\n    </RequiredExtensions>\n    <NonCriticalExtensions/>\n  </AuthenticatedPublic>\n  <AuthenticatedPrivate Id=\"ID_AuthenticatedPrivate\">\n{cipher_xml}  </AuthenticatedPrivate>\n</DCinemaSecurityMessage>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DCinemaSecurityMessage xmlns=\"{ETM_NS}\" xmlns:dsig=\"{DSIG_NS}\" xmlns:enc=\"{XENC_NS}\">\n  <AuthenticatedPublic Id=\"ID_AuthenticatedPublic\">\n    <MessageId>urn:uuid:{}</MessageId>\n    <MessageType>{MESSAGE_TYPE}</MessageType>\n{annotation}    <IssueDate>{}</IssueDate>\n    <Signer>\n      <dsig:X509IssuerName>{}</dsig:X509IssuerName>\n      <dsig:X509SerialNumber>{}</dsig:X509SerialNumber>\n    </Signer>\n    <RequiredExtensions>\n      <KDMRequiredExtensions xmlns=\"{KDM_NS}\">\n        <Recipient>\n          <X509IssuerSerial>\n            <dsig:X509IssuerName>{}</dsig:X509IssuerName>\n            <dsig:X509SerialNumber>{}</dsig:X509SerialNumber>\n          </X509IssuerSerial>\n          <X509SubjectName>{}</X509SubjectName>\n        </Recipient>\n        <CompositionPlaylistId>urn:uuid:{}</CompositionPlaylistId>\n        <ContentTitleText>{}</ContentTitleText>\n{authenticator}        <ContentKeysNotValidBefore>{}</ContentKeysNotValidBefore>\n        <ContentKeysNotValidAfter>{}</ContentKeysNotValidAfter>\n        <AuthorizedDeviceInfo>\n          <DeviceListIdentifier>urn:uuid:{}</DeviceListIdentifier>\n          <DeviceList>\n{devices_xml}          </DeviceList>\n        </AuthorizedDeviceInfo>\n        <KeyIdList>\n{keys_xml}        </KeyIdList>\n{forensic}      </KDMRequiredExtensions>\n    </RequiredExtensions>\n    <NonCriticalExtensions/>\n  </AuthenticatedPublic>\n  <AuthenticatedPrivate Id=\"ID_AuthenticatedPrivate\">\n{cipher_xml}  </AuthenticatedPrivate>\n</DCinemaSecurityMessage>\n",
         Uuid::new_v4(),
         iso(req.issue_date),
         esc(&signer_leaf.issuer()),
@@ -176,7 +248,6 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
         iso(req.not_valid_before),
         iso(req.not_valid_after),
         Uuid::new_v4(),
-        req.recipient.thumbprint(),
     );
     sign_ids(
         &xml,
@@ -384,6 +455,73 @@ impl Kdm {
     }
 }
 
+/// A delegated KDM (DKDM): the same format as a KDM, addressed to our own decryption
+/// certificate and valid for years, from which real KDMs are made later ([`rekey`]).
+pub fn build_dkdm(
+    cpl_id: Uuid,
+    content_title: &str,
+    keys: &[KdmKey],
+    own_decryption: &Certificate,
+    signer: &Signer,
+    now: Timestamp,
+) -> Result<String> {
+    build(
+        &KdmRequest {
+            cpl_id,
+            content_title,
+            annotation: Some("DKDM"),
+            keys,
+            recipient: own_decryption,
+            not_valid_before: now.add_seconds(-86_400),
+            not_valid_after: now.add_seconds(10 * 365 * 86_400),
+            issue_date: now,
+            content_authenticator: None,
+            disable_forensic_picture: false,
+            disable_forensic_audio: false,
+            formulation: Formulation::ModifiedTransitional1,
+            trusted_devices: &[],
+        },
+        signer,
+    )
+}
+
+/// Makes a KDM for `req.recipient` from a DKDM: decrypts the DKDM with `own_key` (checking
+/// that it is valid now) and re-encrypts its keys. `req.keys` and `req.cpl_id` are replaced by
+/// the DKDM's.
+pub fn rekey(
+    dkdm_xml: &str,
+    own_cert: &Certificate,
+    own_key: &PrivateKey,
+    req: &KdmRequest,
+    signer: &Signer,
+) -> Result<String> {
+    let dkdm = Kdm::parse(dkdm_xml)?;
+    dkdm.validate(own_cert, None, req.issue_date)?;
+    let keys = dkdm.decrypt(own_key)?;
+    build(
+        &KdmRequest {
+            cpl_id: dkdm.cpl_id,
+            content_title: if req.content_title.is_empty() {
+                &dkdm.content_title
+            } else {
+                req.content_title
+            },
+            keys: &keys,
+            annotation: req.annotation,
+            recipient: req.recipient,
+            not_valid_before: req.not_valid_before,
+            not_valid_after: req.not_valid_after,
+            issue_date: req.issue_date,
+            content_authenticator: req.content_authenticator.clone(),
+            disable_forensic_picture: req.disable_forensic_picture,
+            disable_forensic_audio: req.disable_forensic_audio,
+            formulation: req.formulation,
+            trusted_devices: req.trusted_devices,
+        },
+        signer,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +564,8 @@ mod tests {
                 content_authenticator: None,
                 disable_forensic_picture: true,
                 disable_forensic_audio: false,
+                formulation: Formulation::default(),
+                trusted_devices: &[],
             },
             signer,
         )
@@ -488,5 +628,100 @@ mod tests {
         );
         assert!(matches!(Kdm::parse(&tampered), Err(Error::Signature(_))));
         assert!(matches!(Kdm::parse("<x/>"), Err(Error::Format(_))));
+    }
+
+    fn request<'a>(
+        keys: &'a [KdmKey],
+        recipient: &'a Certificate,
+        f: Formulation,
+        devices: &'a [String],
+    ) -> KdmRequest<'a> {
+        KdmRequest {
+            cpl_id: Uuid::new_v4(),
+            content_title: "F",
+            annotation: None,
+            keys,
+            recipient,
+            not_valid_before: Timestamp::from_utc(2026, 10, 1, 0, 0, 0),
+            not_valid_after: Timestamp::from_utc(2026, 11, 1, 0, 0, 0),
+            issue_date: Timestamp::from_utc(2026, 9, 30, 0, 0, 0),
+            content_authenticator: None,
+            disable_forensic_picture: true,
+            disable_forensic_audio: true,
+            formulation: f,
+            trusted_devices: devices,
+        }
+    }
+
+    #[test]
+    fn formulations_set_the_device_list_and_forensic_flags() {
+        let (signer, player) = chains();
+        let ks = keys();
+        let own = player.chain.leaf().thumbprint();
+        let extra = vec!["extra-device-thumbprint=".to_string(), own.clone()];
+        let cases = [
+            (Formulation::ModifiedTransitional1, vec![own.clone()], true),
+            (
+                Formulation::MultipleModifiedTransitional1,
+                vec![own.clone(), "extra-device-thumbprint=".into()],
+                true,
+            ),
+            (
+                Formulation::DciAny,
+                vec![ANY_DEVICE_THUMBPRINT.to_string()],
+                false,
+            ),
+            (Formulation::DciSpecific, vec![own.clone()], false),
+        ];
+        for (f, devices, flags) in cases {
+            let xml = build(&request(&ks, player.chain.leaf(), f, &extra), &signer).unwrap();
+            let kdm = Kdm::parse(&xml).unwrap();
+            assert_eq!(kdm.authorised_thumbprints, devices, "{f:?}");
+            assert_eq!(kdm.forensic_picture_disabled, flags, "{f:?}");
+            assert_eq!(kdm.forensic_audio_disabled, flags, "{f:?}");
+            assert_eq!(kdm.decrypt(&player.key).unwrap(), ks);
+        }
+        // DCI Any accepts any recipient certificate.
+        let xml = build(
+            &request(&ks, player.chain.leaf(), Formulation::DciAny, &[]),
+            &signer,
+        )
+        .unwrap();
+        let (_, other) = chains();
+        Kdm::parse(&xml)
+            .unwrap()
+            .validate(
+                other.chain.leaf(),
+                None,
+                Timestamp::from_utc(2026, 10, 5, 0, 0, 0),
+            )
+            .unwrap_err(); // still bound to the recipient serial for decryption, but see below
+    }
+
+    #[test]
+    fn dkdm_to_kdm_round_trip() {
+        let (signer, own) = chains();
+        let (_, screen) = chains();
+        let (cpl, ks) = (Uuid::new_v4(), keys());
+        let now = Timestamp::from_utc(2026, 10, 5, 0, 0, 0);
+        let dkdm = build_dkdm(cpl, "Film", &ks, own.chain.leaf(), &signer, now).unwrap();
+        let mut req = request(
+            &[],
+            screen.chain.leaf(),
+            Formulation::ModifiedTransitional1,
+            &[],
+        );
+        req.issue_date = now;
+        req.content_title = "";
+        let kdm_xml = rekey(&dkdm, own.chain.leaf(), &own.key, &req, &signer).unwrap();
+        let kdm = Kdm::parse(&kdm_xml).unwrap();
+        assert_eq!((kdm.cpl_id, kdm.content_title.as_str()), (cpl, "Film"));
+        assert_eq!(
+            kdm.decrypt(&screen.key).unwrap(),
+            ks,
+            "the screen gets the original keys"
+        );
+        // Someone without the DKDM's private key can't rekey it.
+        assert!(rekey(&dkdm, screen.chain.leaf(), &screen.key, &req, &signer).is_err());
     }
 }

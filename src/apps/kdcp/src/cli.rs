@@ -389,3 +389,265 @@ fn mxf_info(path: &Path) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------------
+// KDMs, DKDMs and certificates
+
+use kdcp_core::{Timestamp, Uuid};
+use kdcp_kdm::db::{CinemaDb, import_certificate};
+use kdcp_kdm::{Formulation, output};
+use kdcp_pipeline::kdm as kdms;
+
+/// Parses a validity bound: `2026-10-09`, `2026-10-09T12:00`, a full ISO 8601 time, or `+7d`
+/// / `+2w` / `+12h` relative to `now`. Dates without a time are midnight UTC.
+pub fn parse_when(s: &str, now: Timestamp) -> anyhow::Result<Timestamp> {
+    let s = s.trim();
+    if let Some(rel) = s.strip_prefix('+') {
+        let (n, unit) = rel.split_at(rel.len().saturating_sub(1));
+        let n: i64 = n
+            .parse()
+            .with_context(|| format!("bad duration {s:?} (try +7d, +2w, +12h)"))?;
+        let secs = match unit {
+            "h" => 3600,
+            "d" => 86_400,
+            "w" => 7 * 86_400,
+            _ => bail!("bad duration {s:?} (try +7d, +2w, +12h)"),
+        };
+        return Ok(now.add_seconds(n * secs));
+    }
+    let full = match s.len() {
+        10 => format!("{s}T00:00:00+00:00"),
+        16 => format!("{s}:00+00:00"),
+        19 => format!("{s}+00:00"),
+        _ => s.to_string(),
+    };
+    Timestamp::parse_iso8601(&full).with_context(|| format!("can't read the time {s:?}"))
+}
+
+pub fn parse_formulation(s: &str) -> anyhow::Result<Formulation> {
+    Ok(match s {
+        "mt1" | "modified-transitional-1" => Formulation::ModifiedTransitional1,
+        "mmt1" | "multiple-modified-transitional-1" => Formulation::MultipleModifiedTransitional1,
+        "dci-any" => Formulation::DciAny,
+        "dci-specific" => Formulation::DciSpecific,
+        _ => bail!("unknown formulation {s:?} (mt1, mmt1, dci-any, dci-specific)"),
+    })
+}
+
+pub struct KdmArgs {
+    pub project: Option<PathBuf>,
+    pub dkdm: Option<PathBuf>,
+    pub cpl: Option<Uuid>,
+    pub certs: Vec<PathBuf>,
+    pub cinema: Option<String>,
+    pub screen: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub formulation: String,
+    pub no_forensic_picture: bool,
+    pub no_forensic_audio: bool,
+    pub output: Option<PathBuf>,
+    pub template: Option<String>,
+    pub folder_per_cinema: bool,
+    pub zip: bool,
+}
+
+fn source_of(
+    project: Option<&Path>,
+    dkdm: Option<&Path>,
+    cpl: Option<Uuid>,
+    config: &Path,
+    now: Timestamp,
+) -> anyhow::Result<kdms::Source> {
+    match (project, dkdm) {
+        (Some(_), Some(_)) => bail!("give either --project or --dkdm, not both"),
+        (None, None) => bail!("give --project <folder> or --dkdm <file>"),
+        (None, Some(d)) => {
+            let own = kdcp_pipeline::certs::load_or_create_decryption(config)?;
+            kdms::dkdm_source(d, &own, now)
+        }
+        (Some(p), None) => {
+            let cpls = kdms::project_cpls(p)?;
+            let pick = match cpl {
+                Some(id) => cpls
+                    .iter()
+                    .find(|c| c.id == id)
+                    .with_context(|| format!("no composition {id} in {}", p.display()))?,
+                None => {
+                    let mut enc = cpls.iter().filter(|c| c.encrypted);
+                    let first = enc.next().with_context(|| {
+                        format!(
+                            "{} has no encrypted DCP: make one with dcp.encrypted=true",
+                            p.display()
+                        )
+                    })?;
+                    if enc.next().is_some() {
+                        eprintln!(
+                            "note: several encrypted compositions found; using the newest (\"{}\"). Choose with --cpl.",
+                            first.title
+                        );
+                    }
+                    first
+                }
+            };
+            kdms::project_source(p, pick)
+        }
+    }
+}
+
+/// `kdcp kdm`: makes KDMs for certificates or cinema-database screens.
+pub fn kdm(a: KdmArgs) -> anyhow::Result<()> {
+    let config = kdcp_pipeline::certs::config_dir();
+    let now = Timestamp::now();
+    let source = source_of(a.project.as_deref(), a.dkdm.as_deref(), a.cpl, &config, now)?;
+    let mut recipients = Vec::new();
+    for c in &a.certs {
+        let pem = std::fs::read_to_string(c).with_context(|| format!("{}", c.display()))?;
+        let imp = import_certificate(&pem, std::time::SystemTime::now())
+            .map_err(|e| anyhow::anyhow!("{}: {e}", c.display()))?;
+        if let Some(e) = imp.errors.first() {
+            bail!("{}: {e}", c.display());
+        }
+        for w in &imp.warnings {
+            eprintln!("warning: {}: {w}", c.display());
+        }
+        let name = c
+            .file_stem()
+            .map_or_else(|| "screen".to_string(), |n| n.to_string_lossy().into());
+        recipients.push(kdms::Recipient {
+            cinema: "KDM".into(),
+            screen: name,
+            certificate: imp.leaf,
+            trusted_devices: Vec::new(),
+        });
+    }
+    if let Some(name) = &a.cinema {
+        let db = CinemaDb::load(&config)?;
+        let cinema = db
+            .cinemas
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .with_context(|| {
+                format!(
+                    "no cinema {name:?} in {}",
+                    config.join("cinemas.json").display()
+                )
+            })?;
+        for s in cinema.screens.iter().filter(|s| {
+            a.screen
+                .as_ref()
+                .is_none_or(|n| s.name.eq_ignore_ascii_case(n))
+        }) {
+            let cert = s.certificate().with_context(|| {
+                format!("{} / {} has no usable certificate", cinema.name, s.name)
+            })?;
+            recipients.push(kdms::Recipient {
+                cinema: cinema.name.clone(),
+                screen: s.name.clone(),
+                certificate: cert,
+                trusted_devices: s.trusted_devices.clone(),
+            });
+        }
+    }
+    if recipients.is_empty() {
+        bail!("no recipients: give --cert <file> (repeatable) or --cinema <name>");
+    }
+    let window = kdms::Window {
+        from: parse_when(&a.from, now)?,
+        to: parse_when(&a.to, now)?,
+    };
+    let signer = kdcp_pipeline::certs::load_or_create_signer(&config)?;
+    let files = kdms::make_kdms(
+        &source,
+        &recipients,
+        window,
+        kdms::Options {
+            formulation: parse_formulation(&a.formulation)?,
+            disable_forensic_picture: a.no_forensic_picture,
+            disable_forensic_audio: a.no_forensic_audio,
+        },
+        &signer,
+        now,
+    )?;
+    let single_file = files.len() == 1
+        && !a.zip
+        && a.output
+            .as_ref()
+            .is_some_and(|o| o.extension().is_some_and(|e| e == "xml"));
+    if single_file {
+        let out = a.output.as_ref().expect("checked");
+        std::fs::write(out, &files[0].xml)?;
+        println!("wrote {}", out.display());
+    } else {
+        let dir = a.output.clone().unwrap_or_else(|| PathBuf::from("."));
+        let written = output::write(
+            &dir,
+            &files,
+            &output::OutputOptions {
+                template: a.template.clone().unwrap_or_default(),
+                folder_per_cinema: a.folder_per_cinema,
+                zip_per_cinema: a.zip,
+            },
+        )?;
+        for p in written {
+            println!("wrote {}", p.display());
+        }
+    }
+    println!(
+        "{} KDM(s) for \"{}\", valid {} to {}",
+        files.len(),
+        source.title,
+        window.from,
+        window.to
+    );
+    Ok(())
+}
+
+/// `kdcp dkdm`: a DKDM for the project's encrypted composition, addressed to our own
+/// decryption certificate.
+pub fn dkdm(project: &Path, cpl: Option<Uuid>, output: &Path) -> anyhow::Result<()> {
+    let config = kdcp_pipeline::certs::config_dir();
+    let now = Timestamp::now();
+    let source = source_of(Some(project), None, cpl, &config, now)?;
+    let own = kdcp_pipeline::certs::load_or_create_decryption(&config)?;
+    let signer = kdcp_pipeline::certs::load_or_create_signer(&config)?;
+    let xml = kdms::make_dkdm(&source, own.chain.leaf(), &signer, now)?;
+    std::fs::write(output, xml)?;
+    println!("wrote {} (DKDM for \"{}\")", output.display(), source.title);
+    Ok(())
+}
+
+/// `kdcp certs init|show|export`
+pub fn certs(action: &str, output: Option<&Path>) -> anyhow::Result<()> {
+    let config = kdcp_pipeline::certs::config_dir();
+    match action {
+        "init" | "show" => {
+            let signer = kdcp_pipeline::certs::load_or_create_signer(&config)?;
+            let player = kdcp_pipeline::certs::load_or_create_decryption(&config)?;
+            println!("config folder: {}", config.display());
+            for (what, s) in [
+                ("signer (signs DCPs and KDMs)", &signer),
+                ("player (decrypts KDMs)", &player),
+            ] {
+                let l = s.chain.leaf();
+                println!("{what}:");
+                println!("  subject     {}", l.subject());
+                println!("  thumbprint  {}", l.thumbprint());
+            }
+            Ok(())
+        }
+        "export" => {
+            let player = kdcp_pipeline::certs::load_or_create_decryption(&config)?;
+            let pem = player.chain.leaf().to_pem();
+            match output {
+                Some(o) => {
+                    std::fs::write(o, pem)?;
+                    println!("wrote the player certificate to {}", o.display());
+                }
+                None => print!("{pem}"),
+            }
+            Ok(())
+        }
+        other => bail!("unknown action {other:?} (init, show, export)"),
+    }
+}

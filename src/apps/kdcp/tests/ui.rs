@@ -267,6 +267,8 @@ fn player_plays_an_encrypted_dcp_after_loading_a_kdm() {
             content_authenticator: None,
             disable_forensic_picture: false,
             disable_forensic_audio: false,
+            formulation: kdcp_kdm::Formulation::default(),
+            trusted_devices: &[],
         },
         &maker,
     )
