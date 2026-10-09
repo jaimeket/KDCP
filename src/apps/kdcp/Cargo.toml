@@ -21,3 +21,13 @@ anyhow.workspace = true
 
 [lints]
 workspace = true
+
+# `cargo bundle --release -p kdcp` builds KDCP.app with the KDCP icon (plan §2.5; regenerate the
+# icon set with `cargo xtask icons`).
+[package.metadata.bundle]
+name = "KDCP"
+identifier = "co.ketcom.kdcp"
+icon = ["../../assets/brand/generated/KDCP.icns"]
+category = "public.app-category.video"
+short_description = "Free, fast DCP suite: Editor, Player, Batch and KDM."
+copyright = "© Ketcom. MIT licence."

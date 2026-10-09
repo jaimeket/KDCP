@@ -5,10 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Developer tasks: cargo xtask ci."
+description = "Developer tasks: cargo xtask ci | icons."
 
 [dependencies]
 anyhow.workspace = true
+resvg.workspace = true
 
 [lints]
 workspace = true

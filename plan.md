@@ -155,9 +155,12 @@ the original; don't edit it. There are **two identities**, and they must not be 
   icons`) and never edit it by hand. It's for small in-UI uses (header glyph, toolbar,
   favicon-sized spots). On dark UI, recolour its fill to `#EFC041` or white at render time;
   it must never be black on black.
-- **Current state of the code (2026-10-08):** the Phase 0 shell still uses the Ketcom
-  `logo.svg` as the window icon and empty-state logo, and `logo-simple.svg` as the header
-  glyph. Switching these to the KDCP icon and mark is the first Phase 3 task.
+- **Current state of the code (2026-10-09):** switched.
+  - The window icon is `generated/icon-256.png`, the header glyph the tinted `kdcp-mark.svg`,
+    and empty states show `kdcp-icon.svg`.
+  - `KETCOM_LOGO_SVG` / `KETCOM_LOGO_SIMPLE_SVG` in `kdcp-ui::brand` are kept for About and
+    credits only.
+  - `apps/kdcp` has `[package.metadata.bundle]` pointing at `KDCP.icns`, for `cargo bundle`.
 
 **Brand palette:**
 
@@ -1036,7 +1039,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - [ ] `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
       (font embedded) into a timed-text MXF, or Interop XML + font. Burn-in rendering into the
       RGB image before XYZ conversion.
-- [ ] Branding switch (small, do first): copy `image/Icon Logo KDCP.svg` to
+- [x] Branding switch (small, do first; **done 2026-10-09**): copy `image/Icon Logo KDCP.svg` to
       `src/assets/brand/kdcp-icon.svg`. Add `xtask icons` (§2.5 pipeline) to generate
       `kdcp-mark.svg`, the `.iconset`/`KDCP.icns` and the 256 px window icon.
   - In `kdcp-ui::brand`: the window icon comes from `kdcp-icon.svg` (Apple grid), the header

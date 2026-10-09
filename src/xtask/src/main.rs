@@ -1,6 +1,9 @@
 //! Developer tasks. Run from `src/` as `cargo xtask <task>`.
 //!
 //! - `ci`: format check, clippy with warnings denied, and the full test suite.
+//! - `icons`: generates the app icon set from `assets/brand/kdcp-icon.svg` (plan §2.5).
+
+mod icons;
 
 use std::process::Command;
 
@@ -10,8 +13,11 @@ fn main() -> anyhow::Result<()> {
     let task = std::env::args().nth(1);
     match task.as_deref() {
         Some("ci") => ci(),
+        Some("icons") => icons::run(),
         _ => {
-            eprintln!("usage: cargo xtask <task>\n\ntasks:\n  ci    fmt check, clippy, tests");
+            eprintln!(
+                "usage: cargo xtask <task>\n\ntasks:\n  ci     fmt check, clippy, tests\n  icons  regenerate assets/brand/generated and kdcp-mark.svg"
+            );
             bail!("unknown or missing task")
         }
     }

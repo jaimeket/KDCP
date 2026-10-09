@@ -12,7 +12,7 @@ pub fn header_bar(ui: &mut egui::Ui, ctx: &AppContext, active: ModeId) -> Option
 
     ui.horizontal_centered(|ui| {
         ui.add_space(12.0);
-        ui.add(egui::Image::new(&ctx.brand.mark).fit_to_exact_size(vec2(17.0, 20.0)));
+        ui.add(egui::Image::new(&ctx.brand.mark).fit_to_exact_size(vec2(20.0, 20.0)));
         ui.add_space(2.0);
         ui.label(
             RichText::new("KDCP")

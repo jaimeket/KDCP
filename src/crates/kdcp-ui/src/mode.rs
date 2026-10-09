@@ -74,14 +74,14 @@ pub trait Mode {
     }
 }
 
-/// A placeholder body used by modes that are not built yet: faded logo plus a caption.
+/// A placeholder body used by modes that are not built yet: faded KDCP icon plus a caption.
 pub fn empty_state(ui: &mut egui::Ui, ctx: &AppContext, title: &str, caption: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 2.0 - 120.0).max(24.0));
-        let logo = egui::Image::new(&ctx.brand.logo)
+        let icon = egui::Image::new(&ctx.brand.icon)
             .fit_to_exact_size(egui::vec2(96.0, 96.0))
             .tint(egui::Color32::from_white_alpha(70));
-        ui.add(logo);
+        ui.add(icon);
         ui.add_space(16.0);
         ui.label(
             egui::RichText::new(title)

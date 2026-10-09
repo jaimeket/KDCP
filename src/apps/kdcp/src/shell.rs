@@ -12,7 +12,7 @@ pub fn run(initial: ModeId) -> anyhow::Result<()> {
         .with_title("KDCP")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
-    if let Some((rgba, width, height)) = brand::app_icon_rgba(256) {
+    if let Some((rgba, width, height)) = brand::app_icon_rgba() {
         viewport = viewport.with_icon(Arc::new(egui::IconData {
             rgba,
             width,
