@@ -5,10 +5,20 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Film/project model: content, DCP settings, serialization, undo."
+description = "The KDCP project model: the Film, its content and settings, the timeline and reels."
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-image.workspace = true
+kdcp-audio.workspace = true
+kdcp-dcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

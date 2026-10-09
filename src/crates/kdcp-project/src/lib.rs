@@ -1,1 +1,747 @@
-//! Film/project model: content, DCP settings, serialization, undo.
+//! The KDCP project model (plan §5.5, §7.1): a [`Film`] holds its content list, per-content
+//! video/audio/timing settings and the whole-DCP settings. A project is a folder with
+//! `project.kdcp` (JSON) and, when encrypted, `keys.kdcp`.
+//!
+//! - Every struct uses `#[serde(default)]`, so older and newer files load (unknown fields are
+//!   ignored, missing ones take defaults). `schema_version` plus [`migrate`] handle real
+//!   format changes.
+//! - This crate has no FFmpeg dependency: what an examine job learns about a file is stored as
+//!   plain data ([`Examined`]), filled in by the pipeline or the CLI.
+//! - [`playlist`] lays the content on the DCP timeline (frame-rate changes, gaps, reels).
+//! - [`set`] edits any field by a dotted path (`kdcp set`).
+
+pub mod keys;
+pub mod playlist;
+pub mod set;
+
+use std::path::{Path, PathBuf};
+
+use kdcp_audio::ChannelMap;
+use kdcp_core::{FrameRate, Rational, Uuid};
+use kdcp_dcp::Standard;
+use kdcp_dcp::cpl::ContentKind;
+use kdcp_image::Crop;
+use kdcp_image::colour::ColourConversion;
+use kdcp_image::fit::FitMode;
+use serde::{Deserialize, Serialize};
+
+/// The `project.kdcp` format version this build writes.
+pub const SCHEMA_VERSION: u32 = 1;
+/// Project file name inside the project folder.
+pub const PROJECT_FILE: &str = "project.kdcp";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}: {1}")]
+    Io(PathBuf, std::io::Error),
+    #[error("{0}: not a valid project file: {1}")]
+    Parse(PathBuf, serde_json::Error),
+    #[error(
+        "{0} was written by a newer KDCP (schema {1}, this build reads up to {SCHEMA_VERSION})"
+    )]
+    TooNew(PathBuf, u32),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Everything about one DCP being made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Film {
+    pub schema_version: u32,
+    /// The film's name; also the ISDCF title when `dcp.use_isdcf_name` is on.
+    pub name: String,
+    pub dcp: DcpSettings,
+    pub audio: AudioOutput,
+    pub isdcf: IsdcfMetadata,
+    pub metadata: DcpMetadata,
+    pub markers: Markers,
+    pub content: Vec<Content>,
+    /// Output folder; `None` means `<project>/<DCP name>/`.
+    pub output: Option<PathBuf>,
+}
+
+impl Default for Film {
+    fn default() -> Self {
+        Film {
+            schema_version: SCHEMA_VERSION,
+            name: "Untitled".into(),
+            dcp: DcpSettings::default(),
+            audio: AudioOutput::default(),
+            isdcf: IsdcfMetadata::default(),
+            metadata: DcpMetadata::default(),
+            markers: Markers::default(),
+            content: Vec::new(),
+            output: None,
+        }
+    }
+}
+
+/// DCP container (aspect ratio of the picture area).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Container {
+    /// 1.85:1 (1998×1080 / 3996×2160).
+    #[default]
+    Flat,
+    /// 2.39:1 (2048×858 / 4096×1716).
+    Scope,
+    /// 1.90:1 full container (2048×1080 / 4096×2160).
+    Full,
+}
+
+impl Container {
+    pub fn size(self, resolution: Resolution) -> (u32, u32) {
+        let (w, h) = match self {
+            Container::Flat => (1998, 1080),
+            Container::Scope => (2048, 858),
+            Container::Full => (2048, 1080),
+        };
+        match resolution {
+            Resolution::TwoK => (w, h),
+            Resolution::FourK => (w * 2, h * 2),
+        }
+    }
+
+    /// The ISDCF aspect field: `F`, `S` or `C`.
+    pub fn isdcf(self) -> &'static str {
+        match self {
+            Container::Flat => "F",
+            Container::Scope => "S",
+            Container::Full => "C",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    #[default]
+    #[serde(rename = "2k", alias = "2K")]
+    TwoK,
+    #[serde(rename = "4k", alias = "4K")]
+    FourK,
+}
+
+/// How the DCP is split into reels (DCP-o-matic's options).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum ReelMode {
+    #[default]
+    Single,
+    /// One reel per content item (gaps between content join the following reel).
+    ByContent,
+    /// Reels of at most this many bytes of picture essence (estimated from the bandwidth).
+    ByLength { gigabytes: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DcpSettings {
+    pub use_isdcf_name: bool,
+    pub content_kind: ContentKind,
+    pub standard: Standard,
+    pub container: Container,
+    pub resolution: Resolution,
+    /// DCP frame rate; `None` picks the best rate for the content ([`Film::frame_rate`]).
+    pub frame_rate: Option<FrameRate>,
+    /// JPEG2000 bandwidth in Mbit/s (DCI maximum 250).
+    pub bandwidth_mbps: u32,
+    pub encrypted: bool,
+    pub reels: ReelMode,
+    /// Sign the CPL and PKL (XMLDSig) with the KDCP signer certificate chain.
+    pub signed: bool,
+    /// JPEG2000 encoder name (`native` or `openjpeg`; see `kdcp_j2k::EncoderKind`).
+    pub encoder: String,
+}
+
+impl Default for DcpSettings {
+    fn default() -> Self {
+        DcpSettings {
+            use_isdcf_name: true,
+            content_kind: ContentKind::Feature,
+            standard: Standard::Smpte,
+            container: Container::Flat,
+            resolution: Resolution::TwoK,
+            frame_rate: None,
+            bandwidth_mbps: 150,
+            encrypted: false,
+            reels: ReelMode::Single,
+            signed: true,
+            encoder: "native".into(),
+        }
+    }
+}
+
+/// DCP sound output.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioOutput {
+    /// Channels in the sound MXF: 2, 6, 8, 10, 12, 14 or 16.
+    pub channels: u16,
+    /// 48000 or 96000.
+    pub sample_rate: u32,
+    /// RFC 5646 language of the main sound (also the MCA label language).
+    pub language: String,
+}
+
+impl Default for AudioOutput {
+    fn default() -> Self {
+        AudioOutput {
+            channels: 6,
+            sample_rate: 48_000,
+            language: "en".into(),
+        }
+    }
+}
+
+/// ISDCF naming fields (the "Details…" dialog).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IsdcfMetadata {
+    pub content_version: u32,
+    /// Two-letter ISDCF audio language code, e.g. `EN`.
+    pub audio_language: String,
+    /// Subtitle language, or `XX` for none.
+    pub subtitle_language: String,
+    pub territory: String,
+    pub rating: Option<String>,
+    pub studio: String,
+    pub facility: String,
+    pub temp_version: bool,
+    pub pre_release: bool,
+    pub red_band: bool,
+    pub chain: Option<String>,
+    pub two_d_version_of_three_d: bool,
+    /// `OV` or `VF`.
+    pub package: String,
+}
+
+impl Default for IsdcfMetadata {
+    fn default() -> Self {
+        IsdcfMetadata {
+            content_version: 1,
+            audio_language: "EN".into(),
+            subtitle_language: "XX".into(),
+            territory: "US".into(),
+            rating: None,
+            studio: "KET".into(),
+            facility: "KET".into(),
+            temp_version: false,
+            pre_release: false,
+            red_band: false,
+            chain: None,
+            two_d_version_of_three_d: false,
+            package: "OV".into(),
+        }
+    }
+}
+
+/// A content rating: agency URI and label.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rating {
+    pub agency: String,
+    pub label: String,
+}
+
+/// CPL metadata (the DCP tab's "Metadata…" dialog).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DcpMetadata {
+    pub issuer: String,
+    pub creator: String,
+    pub distributor: Option<String>,
+    pub facility: Option<String>,
+    pub chain: Option<String>,
+    pub release_territory: String,
+    pub version_number: u32,
+    pub ratings: Vec<Rating>,
+}
+
+impl Default for DcpMetadata {
+    fn default() -> Self {
+        DcpMetadata {
+            issuer: "KDCP".into(),
+            creator: "KDCP".into(),
+            distributor: None,
+            facility: None,
+            chain: None,
+            release_territory: "US".into(),
+            version_number: 1,
+            ratings: Vec::new(),
+        }
+    }
+}
+
+/// CPL markers, as frame offsets from the start of the DCP. FFOC and LFOC are always written
+/// (offset 1 and the last frame) unless set here. Features also need FFEC and FFMC (Bv2.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Markers {
+    pub ffoc: Option<u64>,
+    pub lfoc: Option<u64>,
+    pub fftc: Option<u64>,
+    pub lftc: Option<u64>,
+    pub ffoi: Option<u64>,
+    pub lfoi: Option<u64>,
+    /// First frame of end credits.
+    pub ffec: Option<u64>,
+    pub lfec: Option<u64>,
+    /// First frame of moving credits.
+    pub ffmc: Option<u64>,
+    pub lfmc: Option<u64>,
+}
+
+impl Markers {
+    /// (label, offset) for every marker that is set, in CPL label order.
+    pub fn set_markers(&self) -> Vec<(&'static str, u64)> {
+        [
+            ("FFOC", self.ffoc),
+            ("LFOC", self.lfoc),
+            ("FFTC", self.fftc),
+            ("LFTC", self.lftc),
+            ("FFOI", self.ffoi),
+            ("LFOI", self.lfoi),
+            ("FFEC", self.ffec),
+            ("LFEC", self.lfec),
+            ("FFMC", self.ffmc),
+            ("LFMC", self.lfmc),
+        ]
+        .into_iter()
+        .filter_map(|(l, o)| o.map(|o| (l, o)))
+        .collect()
+    }
+}
+
+/// One piece of content on the timeline.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Content {
+    pub id: Uuid,
+    /// The media file, image-sequence folder or still image.
+    pub path: PathBuf,
+    /// What the examine job found; `None` until examined.
+    pub examined: Option<Examined>,
+    pub video: VideoSettings,
+    pub audio: AudioSettings,
+    pub timing: Timing,
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        Content {
+            id: Uuid::nil(),
+            path: PathBuf::new(),
+            examined: None,
+            video: VideoSettings::default(),
+            audio: AudioSettings::default(),
+            timing: Timing::default(),
+        }
+    }
+}
+
+impl Content {
+    /// New content for `path`, with a fresh id. Examine it before making a DCP.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Content {
+            id: Uuid::new_v4(),
+            path: path.into(),
+            ..Content::default()
+        }
+    }
+
+    /// Applies what an examine found and the defaults that follow from it (audio mapping).
+    pub fn set_examined(&mut self, examined: Examined, dcp_channels: u16) {
+        if let Some(a) = examined.audio.get(self.audio.stream) {
+            if self.audio.mapping.inputs() != a.channels as usize
+                || self.audio.mapping.outputs() != dcp_channels as usize
+            {
+                self.audio.mapping =
+                    ChannelMap::default_for(a.channels as usize, dcp_channels as usize);
+            }
+        }
+        self.examined = Some(examined);
+    }
+
+    pub fn has_video(&self) -> bool {
+        self.video.use_video && self.examined.as_ref().is_some_and(|e| e.video.is_some())
+    }
+
+    pub fn has_audio(&self) -> bool {
+        self.audio.use_audio
+            && self
+                .examined
+                .as_ref()
+                .is_some_and(|e| e.audio.get(self.audio.stream).is_some())
+    }
+
+    /// The content's own frame rate (the override if set).
+    pub fn frame_rate(&self) -> Option<Rational> {
+        self.video
+            .frame_rate_override
+            .or_else(|| self.examined.as_ref()?.video.as_ref().map(|v| v.frame_rate))
+    }
+}
+
+/// What examining a file learns (a serde copy of `kdcp_media::MediaInfo`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Examined {
+    pub kind: ContentType,
+    pub format: String,
+    pub duration_seconds: Option<f64>,
+    pub video: Option<ExaminedVideo>,
+    pub audio: Vec<ExaminedAudio>,
+}
+
+impl Default for Examined {
+    fn default() -> Self {
+        Examined {
+            kind: ContentType::Movie,
+            format: String::new(),
+            duration_seconds: None,
+            video: None,
+            audio: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentType {
+    /// A video (and/or audio) file decoded with FFmpeg.
+    #[default]
+    Movie,
+    /// A folder of numbered images.
+    ImageSequence,
+    /// A single image shown for `timing.still_length` frames.
+    Still,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExaminedVideo {
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: Rational,
+    pub sample_aspect: Rational,
+    /// Frame count (from the container, or duration × rate).
+    pub frames: u64,
+    pub colour_space: String,
+    pub full_range: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExaminedAudio {
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub layout: String,
+    /// Integrated loudness (LUFS) if measured.
+    pub lufs: Option<f64>,
+    pub peak_dbfs: Option<f64>,
+}
+
+/// The content's Video tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoSettings {
+    pub use_video: bool,
+    pub crop: Crop,
+    /// Fit/Fill/Custom %/Stretch (plan §7.3).
+    pub fit: FitMode,
+    /// Position offsets, −100 to +100 percent.
+    pub offset_x: f64,
+    pub offset_y: f64,
+    /// Overrides the file's sample aspect ratio (e.g. 2.0 for anamorphic).
+    pub sample_aspect_override: Option<f64>,
+    pub colour: ColourConversion,
+    /// Fade in/out lengths in content frames.
+    pub fade_in: u64,
+    pub fade_out: u64,
+    /// Fixes a mis-detected source frame rate.
+    pub frame_rate_override: Option<Rational>,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        VideoSettings {
+            use_video: true,
+            crop: Crop::default(),
+            fit: FitMode::Fit,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            sample_aspect_override: None,
+            colour: ColourConversion::REC709,
+            fade_in: 0,
+            fade_out: 0,
+            frame_rate_override: None,
+        }
+    }
+}
+
+/// The content's Audio tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub use_audio: bool,
+    /// Which audio stream of the file (0 = first).
+    pub stream: usize,
+    pub gain_db: f32,
+    /// Positive delays the audio, negative advances it.
+    pub delay_ms: i32,
+    /// Input channels × DCP channels gain matrix.
+    pub mapping: ChannelMap,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        AudioSettings {
+            use_audio: true,
+            stream: 0,
+            gain_db: 0.0,
+            delay_ms: 0,
+            mapping: ChannelMap::silent(0, 0),
+        }
+    }
+}
+
+/// The content's Timing tab. Positions are DCP frames; trims are content frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timing {
+    /// Start on the DCP timeline (DCP frames). `None` places it after the previous content.
+    pub position: Option<u64>,
+    pub trim_start: u64,
+    pub trim_end: u64,
+    /// Length of a still image, in DCP frames (default 10 s).
+    pub still_length: Option<u64>,
+}
+
+impl Film {
+    pub fn new(name: impl Into<String>) -> Self {
+        Film {
+            name: name.into(),
+            ..Film::default()
+        }
+    }
+
+    /// The DCP frame rate: the setting, or the best rate for the first video content.
+    pub fn frame_rate(&self) -> FrameRate {
+        self.dcp.frame_rate.unwrap_or_else(|| {
+            self.content
+                .iter()
+                .filter(|c| c.has_video())
+                .find_map(|c| c.frame_rate())
+                .map_or(FrameRate::FPS_24, FrameRate::best_for)
+        })
+    }
+
+    /// Container size in pixels.
+    pub fn container_size(&self) -> (u32, u32) {
+        self.dcp.container.size(self.dcp.resolution)
+    }
+
+    /// The ISDCF name built from the film's settings (or the plain name when ISDCF naming is
+    /// off). `date` is `YYYYMMDD`.
+    pub fn dcp_name(&self, date: &str) -> String {
+        if !self.dcp.use_isdcf_name {
+            return self.name.clone();
+        }
+        self.isdcf_name(date).build()
+    }
+
+    pub fn isdcf_name(&self, date: &str) -> kdcp_dcp::naming::IsdcfName {
+        let i = &self.isdcf;
+        let mut modifiers = Vec::new();
+        if i.temp_version {
+            modifiers.push("Temp".into());
+        }
+        if i.pre_release {
+            modifiers.push("Pre".into());
+        }
+        if i.red_band {
+            modifiers.push("RedBand".into());
+        }
+        if let Some(c) = &i.chain {
+            modifiers.push(c.clone());
+        }
+        if i.two_d_version_of_three_d {
+            modifiers.push("2D".into());
+        }
+        let fps = self.frame_rate().fps();
+        if fps != 24 {
+            modifiers.push(fps.to_string());
+        }
+        let audio = match self.audio.channels {
+            1 => "10",
+            2 => "20",
+            6 => "51",
+            8 => "71",
+            _ => "51",
+        };
+        kdcp_dcp::naming::IsdcfName {
+            title: self.name.clone(),
+            content_type: isdcf_content_type(self.dcp.content_kind).into(),
+            version: i.content_version,
+            modifiers,
+            aspect: self.dcp.container.isdcf().into(),
+            image_aspect: None,
+            audio_language: i.audio_language.clone(),
+            subtitle_language: i.subtitle_language.clone(),
+            territory: i.territory.clone(),
+            rating: i.rating.clone(),
+            audio: audio.into(),
+            audio_extras: Vec::new(),
+            resolution: match self.dcp.resolution {
+                Resolution::TwoK => "2K".into(),
+                Resolution::FourK => "4K".into(),
+            },
+            studio: i.studio.clone(),
+            date: date.into(),
+            facility: i.facility.clone(),
+            standard: match self.dcp.standard {
+                Standard::Smpte => "SMPTE".into(),
+                Standard::Interop => "IOP".into(),
+            },
+            package: i.package.clone(),
+        }
+    }
+
+    /// Loads `project.kdcp` from a project folder (or a direct path to the file).
+    pub fn load(path: &Path) -> Result<Film> {
+        let file = project_file(path);
+        let text = std::fs::read_to_string(&file).map_err(|e| Error::Io(file.clone(), e))?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| Error::Parse(file.clone(), e))?;
+        let version = value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1) as u32;
+        if version > SCHEMA_VERSION {
+            return Err(Error::TooNew(file, version));
+        }
+        migrate(&mut value, version);
+        let mut film: Film =
+            serde_json::from_value(value).map_err(|e| Error::Parse(file.clone(), e))?;
+        film.schema_version = SCHEMA_VERSION;
+        Ok(film)
+    }
+
+    /// Writes `project.kdcp` into the project folder (atomically: temp file + rename).
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Io(dir.into(), e))?;
+        let file = dir.join(PROJECT_FILE);
+        let tmp = dir.join(format!("{PROJECT_FILE}.tmp"));
+        let json = serde_json::to_string_pretty(self).expect("Film serialises");
+        std::fs::write(&tmp, json + "\n").map_err(|e| Error::Io(tmp.clone(), e))?;
+        std::fs::rename(&tmp, &file).map_err(|e| Error::Io(file, e))
+    }
+
+    /// The film's settings without its content: a template.
+    pub fn to_template(&self) -> Film {
+        Film {
+            content: Vec::new(),
+            output: None,
+            ..self.clone()
+        }
+    }
+
+    /// A new film from a template, named `name`.
+    pub fn from_template(template: &Film, name: impl Into<String>) -> Film {
+        Film {
+            name: name.into(),
+            ..template.to_template()
+        }
+    }
+}
+
+/// `project.kdcp` inside `path` if it is a folder, else `path` itself.
+pub fn project_file(path: &Path) -> PathBuf {
+    if path.is_dir() || path.extension().is_none() {
+        path.join(PROJECT_FILE)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Upgrades a project file's JSON from `from_version` to [`SCHEMA_VERSION`]. Schema 1 is the
+/// first, so there is nothing to do yet; add a step per version bump here.
+pub fn migrate(_value: &mut serde_json::Value, from_version: u32) {
+    debug_assert!(from_version <= SCHEMA_VERSION);
+}
+
+/// ISDCF content-type code for a CPL content kind.
+pub fn isdcf_content_type(kind: ContentKind) -> &'static str {
+    match kind {
+        ContentKind::Feature => "FTR",
+        ContentKind::Trailer => "TLR",
+        ContentKind::Teaser => "TSR",
+        ContentKind::Test => "TST",
+        ContentKind::Advertisement => "ADV",
+        ContentKind::Short => "SHR",
+        ContentKind::Transitional => "XSN",
+        ContentKind::Rating => "RTG",
+        ContentKind::Policy => "POL",
+        ContentKind::Psa => "PSA",
+        ContentKind::Episode => "EPS",
+        ContentKind::Promo => "PRO",
+        ContentKind::Clip => "CLP",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_tolerates_missing_and_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut film = Film::new("My Film");
+        film.dcp.container = Container::Scope;
+        film.markers.ffec = Some(100);
+        film.content.push(Content::new("/media/a.mov"));
+        film.save(dir.path()).unwrap();
+        assert_eq!(Film::load(dir.path()).unwrap(), film);
+
+        std::fs::write(
+            dir.path().join(PROJECT_FILE),
+            r#"{"schema_version":1,"name":"Old","future_field":42,"dcp":{"container":"scope"}}"#,
+        )
+        .unwrap();
+        let old = Film::load(dir.path()).unwrap();
+        assert_eq!(old.name, "Old");
+        assert_eq!(old.dcp.container, Container::Scope);
+        assert_eq!(old.dcp.bandwidth_mbps, 150);
+    }
+
+    #[test]
+    fn refuses_newer_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROJECT_FILE), r#"{"schema_version":99}"#).unwrap();
+        assert!(matches!(Film::load(dir.path()), Err(Error::TooNew(_, 99))));
+    }
+
+    #[test]
+    fn isdcf_name_follows_settings() {
+        let mut film = Film::new("Tears of Steel");
+        film.dcp.container = Container::Scope;
+        film.isdcf.rating = Some("NR".into());
+        assert_eq!(
+            film.dcp_name("20261009"),
+            "TEARS-OF-STEEL_FTR-1_S_EN-XX_US-NR_51_2K_KET_20261009_KET_SMPTE_OV"
+        );
+        film.dcp.use_isdcf_name = false;
+        assert_eq!(film.dcp_name("20261009"), "Tears of Steel");
+    }
+
+    #[test]
+    fn template_drops_content() {
+        let mut film = Film::new("A");
+        film.dcp.resolution = Resolution::FourK;
+        film.content.push(Content::new("x.mov"));
+        let t = Film::from_template(&film, "B");
+        assert_eq!((t.name.as_str(), t.content.len()), ("B", 0));
+        assert_eq!(t.dcp.resolution, Resolution::FourK);
+    }
+}

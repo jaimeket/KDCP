@@ -2648,7 +2648,15 @@ dependencies = [
 name = "kdcp-project"
 version = "0.1.0"
 dependencies = [
+ "kdcp-audio",
  "kdcp-core",
+ "kdcp-dcp",
+ "kdcp-image",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
