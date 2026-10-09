@@ -1,11 +1,14 @@
 //! The contract between the app shell (`apps/kdcp`) and the four mode crates.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use kdcp_core::Uuid;
+use kdcp_engine::{EngineClient, JobId, JobStatus};
 
 use crate::Tokens;
 use crate::brand::BrandTextures;
+use crate::config::Preferences;
 
 /// The four app modes, in header-tab order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,17 +48,46 @@ pub enum NavRequest {
     SwitchTo(ModeId),
     OpenProject(PathBuf),
     OpenDcp(Vec<PathBuf>),
-    MakeKdms { project: PathBuf, cpl: Uuid },
+    MakeKdms {
+        project: PathBuf,
+        cpl: Uuid,
+    },
+    /// Show a job (switches to Batch mode, which lists every job).
+    ShowJob(JobId),
 }
 
 /// State shared by every mode, owned by the shell.
-///
-/// Phase 4 adds the engine handle (`Arc<dyn EngineClient>`) and the config here.
 pub struct AppContext {
     pub tokens: Tokens,
     pub brand: BrandTextures,
     /// Navigation requests queued this frame; the shell drains and routes them.
     pub nav: Vec<NavRequest>,
+    /// The one engine every mode submits to.
+    pub engine: Arc<dyn EngineClient>,
+    /// The engine's jobs, refreshed by the shell from engine events each frame.
+    pub jobs: Vec<JobStatus>,
+    pub prefs: Preferences,
+    /// Set when a mode changed `prefs`; the shell saves them.
+    pub prefs_dirty: bool,
+    pub config_dir: PathBuf,
+    /// Log lines for the log viewer (newest last).
+    pub log: Vec<String>,
+}
+
+impl AppContext {
+    /// Adds a line to the log viewer (and the tracing log).
+    pub fn log(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        tracing::info!("{line}");
+        self.log.push(line);
+        if self.log.len() > 2000 {
+            self.log.drain(..500);
+        }
+    }
+
+    pub fn job(&self, id: JobId) -> Option<&JobStatus> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
 }
 
 /// One app mode. Each mode crate exports exactly one type implementing this.

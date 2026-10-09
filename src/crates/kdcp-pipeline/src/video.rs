@@ -118,14 +118,7 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
             let c = &film.content[p.content];
             let v = &c.video;
             let ex = c.examined.as_ref()?.video.as_ref()?;
-            let sar = v
-                .sample_aspect_override
-                .unwrap_or_else(|| ex.sample_aspect.to_f64());
-            let mut fit = FitParams::new((0, 0), container, v.fit);
-            fit.sample_aspect = sar;
-            fit.offset_x = v.offset_x;
-            fit.offset_y = v.offset_y;
-            let settings = FrameSettings { crop: v.crop, fit };
+            let (settings, sar) = frame_settings(c, container)?;
             let image_settings =
                 serde_json::to_vec(&(v.crop, v.fit, v.offset_x, v.offset_y, sar, v.colour))
                     .expect("settings serialise");
@@ -181,8 +174,38 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
     })
 }
 
+/// The image settings of a video content item in a `container` (and its sample aspect).
+pub(crate) fn frame_settings(
+    c: &kdcp_project::Content,
+    container: (u32, u32),
+) -> Option<(FrameSettings, f64)> {
+    let v = &c.video;
+    let ex = c.examined.as_ref()?.video.as_ref()?;
+    let sar = v
+        .sample_aspect_override
+        .unwrap_or_else(|| ex.sample_aspect.to_f64());
+    let mut fit = FitParams::new((0, 0), container, v.fit);
+    fit.sample_aspect = sar;
+    fit.offset_x = v.offset_x;
+    fit.offset_y = v.offset_y;
+    Some((FrameSettings { crop: v.crop, fit }, sar))
+}
+
+/// Brightness for frame `k` of `used` frames with fades of `fade_in`/`fade_out` frames.
+pub(crate) fn fade_factor(k: u64, used: u64, fade_in: u64, fade_out: u64) -> f32 {
+    let mut fade = 1.0f32;
+    if fade_in > 0 {
+        fade = fade.min(k as f32 / fade_in as f32);
+    }
+    if fade_out > 0 {
+        let left = used.saturating_sub(k + 1);
+        fade = fade.min(left as f32 / fade_out as f32);
+    }
+    fade.clamp(0.0, 1.0)
+}
+
 /// A content item's video decoder, positioned by frame number.
-enum Reader {
+pub(crate) enum Reader {
     Still(Arc<Rgb16Image>),
     Stream {
         src: Box<dyn MediaSource>,
@@ -194,7 +217,7 @@ enum Reader {
 }
 
 impl Reader {
-    fn open(film: &Film, piece: &Piece) -> anyhow::Result<Reader> {
+    pub(crate) fn open(film: &Film, piece: &Piece) -> anyhow::Result<Reader> {
         let c = &film.content[piece.content];
         let ex = c.examined.as_ref().context("content not examined")?;
         let rate = ex
@@ -227,7 +250,7 @@ impl Reader {
     }
 
     /// Content frame `n` (from the file's start).
-    fn frame(&mut self, n: u64) -> anyhow::Result<Arc<Rgb16Image>> {
+    pub(crate) fn frame(&mut self, n: u64) -> anyhow::Result<Arc<Rgb16Image>> {
         let Reader::Stream {
             src,
             fps,
@@ -289,16 +312,12 @@ fn decode_all(
             Some((piece, frame)) => {
                 let pi = piece_index(piece);
                 let pv = piece_video[pi].as_ref().expect("video piece");
-                let k = frame - piece.trim_start; // frame within the used range
-                let mut fade = 1.0f32;
-                if pv.fade_in > 0 {
-                    fade = fade.min(k as f32 / pv.fade_in as f32);
-                }
-                if pv.fade_out > 0 {
-                    let left = pv.used_frames.saturating_sub(k + 1);
-                    fade = fade.min(left as f32 / pv.fade_out as f32);
-                }
-                let fade = fade.clamp(0.0, 1.0);
+                let fade = fade_factor(
+                    frame - piece.trim_start,
+                    pv.used_frames,
+                    pv.fade_in,
+                    pv.fade_out,
+                );
                 let mut h = pv.key_base.clone();
                 h.update(&frame.to_le_bytes());
                 h.update(&fade.to_bits().to_le_bytes());

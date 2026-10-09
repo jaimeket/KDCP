@@ -18,6 +18,7 @@ pub mod cache;
 pub mod certs;
 pub mod examine;
 mod make;
+pub mod preview;
 mod text;
 mod video;
 

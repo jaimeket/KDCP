@@ -8,8 +8,21 @@ publish = false
 description = "KDCP Editor mode."
 
 [dependencies]
+kdcp-core.workspace = true
 kdcp-ui.workspace = true
+kdcp-engine.workspace = true
+kdcp-project.workspace = true
+kdcp-pipeline.workspace = true
+kdcp-image.workspace = true
+kdcp-audio.workspace = true
+kdcp-dcp.workspace = true
+kdcp-subs.workspace = true
+crossbeam-channel.workspace = true
 egui.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

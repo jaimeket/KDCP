@@ -72,8 +72,10 @@ pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 pub struct BrandTextures {
     /// The KDCP mark in the accent colour, for the header bar.
     pub mark: TextureHandle,
-    /// The KDCP app icon, for empty states.
+    /// The KDCP app icon, for empty states and About.
     pub icon: TextureHandle,
+    /// Ketcom's logo: creator credit in About only.
+    pub ketcom: TextureHandle,
 }
 
 impl BrandTextures {
@@ -81,9 +83,11 @@ impl BrandTextures {
         // Rendered at 4× the largest on-screen size so they stay crisp on Retina displays.
         let mark = kdcp_mark(tint, 128).expect("bundled kdcp-mark.svg parses");
         let icon = rasterize(KDCP_ICON_SVG, 512).expect("bundled kdcp-icon.svg parses");
+        let ketcom = rasterize(KETCOM_LOGO_SVG, 256).expect("bundled logo.svg parses");
         BrandTextures {
             mark: ctx.load_texture("kdcp-mark", mark, TextureOptions::LINEAR),
             icon: ctx.load_texture("kdcp-icon", icon, TextureOptions::LINEAR),
+            ketcom: ctx.load_texture("ketcom-logo", ketcom, TextureOptions::LINEAR),
         }
     }
 }

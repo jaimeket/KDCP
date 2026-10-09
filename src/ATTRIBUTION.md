@@ -55,7 +55,13 @@ Google Corporation (Reserved Font Arimo, Tinos and Cousine), Copyright (c) 2012 
 (Reserved Font Name Liberation). The full licence is in
 `assets/fonts/LiberationSans-LICENSE.txt`.
 
+## Inter 4.1 and JetBrains Mono 2.304 (SIL Open Font License 1.1)
+`assets/fonts/Inter-{Regular,SemiBold}.ttf` (https://github.com/rsms/inter, Copyright (c) 2016
+The Inter Project Authors) and `assets/fonts/JetBrainsMono-Regular.ttf`
+(https://github.com/JetBrains/JetBrainsMono, Copyright 2020 The JetBrains Mono Project
+Authors). The UI fonts. Licences: `assets/fonts/Inter-LICENSE.txt`,
+`assets/fonts/JetBrainsMono-LICENSE.txt`.
+
 ## Planned bundled components (added when they land)
-- Inter and JetBrains Mono fonts (SIL Open Font License 1.1)
 - FFmpeg libraries (LGPL 2.1+, dynamically linked)
 - OpenJPEG (BSD 2-Clause)

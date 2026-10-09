@@ -4,23 +4,55 @@ use egui::{Align, Layout, RichText, Sense, Stroke, vec2};
 
 use crate::{AppContext, ModeId};
 
-/// Draws the header contents into `ui` (the caller supplies the panel). Returns the mode the
-/// user picked this frame, if any.
-pub fn header_bar(ui: &mut egui::Ui, ctx: &AppContext, active: ModeId) -> Option<ModeId> {
-    let t = &ctx.tokens;
-    let mut picked = None;
+/// What the user asked for in the header this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeaderAction {
+    pub mode: Option<ModeId>,
+    pub about: bool,
+    pub preferences: bool,
+    pub log: bool,
+    pub quit: bool,
+}
+
+/// Draws the header contents into `ui` (the caller supplies the panel).
+pub fn header_bar(ui: &mut egui::Ui, ctx: &mut AppContext, active: ModeId) -> HeaderAction {
+    let t = ctx.tokens;
+    let mut action = HeaderAction::default();
 
     ui.horizontal_centered(|ui| {
         ui.add_space(12.0);
-        ui.add(egui::Image::new(&ctx.brand.mark).fit_to_exact_size(vec2(20.0, 20.0)));
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new("KDCP")
-                .strong()
-                .size(15.0)
-                .color(t.text_strong),
-        );
+        // The logo and wordmark open the app menu (About, Preferences, Log, Quit).
+        let resp = ui
+            .horizontal(|ui| {
+                ui.add(egui::Image::new(&ctx.brand.mark).fit_to_exact_size(vec2(20.0, 20.0)));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("KDCP")
+                        .family(crate::fonts::semibold())
+                        .size(15.0)
+                        .color(t.text_strong),
+                );
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        egui::Popup::menu(&resp).show(|ui| {
+            if ui.button("About KDCP").clicked() {
+                action.about = true;
+            }
+            if ui.button("Preferences…  ⌘,").clicked() {
+                action.preferences = true;
+            }
+            if ui.button("Log").clicked() {
+                action.log = true;
+            }
+            ui.separator();
+            if ui.button("Quit KDCP  ⌘Q").clicked() {
+                action.quit = true;
+            }
+        });
     });
+    let picked = &mut action.mode;
 
     // Tabs centred on the whole bar, independent of the left/right content widths.
     let bar = ui.max_rect();
@@ -32,7 +64,7 @@ pub fn header_bar(ui: &mut egui::Ui, ctx: &AppContext, active: ModeId) -> Option
             ui.spacing_mut().item_spacing.x = 0.0;
             for mode in ModeId::ALL {
                 if mode_tab(ui, ctx, mode, mode == active, vec2(tab_w, bar.height())) {
-                    picked = Some(mode);
+                    *picked = Some(mode);
                 }
             }
         });
@@ -41,11 +73,19 @@ pub fn header_bar(ui: &mut egui::Ui, ctx: &AppContext, active: ModeId) -> Option
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0);
-            ui.label(RichText::new("No jobs").color(t.text_faint));
+            if ui
+                .add(egui::Button::new(RichText::new("⚙").size(16.0)).frame(false))
+                .on_hover_text("Preferences (⌘,)")
+                .clicked()
+            {
+                action.preferences = true;
+            }
+            ui.add_space(12.0);
+            crate::jobs::indicator(ui, ctx);
         });
     });
 
-    picked
+    action
 }
 
 fn mode_tab(
@@ -57,6 +97,14 @@ fn mode_tab(
 ) -> bool {
     let t = &ctx.tokens;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            mode.title(),
+        )
+    });
     let response = response.on_hover_text(format!("⌘{}", mode.shortcut()));
     let painter = ui.painter_at(rect);
     if response.hovered() && !active {

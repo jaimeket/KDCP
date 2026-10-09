@@ -14,6 +14,8 @@ kdcp-pipeline.workspace = true
 kdcp-dcp.workspace = true
 kdcp-mxf.workspace = true
 kdcp-ui.workspace = true
+kdcp-engine.workspace = true
+crossbeam-channel.workspace = true
 kdcp-mode-editor.workspace = true
 kdcp-mode-player.workspace = true
 kdcp-mode-batch.workspace = true
@@ -24,7 +26,17 @@ clap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 
+[lib]
+name = "kdcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kdcp"
+path = "src/main.rs"
+
 [dev-dependencies]
+egui_kittest.workspace = true
+kdcp-image.workspace = true
 kdcp-testkit.workspace = true
 tempfile.workspace = true
 

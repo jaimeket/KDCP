@@ -1,0 +1,172 @@
+//! Shell-owned windows: Preferences, About, and the log viewer.
+
+use egui::{RichText, vec2};
+use kdcp_ui::AppContext;
+use kdcp_ui::widgets::{row, section};
+
+const ATTRIBUTION: &str = include_str!("../../../ATTRIBUTION.md");
+
+#[derive(Default)]
+pub struct Dialogs {
+    pub preferences: bool,
+    pub about: bool,
+    pub log: bool,
+}
+
+impl Dialogs {
+    pub fn show(&mut self, ui: &egui::Ui, ctx: &mut AppContext) {
+        let egui_ctx = ui.ctx().clone();
+        if self.preferences {
+            self.preferences_window(&egui_ctx, ctx);
+        }
+        if self.about {
+            about_window(&egui_ctx, ctx, &mut self.about);
+        }
+        if self.log {
+            log_window(&egui_ctx, ctx, &mut self.log);
+        }
+    }
+
+    fn preferences_window(&mut self, egui_ctx: &egui::Context, ctx: &mut AppContext) {
+        let t = ctx.tokens;
+        let mut open = true;
+        let before = ctx.prefs.clone();
+        egui::Window::new("Preferences")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .show(egui_ctx, |ui| {
+                let p = &mut ctx.prefs;
+                section(ui, &t, "General");
+                row(ui, &t, "Projects folder", |ui| {
+                    let shown = p
+                        .projects_folder
+                        .as_ref()
+                        .map_or("(none)".into(), |f| f.display().to_string());
+                    ui.label(RichText::new(shown).color(t.text));
+                    if ui.small_button("Choose…").clicked()
+                        && let Some(dir) = kdcp_ui::files::choose_folder("Projects folder")
+                    {
+                        p.projects_folder = Some(dir);
+                    }
+                });
+                row(ui, &t, "CPL issuer", |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut p.issuer).desired_width(200.0));
+                });
+                section(ui, &t, "Encoding");
+                row(ui, &t, "Encode threads", |ui| {
+                    let mut all = p.encode_threads.is_none();
+                    if ui.checkbox(&mut all, "All cores").changed() {
+                        p.encode_threads = if all { None } else { Some(4) };
+                    }
+                    if let Some(n) = &mut p.encode_threads {
+                        let mut v = *n as i64;
+                        if kdcp_ui::widgets::hot_int(ui, &t, &mut v, 1..=64, "").changed() {
+                            *n = v as usize;
+                        }
+                    }
+                });
+                row(ui, &t, "Parallel jobs", |ui| {
+                    let mut v = p.max_parallel_jobs as i64;
+                    if kdcp_ui::widgets::hot_int(ui, &t, &mut v, 1..=4, "").changed() {
+                        p.max_parallel_jobs = v as usize;
+                    }
+                    ui.label(
+                        RichText::new("applies on next launch")
+                            .small()
+                            .color(t.text_faint),
+                    );
+                });
+                row(ui, &t, "New film bandwidth", |ui| {
+                    let mut v = p.default_bandwidth_mbps as i64;
+                    if kdcp_ui::widgets::hot_int(ui, &t, &mut v, 50..=250, " Mbit/s").changed() {
+                        p.default_bandwidth_mbps = v as u32;
+                    }
+                });
+                section(ui, &t, "Certificates");
+                row(ui, &t, "Config folder", |ui| {
+                    ui.label(
+                        RichText::new(ctx.config_dir.display().to_string())
+                            .small()
+                            .color(t.text_dim),
+                    );
+                    if ui.small_button("Show").clicked() {
+                        kdcp_ui::jobs::reveal(&ctx.config_dir);
+                    }
+                });
+            });
+        if ctx.prefs != before {
+            ctx.prefs_dirty = true;
+        }
+        self.preferences = open;
+    }
+}
+
+fn about_window(egui_ctx: &egui::Context, ctx: &AppContext, open: &mut bool) {
+    let t = ctx.tokens;
+    egui::Window::new("About KDCP")
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(460.0)
+        .show(egui_ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Image::new(&ctx.brand.icon).fit_to_exact_size(vec2(96.0, 96.0)));
+                ui.label(
+                    RichText::new("KDCP")
+                        .family(kdcp_ui::fonts::semibold())
+                        .size(22.0)
+                        .color(t.text_strong),
+                );
+                ui.label(
+                    RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).color(t.text_dim),
+                );
+                ui.label(
+                    RichText::new("Free, fast DCP suite: Editor, Player, Batch and KDM")
+                        .color(t.text),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 140.0).max(0.0) / 2.0);
+                    ui.label(RichText::new("by").color(t.text_dim));
+                    ui.add(egui::Image::new(&ctx.brand.ketcom).fit_to_exact_size(vec2(28.0, 28.0)));
+                    ui.label(RichText::new("Ketcom").color(t.text_strong));
+                });
+                ui.label(RichText::new("MIT licence").small().color(t.text_dim));
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(RichText::new("Third-party credits").color(t.text_strong));
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(ATTRIBUTION)
+                            .small()
+                            .monospace()
+                            .color(t.text_dim),
+                    );
+                });
+        });
+}
+
+fn log_window(egui_ctx: &egui::Context, ctx: &AppContext, open: &mut bool) {
+    egui::Window::new("Log")
+        .open(open)
+        .default_size(vec2(640.0, 320.0))
+        .show(egui_ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for line in &ctx.log {
+                        ui.label(
+                            RichText::new(line)
+                                .small()
+                                .monospace()
+                                .color(ctx.tokens.text_dim),
+                        );
+                    }
+                });
+        });
+}

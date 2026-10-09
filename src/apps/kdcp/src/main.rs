@@ -1,8 +1,7 @@
 //! KDCP: the single app. With no arguments it opens the GUI; with a subcommand it runs
 //! headless as the CLI (plan §7.6).
 
-mod cli;
-mod shell;
+use kdcp::{cli, shell};
 
 use std::path::PathBuf;
 
@@ -23,9 +22,11 @@ struct Cli {
 enum Command {
     /// Open the app (the default when no subcommand is given).
     Gui {
-        /// Mode to open in.
-        #[arg(long, value_enum, default_value_t = ModeArg::Editor)]
-        mode: ModeArg,
+        /// Mode to open in (default: the last one used).
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
+        /// A project folder (opens in the Editor) or DCP folder (opens in the Player).
+        path: Option<PathBuf>,
     },
     /// Create a project folder.
     New {
@@ -101,8 +102,8 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     kdcp_core::init_tracing(cli.verbose);
     match cli.command {
-        None => shell::run(ModeId::Editor),
-        Some(Command::Gui { mode }) => shell::run(mode.into()),
+        None => shell::run(None, None),
+        Some(Command::Gui { mode, path }) => shell::run(mode.map(Into::into), path),
         Some(Command::New {
             dir,
             name,

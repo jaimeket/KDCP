@@ -83,6 +83,7 @@ pollster = "1"
 # ui
 egui = "0.36"
 eframe = "0.36"
+egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 resvg = "0.48"
 
 # cli
@@ -98,4 +99,14 @@ too_many_arguments = "allow"
 
 [profile.dev.package."*"]
 # Dependencies (image, resvg, later OpenJPEG) are far too slow unoptimised.
+opt-level = 2
+
+# Our own hot paths, optimised in debug builds too so tests that make real DCPs stay quick.
+[profile.dev.package.kdcp-j2k]
+opt-level = 3
+[profile.dev.package.kdcp-image]
+opt-level = 3
+[profile.dev.package.kdcp-subs]
+opt-level = 2
+[profile.dev.package.kdcp-mxf]
 opt-level = 2

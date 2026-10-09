@@ -1,0 +1,331 @@
+//! The whole-film settings tabs: DCP, Video, Audio, Markers, Metadata (plan §7.1).
+
+use egui::RichText;
+use kdcp_core::FrameRate;
+use kdcp_dcp::Standard;
+use kdcp_dcp::cpl::ContentKind;
+use kdcp_project::{Container, Film, Rating, ReelMode, Resolution};
+use kdcp_ui::Tokens;
+use kdcp_ui::widgets::{hot_int, hot_number, row, section, tab_bar, toggle};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Dcp,
+    Video,
+    Audio,
+    Markers,
+    Metadata,
+}
+
+const KINDS: [(ContentKind, &str); 13] = [
+    (ContentKind::Feature, "Feature (FTR)"),
+    (ContentKind::Short, "Short (SHR)"),
+    (ContentKind::Trailer, "Trailer (TLR)"),
+    (ContentKind::Teaser, "Teaser (TSR)"),
+    (ContentKind::Test, "Test (TST)"),
+    (ContentKind::Transitional, "Transitional (XSN)"),
+    (ContentKind::Rating, "Rating (RTG)"),
+    (ContentKind::Policy, "Policy (POL)"),
+    (ContentKind::Psa, "PSA"),
+    (ContentKind::Advertisement, "Advertisement (ADV)"),
+    (ContentKind::Clip, "Clip (CLP)"),
+    (ContentKind::Episode, "Episode (EPS)"),
+    (ContentKind::Promo, "Promo (PRO)"),
+];
+
+pub fn ui(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, tab: &mut Tab, length: u64) {
+    tab_bar(
+        ui,
+        t,
+        tab,
+        &[
+            (Tab::Dcp, "DCP"),
+            (Tab::Video, "Video"),
+            (Tab::Audio, "Audio"),
+            (Tab::Markers, "Markers"),
+            (Tab::Metadata, "Metadata"),
+        ],
+    );
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical()
+        .id_salt("dcp-settings")
+        .show(ui, |ui| match tab {
+            Tab::Dcp => dcp(ui, t, film),
+            Tab::Video => video(ui, t, film),
+            Tab::Audio => audio(ui, t, film),
+            Tab::Markers => markers(ui, t, film, length),
+            Tab::Metadata => metadata(ui, t, film),
+        });
+}
+
+fn text(ui: &mut egui::Ui, value: &mut String, width: f32) -> egui::Response {
+    ui.add(egui::TextEdit::singleline(value).desired_width(width))
+}
+
+fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    row(ui, t, "Name", |ui| text(ui, &mut film.name, 220.0));
+    row(ui, t, "Use ISDCF name", |ui| {
+        toggle(ui, t, &mut film.dcp.use_isdcf_name)
+    });
+    ui.label(
+        RichText::new(film.dcp_name("YYYYMMDD"))
+            .small()
+            .monospace()
+            .color(t.hot_text),
+    );
+    for w in film.isdcf_name("20260101").warnings() {
+        ui.label(RichText::new(format!("⚠ {w}")).small().color(t.warning));
+    }
+    row(ui, t, "Content type", |ui| {
+        let current = KINDS
+            .iter()
+            .find(|k| k.0 == film.dcp.content_kind)
+            .map_or("?", |k| k.1);
+        egui::ComboBox::from_id_salt("kind")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (k, name) in KINDS {
+                    ui.selectable_value(&mut film.dcp.content_kind, k, name);
+                }
+            });
+    });
+    if film.dcp.use_isdcf_name {
+        egui::CollapsingHeader::new(RichText::new("ISDCF name details").color(t.text_dim))
+            .id_salt("isdcf")
+            .show(ui, |ui| {
+                let i = &mut film.isdcf;
+                row(ui, t, "Version", |ui| {
+                    let mut v = i.content_version as i64;
+                    if hot_int(ui, t, &mut v, 1..=99, "").changed() {
+                        i.content_version = v as u32;
+                    }
+                });
+                row(ui, t, "Audio language", |ui| {
+                    text(ui, &mut i.audio_language, 50.0)
+                });
+                row(ui, t, "Subtitle language", |ui| {
+                    text(ui, &mut i.subtitle_language, 50.0)
+                })
+                .on_hover_text("XX = none (or derived from subtitle content)");
+                row(ui, t, "Territory", |ui| text(ui, &mut i.territory, 50.0));
+                row(ui, t, "Rating", |ui| {
+                    let mut r = i.rating.clone().unwrap_or_default();
+                    if text(ui, &mut r, 60.0).changed() {
+                        i.rating = (!r.is_empty()).then_some(r);
+                    }
+                });
+                row(ui, t, "Studio", |ui| text(ui, &mut i.studio, 60.0));
+                row(ui, t, "Facility", |ui| text(ui, &mut i.facility, 60.0));
+                row(ui, t, "Package", |ui| {
+                    ui.selectable_value(&mut i.package, "OV".into(), "OV");
+                    ui.selectable_value(&mut i.package, "VF".into(), "VF");
+                });
+                row(ui, t, "Flags", |ui| {
+                    ui.checkbox(&mut i.temp_version, "Temp");
+                    ui.checkbox(&mut i.pre_release, "Pre-release");
+                    ui.checkbox(&mut i.red_band, "Red band");
+                });
+            });
+    }
+    section(ui, t, "Package");
+    row(ui, t, "Standard", |ui| {
+        ui.selectable_value(&mut film.dcp.standard, Standard::Smpte, "SMPTE");
+        ui.add_enabled(false, egui::Button::new("Interop"))
+            .on_disabled_hover_text("Interop arrives in a later version (Phase 7)");
+    });
+    row(ui, t, "Encrypted", |ui| {
+        toggle(ui, t, &mut film.dcp.encrypted)
+    });
+    row(ui, t, "Signed", |ui| toggle(ui, t, &mut film.dcp.signed));
+    row(ui, t, "Reels", |ui| {
+        let mut kind = match film.dcp.reels {
+            ReelMode::Single => 0,
+            ReelMode::ByContent => 1,
+            ReelMode::ByLength { .. } => 2,
+        };
+        let before = kind;
+        ui.selectable_value(&mut kind, 0, "Single");
+        ui.selectable_value(&mut kind, 1, "By content");
+        ui.selectable_value(&mut kind, 2, "By length");
+        if kind != before {
+            film.dcp.reels = match kind {
+                0 => ReelMode::Single,
+                1 => ReelMode::ByContent,
+                _ => ReelMode::ByLength { gigabytes: 2.0 },
+            };
+        }
+    });
+    if let ReelMode::ByLength { gigabytes } = &mut film.dcp.reels {
+        row(ui, t, "Reel size", |ui| {
+            hot_number(ui, t, gigabytes, 0.1..=100.0, 0.05, 1, " GB")
+        });
+    }
+}
+
+fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    row(ui, t, "Container", |ui| {
+        ui.selectable_value(&mut film.dcp.container, Container::Flat, "Flat 1.85");
+        ui.selectable_value(&mut film.dcp.container, Container::Scope, "Scope 2.39");
+        ui.selectable_value(&mut film.dcp.container, Container::Full, "Full 1.90");
+    });
+    row(ui, t, "Resolution", |ui| {
+        ui.selectable_value(&mut film.dcp.resolution, Resolution::TwoK, "2K");
+        ui.selectable_value(&mut film.dcp.resolution, Resolution::FourK, "4K");
+    });
+    let (w, h) = film.container_size();
+    ui.label(
+        RichText::new(format!("{w} × {h}"))
+            .small()
+            .color(t.text_faint),
+    );
+    row(ui, t, "Frame rate", |ui| {
+        let current = film.frame_rate();
+        let label = if film.dcp.frame_rate.is_none() {
+            format!("{} (best)", current.fps())
+        } else {
+            current.fps().to_string()
+        };
+        egui::ComboBox::from_id_salt("fps")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut film.dcp.frame_rate, None, "Best for the content");
+                for r in FrameRate::ALL {
+                    ui.selectable_value(&mut film.dcp.frame_rate, Some(r), r.fps().to_string());
+                }
+            });
+    });
+    row(ui, t, "Bandwidth", |ui| {
+        let mut b = film.dcp.bandwidth_mbps as i64;
+        if hot_int(ui, t, &mut b, 50..=250, " Mbit/s").changed() {
+            film.dcp.bandwidth_mbps = b as u32;
+        }
+    });
+    if film.dcp.bandwidth_mbps > 230 {
+        ui.label(
+            RichText::new("Above 230 Mbit/s some frames may draw verifier warnings.")
+                .small()
+                .color(t.warning),
+        );
+    }
+    row(ui, t, "Encoder", |ui| {
+        ui.selectable_value(&mut film.dcp.encoder, "native".into(), "KDCP (fast)");
+        ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG");
+    });
+}
+
+fn audio(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    row(ui, t, "Channels", |ui| {
+        egui::ComboBox::from_id_salt("channels")
+            .selected_text(film.audio.channels.to_string())
+            .show_ui(ui, |ui| {
+                for n in [2u16, 6, 8, 10, 12, 14, 16] {
+                    ui.selectable_value(&mut film.audio.channels, n, n.to_string());
+                }
+            });
+    });
+    row(ui, t, "Sample rate", |ui| {
+        ui.selectable_value(&mut film.audio.sample_rate, 48_000, "48 kHz");
+        ui.selectable_value(&mut film.audio.sample_rate, 96_000, "96 kHz");
+    });
+    row(ui, t, "Language", |ui| {
+        text(ui, &mut film.audio.language, 70.0)
+    })
+    .on_hover_text("RFC 5646, e.g. en, fr, es-419 (also the MCA label language)");
+}
+
+fn markers(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, length: u64) {
+    let rate = film.frame_rate();
+    let m = &mut film.markers;
+    let rows: [(&str, &str, &mut Option<u64>); 10] = [
+        (
+            "FFOC",
+            "First frame of content (default: frame 1)",
+            &mut m.ffoc,
+        ),
+        (
+            "LFOC",
+            "Last frame of content (default: last frame)",
+            &mut m.lfoc,
+        ),
+        ("FFTC", "First frame of title credits", &mut m.fftc),
+        ("LFTC", "Last frame of title credits", &mut m.lftc),
+        ("FFOI", "First frame of intermission", &mut m.ffoi),
+        ("LFOI", "Last frame of intermission", &mut m.lfoi),
+        (
+            "FFEC",
+            "First frame of end credits (required for features)",
+            &mut m.ffec,
+        ),
+        ("LFEC", "Last frame of end credits", &mut m.lfec),
+        (
+            "FFMC",
+            "First frame of moving credits (required for features)",
+            &mut m.ffmc,
+        ),
+        ("LFMC", "Last frame of moving credits", &mut m.lfmc),
+    ];
+    for (label, help, value) in rows {
+        row(ui, t, label, |ui| {
+            let mut on = value.is_some();
+            if toggle(ui, t, &mut on).on_hover_text(help).changed() {
+                *value = on.then_some(length.saturating_sub(1).min(1));
+            }
+            if let Some(v) = value {
+                kdcp_ui::widgets::timecode_field(ui, t, v, rate);
+            }
+        });
+    }
+}
+
+fn metadata(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    let md = &mut film.metadata;
+    row(ui, t, "Issuer", |ui| text(ui, &mut md.issuer, 200.0));
+    row(ui, t, "Creator", |ui| text(ui, &mut md.creator, 200.0));
+    for (label, v) in [
+        ("Distributor", &mut md.distributor),
+        ("Facility", &mut md.facility),
+        ("Chain", &mut md.chain),
+    ] {
+        row(ui, t, label, |ui| {
+            let mut s = v.clone().unwrap_or_default();
+            if text(ui, &mut s, 200.0).changed() {
+                *v = (!s.is_empty()).then_some(s);
+            }
+        });
+    }
+    row(ui, t, "Release territory", |ui| {
+        text(ui, &mut md.release_territory, 60.0)
+    });
+    row(ui, t, "Version number", |ui| {
+        let mut v = md.version_number as i64;
+        if hot_int(ui, t, &mut v, 1..=999, "").changed() {
+            md.version_number = v as u32;
+        }
+    });
+    section(ui, t, "Ratings");
+    let mut remove = None;
+    for (i, r) in md.ratings.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut r.agency)
+                    .hint_text("agency URI")
+                    .desired_width(180.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut r.label)
+                    .hint_text("label")
+                    .desired_width(60.0),
+            );
+            if ui.small_button("✕").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        md.ratings.remove(i);
+    }
+    if ui.small_button("Add rating").clicked() {
+        md.ratings.push(Rating::default());
+    }
+}
