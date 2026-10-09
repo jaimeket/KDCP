@@ -1179,7 +1179,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - [ ] 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
 - [ ] VF/OV support: Add DCP as content, then reference assets from the OV instead of
       re-encoding.
-- [ ] Export (DCP → MP4/ProRes via FFmpeg) for screeners.
+- [x] (**done 2026-10-09**: new crate `kdcp-export`; `kdcp export <dcp> -o f.mp4|f.mov [--format prores] [--half] [--kdm]`; Player "Export video…". LGPL FFmpeg has no libx264, so MP4 = `h264_videotoolbox` + AAC, MOV = `prores_ks` + PCM) Export (DCP → MP4/ProRes via FFmpeg) for screeners.
 - [~] (**partly done 2026-10-09**: `cargo xtask package` builds an ad-hoc-signed arm64 KDCP.app with a bundled LGPL FFmpeg 9.0.2 (`cargo xtask ffmpeg`; Homebrew FFmpeg is GPL and is NOT bundled) and a .dmg; universal binary, Developer ID and notarization open) Packaging (`xtask package`):
   - One **`KDCP.app`** (bundle ID `co.ketcom.kdcp`, `KDCP.icns` from §2.5, min macOS 13) with
     bundled FFmpeg dylibs (LGPL build, relinked with `install_name_tool` to

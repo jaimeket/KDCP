@@ -26,6 +26,7 @@ kdcp-pipeline = { path = "crates/kdcp-pipeline" }
 kdcp-kdm = { path = "crates/kdcp-kdm" }
 kdcp-engine = { path = "crates/kdcp-engine" }
 kdcp-playback = { path = "crates/kdcp-playback" }
+kdcp-export = { path = "crates/kdcp-export" }
 kdcp-ui = { path = "crates/kdcp-ui" }
 kdcp-mode-editor = { path = "crates/kdcp-mode-editor" }
 kdcp-mode-player = { path = "crates/kdcp-mode-player" }

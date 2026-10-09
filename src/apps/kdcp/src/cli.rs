@@ -720,3 +720,61 @@ pub fn batch_run(projects: &[PathBuf], threads: Option<usize>) -> anyhow::Result
     }
     Ok(all_ok)
 }
+
+/// `kdcp export <dcp> -o file [--format mp4|prores] [--half] [--kdm file]`.
+pub fn export(
+    dcp: &Path,
+    output: &Path,
+    format: &str,
+    half: bool,
+    subtitles: bool,
+    cpl: usize,
+    kdm: Option<&Path>,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let format = match format {
+        "mp4" => kdcp_export::Format::Mp4,
+        "prores" => kdcp_export::Format::ProRes,
+        other => anyhow::bail!("unknown format {other:?}: use mp4 or prores"),
+    };
+    let package = kdcp_playback::open_dcp(dcp).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let comp = kdcp_playback::Composition::open(&package, cpl)?;
+    if let Some(path) = kdm {
+        let xml = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let kdm = kdcp_kdm::Kdm::parse(&xml)?;
+        let own =
+            kdcp_pipeline::certs::load_or_create_decryption(&kdcp_pipeline::certs::config_dir())?;
+        kdm.validate(
+            own.chain.leaf(),
+            Some(comp.cpl.id),
+            kdcp_core::Timestamp::now(),
+        )?;
+        comp.add_keys(&kdm.decrypt(&own.key)?);
+    }
+    let missing = comp.missing_keys();
+    if !missing.is_empty() {
+        anyhow::bail!("the DCP is encrypted: give a KDM for this machine with --kdm");
+    }
+    let started = std::time::Instant::now();
+    kdcp_export::export(
+        &comp,
+        output,
+        &kdcp_export::ExportOptions {
+            format,
+            half_size: half,
+            burn_subtitles: subtitles,
+            ..Default::default()
+        },
+        &|done, total| {
+            eprint!("\r{done}/{total} frames");
+        },
+        &|| false,
+    )?;
+    eprintln!();
+    println!(
+        "wrote {} in {:.1}s",
+        output.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}

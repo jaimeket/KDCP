@@ -6,6 +6,7 @@ mod transport;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{RichText, TextureHandle, TextureOptions, vec2};
@@ -20,7 +21,18 @@ use kdcp_playback::{
 };
 use kdcp_ui::{AppContext, Mode, ModeId, NavRequest};
 
+/// A screener export running on its own thread.
+struct ExportJob {
+    path: PathBuf,
+    done: Arc<AtomicU64>,
+    total: u64,
+    cancel: Arc<AtomicBool>,
+    result: Receiver<Result<(), String>>,
+}
+
 pub struct PlayerMode {
+    export: Option<ExportJob>,
+    export_status: Option<Result<String, String>>,
     /// Folders opened, in order (OV first, then VFs).
     folders: Vec<PathBuf>,
     dcp: Option<Dcp>,
@@ -48,6 +60,8 @@ impl Default for PlayerMode {
     fn default() -> Self {
         let (verify_tx, verify_rx) = unbounded();
         PlayerMode {
+            export: None,
+            export_status: None,
             folders: Vec::new(),
             dcp: None,
             cpls: Vec::new(),
@@ -421,6 +435,87 @@ impl Mode for PlayerMode {
 }
 
 impl PlayerMode {
+    /// Asks for a file name and exports the open composition in the background.
+    fn start_export(&mut self) {
+        let Some(comp) = self.playback.as_ref().map(|p| p.composition().clone()) else {
+            return;
+        };
+        let Some(path) = kdcp_ui::files::save_file("Export video", "screener.mp4") else {
+            return;
+        };
+        let format = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mov"))
+        {
+            kdcp_export::Format::ProRes
+        } else {
+            kdcp_export::Format::Mp4
+        };
+        let (done, cancel) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tx, rx) = unbounded();
+        let (d, c, out) = (done.clone(), cancel.clone(), path.clone());
+        let total = comp.frames;
+        std::thread::spawn(move || {
+            let r = kdcp_export::export(
+                &comp,
+                &out,
+                &kdcp_export::ExportOptions {
+                    format,
+                    ..Default::default()
+                },
+                &|n, _| d.store(n, Ordering::Relaxed),
+                &|| c.load(Ordering::Relaxed),
+            );
+            if r.is_err() {
+                let _ = std::fs::remove_file(&out);
+            }
+            let _ = tx.send(r.map_err(|e| e.to_string()));
+        });
+        self.export_status = None;
+        self.export = Some(ExportJob {
+            path,
+            done,
+            total,
+            cancel,
+            result: rx,
+        });
+    }
+
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(job) = &self.export {
+            if let Ok(r) = job.result.try_recv() {
+                self.export_status = Some(r.map(|()| format!("Exported {}", job.path.display())));
+                self.export = None;
+            } else {
+                let frac = job.done.load(Ordering::Relaxed) as f32 / job.total.max(1) as f32;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .desired_width(140.0)
+                            .show_percentage(),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        job.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+        match &self.export_status {
+            Some(Ok(m)) => {
+                ui.label(m);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, format!("Export failed: {e}"));
+            }
+            None => {}
+        }
+    }
+
     fn side_panel(&mut self, ui: &mut egui::Ui, ctx: &mut AppContext) {
         let t = ctx.tokens;
         ui.horizontal_wrapped(|ui| {
@@ -507,6 +602,16 @@ impl PlayerMode {
                 self.load_kdm(&f, ctx);
             }
             if ui
+                .add_enabled(
+                    self.playback.is_some() && self.export.is_none(),
+                    egui::Button::new("Export video…"),
+                )
+                .on_hover_text("Write an MP4 (H.264) or ProRes screener of this composition")
+                .clicked()
+            {
+                self.start_export();
+            }
+            if ui
                 .button("Export certificate…")
                 .on_hover_text("Give this to whoever makes KDMs for this player")
                 .clicked()
@@ -514,6 +619,7 @@ impl PlayerMode {
                 self.export_certificate(ctx);
             }
         });
+        self.export_ui(ui);
         if encrypted {
             // We can make KDMs when this DCP sits in one of our projects (the folder above holds
             // keys.kdcp).

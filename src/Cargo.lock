@@ -2681,6 +2681,7 @@ dependencies = [
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-engine",
+ "kdcp-export",
  "kdcp-image",
  "kdcp-kdm",
  "kdcp-mode-batch",
@@ -2689,6 +2690,7 @@ dependencies = [
  "kdcp-mode-player",
  "kdcp-mxf",
  "kdcp-pipeline",
+ "kdcp-playback",
  "kdcp-project",
  "kdcp-testkit",
  "kdcp-ui",
@@ -2769,6 +2771,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "kdcp-export"
+version = "0.1.0"
+dependencies = [
+ "ffmpeg-next",
+ "kdcp-j2k",
+ "kdcp-kdm",
+ "kdcp-media",
+ "kdcp-playback",
+ "kdcp-subs",
+ "kdcp-testkit",
+ "rayon",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2884,6 +2902,7 @@ dependencies = [
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-engine",
+ "kdcp-export",
  "kdcp-kdm",
  "kdcp-pipeline",
  "kdcp-playback",

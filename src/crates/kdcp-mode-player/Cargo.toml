@@ -12,6 +12,7 @@ kdcp-core.workspace = true
 kdcp-ui.workspace = true
 kdcp-engine.workspace = true
 kdcp-playback.workspace = true
+kdcp-export.workspace = true
 kdcp-kdm.workspace = true
 kdcp-dcp.workspace = true
 kdcp-crypto.workspace = true

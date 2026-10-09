@@ -77,6 +77,28 @@ enum Command {
     },
     /// Describe a project, DCP folder or MXF file.
     Info { path: PathBuf },
+    /// Export a DCP to an MP4 (H.264 + AAC) or ProRes MOV screener.
+    Export {
+        dcp: PathBuf,
+        /// Output file (.mp4 or .mov).
+        #[arg(short, long)]
+        output: PathBuf,
+        /// `mp4` (default) or `prores`.
+        #[arg(long, default_value = "mp4")]
+        format: String,
+        /// Half resolution (faster).
+        #[arg(long)]
+        half: bool,
+        /// Do not burn subtitles into the picture.
+        #[arg(long)]
+        no_subtitles: bool,
+        /// Which CPL to export (see `kdcp info`), default the first.
+        #[arg(long, default_value_t = 0)]
+        cpl: usize,
+        /// A KDM for this player's certificate, for encrypted DCPs.
+        #[arg(long)]
+        kdm: Option<PathBuf>,
+    },
     /// Make KDMs for an encrypted project (or a DKDM) for one or more screens.
     Kdm {
         /// The project whose encrypted DCP to unlock.
@@ -197,6 +219,23 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Info { path }) => cli::info(&path),
+        Some(Command::Export {
+            dcp,
+            output,
+            format,
+            half,
+            no_subtitles,
+            cpl,
+            kdm,
+        }) => cli::export(
+            &dcp,
+            &output,
+            &format,
+            half,
+            !no_subtitles,
+            cpl,
+            kdm.as_deref(),
+        ),
         Some(Command::Kdm {
             project,
             dkdm,
