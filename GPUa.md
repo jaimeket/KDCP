@@ -1,5 +1,10 @@
 # GPUa: Phase 2.5 working log (fast JPEG2000 encoder)
 
+> **2026-10-09: Phase 2.5 closed by user decision** at 1.56× (2K) and 1.7× (4K) OpenJPEG, with
+> quality within 0.1 dB. The native encoder is the default (`kdcp_j2k::EncoderKind::Native`).
+> Further speed work is deferred to plan.md Phase 8+ ("Native encoder speed, round 2"). Resume
+> from "Resume here" below when that starts.
+
 > **2026-10-09: re-scoped to "route B" (user decision).** Make the **native CPU encoder** at least
 > 2× OpenJPEG. GPU work is parked for the future (plan.md Phase 8+); its findings stay below.
 
@@ -14,7 +19,7 @@
 |---|---|---|
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
-| 2.5c Native CPU encoder: speed | **in progress (route B)** | 9.7 → 17.6 fps (2026-10-08); route B Tier-1 work 2026-10-09: per-core 1.2× OpenJPEG so far. Target ≥2× (see "Route B log") |
+| 2.5c Native CPU encoder: speed | **closed 2026-10-09 at 1.56× (2K) / 1.7× (4K)** | Native is the default encoder; ≥2× deferred to Phase 8+ (see "Route B log") |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
 | 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |

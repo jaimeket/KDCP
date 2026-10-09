@@ -889,6 +889,16 @@ first playable DCP.
 
 ### Phase 2.5 — Fast JPEG2000 encoder (focus phase)
 
+> **Closed 2026-10-09 (user decision): done at 1.56× (2K) and 1.7× (4K) OpenJPEG; native is the
+> default encoder.**
+> - Result: 27.9 vs 17.9 fps at 2K Scope 150 Mbit/s, and 9.6 vs 5.6 fps at 4K Scope 250 Mbit/s.
+> - Quality: PSNR −0.08 dB and −0.10 dB.
+> - Conformance: 0 DCI violations; ClairMeta and dcpverify are clean.
+> - The ≥2× target was not reached. The rest of the speed work is in Phase 8+ ("Native encoder
+>   speed, round 2"), to be picked up much later.
+> - Encoder choice: `kdcp_j2k::EncoderKind` (default `Native`, also `OpenJpeg`) and
+>   `kdcp_j2k::default_encoder()`. OpenJPEG remains the decoder.
+
 > **Re-scoped 2026-10-09 (user decision, "route B"):** the GPU Tier-1 spike was correct but
 > slower than the CPU on the M1 (see GPUa.md). This phase now targets a **fast native CPU
 > encoder**:
@@ -1172,6 +1182,16 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
   - QCD/quantisation checks.
   Also run dcpverify and our verifier side by side on several real DCPs.
+- [ ] **Native encoder speed, round 2 (deferred from Phase 2.5 on 2026-10-09).**
+  - Goal: ≥2× OpenJPEG (≥38 fps 2K, ≥13 fps 4K on the M1).
+  - Start from GPUa.md: "Route B log" and "Resume here".
+  - Tier-1 is bound by the MQ coder's serial dependency chain overlapped with context
+    modelling, so both must shrink.
+  - Candidates:
+    - Resumable Tier-1 state, so tighter early-stop cuts don't restart blocks.
+    - Cheaper modelling: SP eligibility, `bit == 1` mispredicts.
+    - Remaining front-end/rate-control costs, about 15–20 ms/frame.
+  - Re-profile first with `src/scripts/profile_lines.py`.
 - [ ] **GPU encoding (moved from Phase 2.5 on 2026-10-09).** Start from what exists:
   - `kdcp_j2k::gpu::GpuT1`: WGSL Tier-1, byte-identical to the CPU coder.
   - `GpuEncoder`: CPU/GPU split per frame.

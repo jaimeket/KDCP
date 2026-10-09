@@ -1,4 +1,5 @@
-//! Writes a signed 2K test DCP: `cargo run --release -p kdcp-testkit --example make_test_dcp -- <dir> [frames] [--encrypt]`.
+//! Writes a signed 2K test DCP: `cargo run --release -p kdcp-testkit --example make_test_dcp -- <dir> [frames] [--encrypt] [--openjpeg]`.
+//! The native encoder is the default; `--openjpeg` uses OpenJPEG instead.
 use kdcp_core::Timestamp;
 use kdcp_crypto::{ChainSpec, generate_chain};
 use kdcp_testkit::dcp::{TestDcp, build_test_dcp};
@@ -33,17 +34,17 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::path::PathBuf::from(
         args.first()
-            .expect("usage: make_test_dcp <dir> [frames] [--encrypt] [--native]"),
+            .expect("usage: make_test_dcp <dir> [frames] [--encrypt] [--openjpeg]"),
     );
     let frames = args.get(1).and_then(|f| f.parse().ok()).unwrap_or(48);
     let encrypt = args.iter().any(|a| a == "--encrypt");
-    let native = args.iter().any(|a| a == "--native");
-    let native_encoder = kdcp_j2k::native::NativeEncoder::new();
-    let encoder: &dyn kdcp_j2k::J2kEncoder = if native {
-        &native_encoder
+    let kind = if args.iter().any(|a| a == "--openjpeg") {
+        kdcp_j2k::EncoderKind::OpenJpeg
     } else {
-        &kdcp_j2k::OpenJpeg
+        kdcp_j2k::EncoderKind::default()
     };
+    let encoder = kind.create();
+    let encoder = encoder.as_ref();
     let signer = generate_chain(&ChainSpec::kdcp_signer(
         Timestamp::now().add_seconds(-86_400),
     ))?;
