@@ -9,6 +9,17 @@ description = "Shared render engine: commands, job queue, scheduler, progress ev
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-project.workspace = true
+kdcp-pipeline.workspace = true
+kdcp-dcp.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

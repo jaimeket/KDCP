@@ -2588,7 +2588,16 @@ dependencies = [
 name = "kdcp-engine"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "crossbeam-channel",
  "kdcp-core",
+ "kdcp-dcp",
+ "kdcp-pipeline",
+ "kdcp-project",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
