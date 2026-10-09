@@ -1,4 +1,7 @@
-# GPUa: Phase 2.5 working log (GPU JPEG2000 encoder)
+# GPUa: Phase 2.5 working log (fast JPEG2000 encoder)
+
+> **2026-10-09: re-scoped to "route B" (user decision).** Make the **native CPU encoder** at least
+> 2× OpenJPEG. GPU work is parked for the future (plan.md Phase 8+); its findings stay below.
 
 > **If you are an agent picking this up:** read `plan.md` §0 and Phase 2.5 first, then this file
 > from top to bottom. This file is the detailed, step-by-step state of Phase 2.5. `plan.md`
@@ -17,7 +20,11 @@
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 
-**Current step:** 2.5e spike finished. **Decision needed** on how to continue (see Resume here). **Next action:** see "Resume here" at the bottom.
+**Current step:** **B: CPU encoder deep optimisation.**
+- **Targets (M1, Tears of Steel):** ≥38 fps 2K Scope 150 Mbit/s and ≥13 fps 4K Scope
+  250 Mbit/s.
+- **Stretch goal:** ≥24 fps 4K.
+- **Quality:** PSNR within 0.3 dB of OpenJPEG. **Next action:** see "Resume here" at the bottom.
 
 ## Targets (from plan.md Phase 2.5)
 
@@ -202,7 +209,7 @@ waits):
 
 ## Resume here
 
-**DECISION NEEDED (asked 2026-10-08).** The GPU spike works but is slower than the CPU on the M1.
+**Decided 2026-10-09: option B.** (The options as they were presented follow, for the record.) The GPU spike works but is slower than the CPU on the M1.
 Options presented to the user:
 - **A. Cooperative GPU kernel:** a research-heavy redesign with an uncertain payoff on the
   M1; larger Macs might benefit.

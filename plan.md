@@ -887,7 +887,21 @@ first playable DCP.
   - The CPL `MainSoundConfiguration` must match the MXF MCA labels
     (`Soundfield::cpl_configuration`).
 
-### Phase 2.5 — GPU-accelerated JPEG2000 encoder for Apple Silicon (focus phase)
+### Phase 2.5 — Fast JPEG2000 encoder (focus phase)
+
+> **Re-scoped 2026-10-09 (user decision, "route B"):** the GPU Tier-1 spike was correct but
+> slower than the CPU on the M1 (see GPUa.md). This phase now targets a **fast native CPU
+> encoder**:
+> - **Target:** ≥2× OpenJPEG on real footage on the M1, i.e. **≥38 fps 2K Scope at
+>   150 Mbit/s** and **≥13 fps 4K Scope at 250 Mbit/s**.
+> - **Stretch goal:** ≥24 fps 4K.
+> - **Quality:** PSNR within 0.3 dB of OpenJPEG. Conformance as before.
+>
+> **GPU acceleration moved to Phase 8+** ("GPU encoding"). The working, tested GPU code stays in
+> `kdcp-j2k` behind the `gpu` feature. The original GPU-focused text is kept below for
+> history.
+
+#### Original (pre-2026-10-09) scope: GPU-accelerated JPEG2000 encoder for Apple Silicon
 **Goal:** encode DCI-compliant JPEG2000 several times faster than OpenJPEG on every Apple
 Silicon Mac (M1 to M5 and their Pro/Max/Ultra variants), using the GPU. This phase has the
 whole team's focus until its acceptance criteria are met or the fallback rule below fires.
@@ -1158,6 +1172,18 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
   - QCD/quantisation checks.
   Also run dcpverify and our verifier side by side on several real DCPs.
+- [ ] **GPU encoding (moved from Phase 2.5 on 2026-10-09).** Start from what exists:
+  - `kdcp_j2k::gpu::GpuT1`: WGSL Tier-1, byte-identical to the CPU coder.
+  - `GpuEncoder`: CPU/GPU split per frame.
+  - On the M1 it reaches 7.4 fps against 16+ fps on the CPU. Analysis is in GPUa.md
+    ("GPU Tier-1 spike").
+  - **Next ideas:**
+    - A cooperative kernel (one SIMD group per code-block, lanes build contexts/symbols in
+      parallel, the MQ coder sequential).
+    - Flag words in threadgroup memory.
+    - Benchmark on Pro/Max/Ultra GPUs, where the GPU/CPU core ratio is far better.
+  - Also GPU ICT/DWT if the CPU becomes Tier-1-free elsewhere.
+  - Enable it only when its self-benchmark beats the CPU.
 - [ ] Optional grok encoder plugin (AGPL, separate download). (GPU and native encoders
       moved to Phase 2.5.)
 - [ ] **Quality-control report** (idea from EasyDCP's QC):
@@ -1281,6 +1307,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 | 2026-10-08 | Three independent oracles: ClairMeta, libdcp dcpverify, asdcplib | Each caught bugs the others missed (e.g. MCT only by dcpverify) |
 | 2026-10-08 | Two identities: `Icon Logo KDCP.svg` is the app icon (Dock, Finder, window, header mark); Ketcom `logo.svg` is for About and credits only | User decision: Ketcom is the creator, KDCP is the product |
 | 2026-10-08 | New Phase 2.5: GPU-accelerated JPEG2000 encoder for Apple Silicon (wgpu/Metal), with our own native Rust Part 1 encoder as reference and fallback | User decision; OpenJPEG gives about 5.9 fps on the M1, and no Metal J2K encoder exists to reuse |
+| 2026-10-09 | Phase 2.5 re-scoped to a fast CPU encoder (≥2× OpenJPEG); GPU acceleration moved to Phase 8+ | User decision after the GPU spike measured slower than the CPU on the M1 |
 | 2026-10-08 | Backlog: QC report, re-encode/edit existing DCPs, Player extras (external subtitles, waveform, Blackmagic/10-bit output) | Gaps vs EasyDCP; user approved |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 
@@ -1355,3 +1382,5 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     a fallback rule). Phase 3 now starts after it.
   - Backlog gained the QC report, re-encode/edit of existing DCPs, and Player extras.
   - **Next:** Phase 2.5a (baseline on real footage).
+- 2026-10-09 — **Phase 2.5 re-scoped (route B):** fast CPU encoder, target ≥2× OpenJPEG (≥38 fps
+  2K, ≥13 fps 4K). GPU acceleration moved to the Phase 8+ backlog. Details in GPUa.md.
