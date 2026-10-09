@@ -111,3 +111,12 @@ opt-level = 3
 opt-level = 2
 [profile.dev.package.kdcp-mxf]
 opt-level = 2
+
+# Keep build output small: the debug target used to reach 30 GB. Line tables are enough for
+# backtraces and profilers; incremental caches are the biggest single item and rebuild fast.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+[profile.test]
+debug = "line-tables-only"
+incremental = false

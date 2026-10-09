@@ -49,7 +49,10 @@ fn load_or_create(
     let signer = generate_chain(&spec(Timestamp::now().add_seconds(-86_400)))?;
     std::fs::write(&chain_path, signer.chain.to_pem())?;
     write_private(&key_path, signer.key.to_pem().as_bytes())?;
-    tracing::info!("generated a new {name} certificate chain in {}", dir.display());
+    tracing::info!(
+        "generated a new {name} certificate chain in {}",
+        dir.display()
+    );
     Ok(signer)
 }
 

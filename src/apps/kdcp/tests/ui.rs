@@ -153,3 +153,134 @@ fn make_dcp_from_the_editor() {
     let report = kdcp_dcp::verify::verify(&dcp, &kdcp_dcp::verify::Options::default());
     assert!(report.is_ok(), "{:#?}", report.findings);
 }
+
+/// Makes a DCP from the project (through the pipeline) and returns its folder.
+fn make_dcp_of(project: &std::path::Path, config: &std::path::Path) -> std::path::PathBuf {
+    let film = kdcp_project::Film::load(project).unwrap();
+    let signer = kdcp_pipeline::certs::load_or_create_signer(config).unwrap();
+    kdcp_pipeline::make_dcp(
+        &film,
+        &kdcp_pipeline::MakeOptions {
+            project_dir: Some(project.to_path_buf()),
+            signer: Some(&signer),
+            ..kdcp_pipeline::MakeOptions::default()
+        },
+    )
+    .unwrap()
+    .dir
+}
+
+#[test]
+fn player_opens_and_plays_a_dcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(project) = project_with_clip(dir.path()) else {
+        return;
+    };
+    let config = dir.path().join("config");
+    let dcp = make_dcp_of(&project, &config);
+    let mut h = harness(&config);
+    h.state_mut().open_path(dcp);
+    settle(&mut h);
+    assert_eq!(h.state().active_mode(), ModeId::Player);
+    assert!(h.query_all_by_label_contains("UI-TEST").count() >= 1);
+    h.get_by_label("Verify DCP");
+    h.get_by_label("Load KDM…");
+    // Play for a moment: the clock advances and the stats line is shown.
+    h.get_by_label("▶").click();
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    h.get_by_label_contains("dropped");
+    h.get_by_label("⏸").click();
+    settle(&mut h);
+}
+
+/// `KDCP_SCREENSHOT_PLAYER=1` opens a DCP made from the clip in the Player first.
+#[test]
+#[ignore = "writes a screenshot of the Player"]
+fn screenshot_player() {
+    let Some(out) = std::env::var_os("KDCP_SCREENSHOT") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let Some(project) = project_with_clip(dir.path()) else {
+        return;
+    };
+    let config = dir.path().join("config");
+    let dcp = make_dcp_of(&project, &config);
+    let mut h = harness(&config);
+    h.state_mut().open_path(dcp);
+    settle(&mut h);
+    h.render().unwrap().save(out).unwrap();
+}
+
+#[test]
+fn player_plays_an_encrypted_dcp_after_loading_a_kdm() {
+    use kdcp_core::{Timestamp, Uuid};
+    use kdcp_kdm::{KdmKey, KdmRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let Some(project) = project_with_clip(dir.path()) else {
+        return;
+    };
+    let config = dir.path().join("config");
+    let mut film = kdcp_project::Film::load(&project).unwrap();
+    film.dcp.encrypted = true;
+    film.save(&project).unwrap();
+    let dcp = make_dcp_of(&project, &config);
+
+    // A KDM from a maker's certificate to the player's own (the one in the config folder).
+    let player = kdcp_pipeline::certs::load_or_create_decryption(&config).unwrap();
+    let maker = kdcp_crypto::generate_chain(&kdcp_crypto::ChainSpec::kdcp_signer(
+        Timestamp::now().add_seconds(-3600),
+    ))
+    .unwrap();
+    let cpl = kdcp_dcp::reader::Dcp::open(&dcp).unwrap().cpls[0]
+        .cpl
+        .clone();
+    let store = kdcp_project::keys::KeyStore::load(&project).unwrap();
+    let keys: Vec<KdmKey> = store
+        .keys
+        .iter()
+        .map(|k| {
+            let mut key = [0u8; 16];
+            for (i, b) in key.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&k.key[2 * i..2 * i + 2], 16).unwrap();
+            }
+            KdmKey {
+                key_type: k.kind.clone(),
+                key_id: k.id,
+                key,
+            }
+        })
+        .collect();
+    let kdm_xml = kdcp_kdm::build(
+        &KdmRequest {
+            cpl_id: cpl.id,
+            content_title: &cpl.content_title,
+            annotation: None,
+            keys: &keys,
+            recipient: player.chain.leaf(),
+            not_valid_before: Timestamp::now().add_seconds(-3600),
+            not_valid_after: Timestamp::now().add_seconds(86_400),
+            issue_date: Timestamp::now(),
+            content_authenticator: None,
+            disable_forensic_picture: false,
+            disable_forensic_audio: false,
+        },
+        &maker,
+    )
+    .unwrap();
+    let kdm_path = dir.path().join("kdm.xml");
+    std::fs::write(&kdm_path, kdm_xml).unwrap();
+    let _ = Uuid::nil();
+
+    let mut h = harness(&config);
+    h.state_mut().open_path(dcp);
+    settle(&mut h);
+    h.get_by_label_contains("key(s) needed");
+    h.state_mut().open_path(kdm_path);
+    settle(&mut h);
+    h.get_by_label("🔓 Unlocked");
+    h.get_by_label_contains("KDM accepted");
+}

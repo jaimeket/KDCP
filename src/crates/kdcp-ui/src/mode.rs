@@ -52,6 +52,8 @@ pub enum NavRequest {
         project: PathBuf,
         cpl: Uuid,
     },
+    /// Load a KDM file into the Player (switches to Player mode).
+    LoadKdm(PathBuf),
     /// Show a job (switches to Batch mode, which lists every job).
     ShowJob(JobId),
 }

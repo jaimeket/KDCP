@@ -84,7 +84,7 @@ impl Shell {
             .unwrap_or(ModeId::Editor);
         let modes: Vec<Box<dyn Mode>> = vec![
             Box::new(kdcp_mode_editor::EditorMode::default()),
-            Box::new(kdcp_mode_player::PlayerMode),
+            Box::new(kdcp_mode_player::PlayerMode::default()),
             Box::new(kdcp_mode_batch::BatchMode),
             Box::new(kdcp_mode_kdm::KdmMode),
         ];
@@ -120,6 +120,10 @@ impl Shell {
     /// Routes a file or folder to the right mode: projects to the Editor, everything else
     /// (DCP folders, MXFs) to the Player.
     pub fn open_path(&mut self, p: std::path::PathBuf) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) && p.is_file() {
+            self.ctx.nav.push(NavRequest::LoadKdm(p));
+            return;
+        }
         let is_project = kdcp_project::project_file(&p).is_file();
         self.ctx.nav.push(if is_project {
             NavRequest::OpenProject(p)
@@ -204,6 +208,7 @@ impl Shell {
                     NavRequest::OpenDcp(_) => ModeId::Player,
                     NavRequest::MakeKdms { .. } => ModeId::Kdm,
                     NavRequest::ShowJob(_) => ModeId::Batch,
+                    NavRequest::LoadKdm(_) => ModeId::Player,
                 };
                 self.active = target;
                 let Shell { ctx, modes, .. } = self;

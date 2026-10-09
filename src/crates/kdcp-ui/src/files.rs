@@ -29,6 +29,16 @@ pub fn choose_files(prompt: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// A save panel: returns the chosen path.
+pub fn save_file(prompt: &str, default_name: &str) -> Option<PathBuf> {
+    osascript(&format!(
+        "POSIX path of (choose file name with prompt \"{}\" default name \"{}\")",
+        esc(prompt),
+        esc(default_name)
+    ))
+    .map(PathBuf::from)
+}
+
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }

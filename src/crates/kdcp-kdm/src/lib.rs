@@ -362,7 +362,7 @@ impl Kdm {
     pub fn validate(&self, ours: &Certificate, cpl: Option<Uuid>, now: Timestamp) -> Result<()> {
         let ours_thumb = ours.thumbprint();
         let ours_serial = ours.serial_decimal();
-        let listed = self.authorised_thumbprints.iter().any(|t| *t == ours_thumb);
+        let listed = self.authorised_thumbprints.contains(&ours_thumb);
         if !listed && self.recipient_serial != ours_serial {
             return Err(Error::WrongRecipient {
                 expected: self.recipient_subject.clone(),

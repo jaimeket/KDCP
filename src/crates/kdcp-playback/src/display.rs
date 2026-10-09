@@ -56,7 +56,12 @@ impl DisplayConverter {
             .zip(img.data().par_chunks(w * 3))
             .for_each(|(dst, src)| {
                 let m = &self.matrix;
-                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                for (d, s) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<3>().0)
+                {
                     let x = self.decode[(s[0] & 0xFFF) as usize];
                     let y = self.decode[(s[1] & 0xFFF) as usize];
                     let z = self.decode[(s[2] & 0xFFF) as usize];

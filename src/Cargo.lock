@@ -2678,9 +2678,11 @@ dependencies = [
  "egui",
  "egui_kittest",
  "kdcp-core",
+ "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-engine",
  "kdcp-image",
+ "kdcp-kdm",
  "kdcp-mode-batch",
  "kdcp-mode-editor",
  "kdcp-mode-kdm",
@@ -2861,8 +2863,17 @@ dependencies = [
 name = "kdcp-mode-player"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "egui",
+ "kdcp-core",
+ "kdcp-crypto",
+ "kdcp-dcp",
+ "kdcp-engine",
+ "kdcp-kdm",
+ "kdcp-pipeline",
+ "kdcp-playback",
  "kdcp-ui",
+ "tracing",
 ]
 
 [[package]]

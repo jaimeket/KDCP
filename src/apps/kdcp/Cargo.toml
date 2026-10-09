@@ -35,6 +35,8 @@ name = "kdcp"
 path = "src/main.rs"
 
 [dev-dependencies]
+kdcp-kdm.workspace = true
+kdcp-crypto.workspace = true
 egui_kittest.workspace = true
 kdcp-image.workspace = true
 kdcp-testkit.workspace = true

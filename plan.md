@@ -1115,25 +1115,29 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Quitting mid-render and relaunching shows the job as paused and resumable.
 
 ### Phase 5 — Player mode (≈5–6 days)
-- [ ] `kdcp-playback`:
+- [x] `kdcp-playback`: (**done 2026-10-09**)
   - DCP open (via `kdcp-dcp` reader) and a reel sequencer.
   - A frame prefetch ring with parallel J2K decode and an adaptive `reduce` setting.
   - Decryption via KDM keys.
   - Audio path via `cpal` with downmix. The audio clock is master.
   - A subtitle timeline.
-- [ ] `kdcp-ui` monitor: a wgpu shader for 12-bit XYZ → display RGB (P3-D65 or Rec.709 with
+- [~] **Deviation:** `kdcp-ui` monitor.
+  - Done: XYZ → display RGB runs on the CPU (rayon, lookup tables; about 8 ms per 2K frame)
+    into an egui texture, with a fullscreen viewport.
+  - Moved to Phase 8+: the wgpu shader, and picking the fullscreen display.
+  - Original item: a wgpu shader for 12-bit XYZ → display RGB (P3-D65 or Rec.709 with
       gamma). Fullscreen on a chosen display.
-- [ ] `kdcp-mode-player`:
+- [x] `kdcp-mode-player`: (**done 2026-10-09**)
   - Open DCP(s), CPL picker, load KDM, transport, timeline with reel markers, info panel,
     verify job and report view, and a dropped-frames counter.
   - Handles `NavRequest::OpenDcp` from the Editor ("Play" after Make DCP) and from
     drag-and-drop.
-- [ ] `kdcp-kdm` *parse only* (needed here): parse a KDM, check its signature, decrypt the
+- [x] `kdcp-kdm` *parse only* (**done 2026-10-09**; the builder exists too, since tests need it) (needed here): parse a KDM, check its signature, decrypt the
       CipherValues with the player's private key, and validate the window, CPL ID and
       thumbprint. (Building KDMs is Phase 6.)
-- [ ] Player decryption cert: generated on first run and kept in the shared cert store, with
+- [x] Player decryption cert (**done 2026-10-09**: `kdcp_pipeline::certs::load_or_create_decryption`, "Export certificate…" in the Player): generated on first run and kept in the shared cert store, with
       "Export certificate…" in the menu.
-- **Acceptance:**
+- **Acceptance (all met 2026-10-09):**
   - Plays our 2K DCPs in real time on the M1 with A/V sync within ±1 frame (measured with the
     testkit sync-pip clip).
   - Plays a third-party DCP. For example, a DCP made with DCP-o-matic, or a public
@@ -1501,3 +1505,32 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Tests:** kittest UI tests drive mode switching, the container/fit/undo/save flow, and Make
     DCP to a verified DCP.
   - **CI:** our hot crates are now optimised in dev builds, so CI takes about 3 minutes.
+- 2026-10-09: **Phase 5 done.**
+  - **`kdcp-kdm`:**
+    - Builds, signs, parses, verifies, decrypts and validates KDMs (ST 430-1/430-3).
+    - New in `kdcp-crypto`: by-ID XML signatures (`sign_ids`, `URI="#Id"` references) and
+      RSA-OAEP.
+    - OpenSSL (OAEP payload layout) and xmlsec1 (signature) agree with our output.
+  - **`kdcp-playback`:**
+    - Opens compositions (several folders for OV + VF) and decrypts with KDM keys.
+    - Decode ring: parallel OpenJPEG, with display conversion and subtitle burn-in per frame.
+    - Audio clock is master: cpal → CoreAudio, a null sink for tests, and a stereo or 5.1
+      downmix.
+    - The clock starts after a pre-roll; the resolution is chosen automatically during pre-roll
+      from the measured decode time, and drops further if playback falls behind.
+  - **Measured on the M1:**
+    - Our 2K Scope DCP plays at full resolution with 0 dropped frames.
+    - The official 4K Tears of Steel DCP (third-party) plays at half resolution with 0 dropped
+      frames.
+    - A DCP made by DCP-o-matic plays, subtitles included.
+    - Picture and sound are aligned frame by frame in DCPs we make: a flash/beep clip shows 0
+      mismatches over 72 frames.
+  - **Player UI:**
+    - CPL picker, Load KDM, Export certificate, scrub bar with reel marks.
+    - Timecode jump, loop, quality and display choice, subtitles toggle.
+    - Info panel, Verify report, dropped-frames counter, 1:1 and fullscreen.
+    - Drop DCP folders or KDMs on the window.
+    - UI tests: opening and playing a DCP, and an encrypted DCP that plays after a KDM loads.
+  - **Disk:** the debug `target/` reached 31 GB and filled the disk. The dev and test profiles
+    now use line-table debug info and no incremental caches (about 8 GB total). Scratch DCPs go
+    in temp folders that are deleted afterwards.

@@ -81,7 +81,13 @@ fn picture_and_sound_line_up_frame_by_frame() {
     let mut mismatches = Vec::new();
     for f in 0..comp.frames {
         let img = OpenJpeg.decode(&comp.picture_frame(f).unwrap(), 3).unwrap();
-        let y: f64 = img.data().chunks_exact(3).map(|p| p[1] as f64).sum::<f64>()
+        let y: f64 = img
+            .data()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| p[1] as f64)
+            .sum::<f64>()
             / (img.data().len() / 3) as f64;
         let flash = y > 1500.0;
         let sound = comp.sound_frame(f).unwrap().unwrap();
@@ -101,7 +107,12 @@ fn picture_and_sound_line_up_frame_by_frame() {
             let img = OpenJpeg
                 .decode(&comp.picture_frame(*f).unwrap(), 3)
                 .unwrap();
-            img.data().chunks_exact(3).map(|p| p[1] as f64).sum::<f64>()
+            img.data()
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[1] as f64)
+                .sum::<f64>()
                 / (img.data().len() / 3) as f64
                 > 1500.0
         })
@@ -137,6 +148,13 @@ fn plays_in_real_time_without_dropping_frames() {
 
     // Let the decode ring fill, then play 1.5 s and watch the frames advance.
     p.play();
+    // The clock starts after a short pre-roll (the decode ring filling); measure from there.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while p.position() == 0 {
+        p.tick();
+        assert!(Instant::now() < deadline, "clock never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let start = Instant::now();
     let mut shown = Vec::new();
     while start.elapsed() < Duration::from_millis(1500) {
