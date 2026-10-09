@@ -72,6 +72,40 @@ fn our_verifier_passes_plain_and_encrypted() {
 }
 
 #[test]
+fn our_verifier_enforces_bv21_text_and_hash_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    build(dir.path(), false, &signer());
+    let cpl = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("cpl_"))
+        .unwrap();
+    let xml = std::fs::read_to_string(&cpl).unwrap();
+    assert!(
+        codes(&verify(dir.path(), &Options::default()), Severity::Error).is_empty(),
+        "clean to start with"
+    );
+    let mut edited = xml.replacen("<AnnotationText>", "<AnnotationText>x", 1);
+    while let Some(a) = edited.find("<Hash>") {
+        let b = edited[a..].find("</Hash>").unwrap() + a + "</Hash>".len();
+        edited.replace_range(a..b, "");
+    }
+    std::fs::write(&cpl, edited).unwrap();
+    let errors = codes(
+        &verify(
+            dir.path(),
+            &Options {
+                check_hashes: false,
+                ..Options::default()
+            },
+        ),
+        Severity::Error,
+    );
+    assert!(errors.contains(&"cpl-annotation-mismatch"), "{errors:?}");
+    assert!(errors.contains(&"cpl-asset-no-hash"), "{errors:?}");
+}
+
+#[test]
 fn our_verifier_catches_corruption_and_tampering() {
     let dir = tempfile::tempdir().unwrap();
     build(dir.path(), false, &signer());

@@ -170,6 +170,9 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
     for cf in &dcp.cpls {
         let cpl = &cf.cpl;
         check_signature(&mut r, "CPL", &cf.path, &cf.xml, cf.signed);
+        if dcp.standard == crate::Standard::Smpte {
+            check_bv21_naming(&mut r, &dcp, cf);
+        }
         if !listed.contains(&cpl.id) {
             r.push(
                 Severity::Error,
@@ -204,6 +207,17 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
                 );
             }
             for a in &assets {
+                if dcp.standard == crate::Standard::Smpte && a.hash.is_none() {
+                    r.push(
+                        Severity::Error,
+                        "cpl-asset-no-hash",
+                        format!(
+                            "reel {}: asset {} has no <Hash> in the CPL (Bv2.1)",
+                            i + 1,
+                            a.id
+                        ),
+                    );
+                }
                 edit_rates.insert(a.edit_rate);
                 if a.entry_point + a.duration > a.intrinsic_duration {
                     r.push(
@@ -268,6 +282,52 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
     }
     r
 }
+
+/// Bv2.1 text rules: a CPL's AnnotationText equals its ContentTitleText, and so does the PKL's
+/// AnnotationText for that CPL.
+fn check_bv21_naming(r: &mut Report, dcp: &Dcp, cf: &crate::reader::CplFile) {
+    let cpl = &cf.cpl;
+    if let Some(a) = &cpl.annotation
+        && *a != cpl.content_title
+    {
+        r.push(
+            Severity::Error,
+            "cpl-annotation-mismatch",
+            format!(
+                "CPL {}: AnnotationText {a:?} differs from ContentTitleText {:?} (Bv2.1)",
+                cpl.id, cpl.content_title
+            ),
+        );
+    }
+    for pkl in &dcp.pkls {
+        for a in pkl.pkl.assets.iter().filter(|a| a.id == cpl.id) {
+            if a.annotation
+                .as_deref()
+                .is_some_and(|t| t != cpl.content_title)
+            {
+                r.push(
+                    Severity::Error,
+                    "pkl-annotation-mismatch",
+                    format!(
+                        "PKL {}: AnnotationText for CPL {} differs from the CPL's ContentTitleText (Bv2.1)",
+                        name(&pkl.path),
+                        cpl.id
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Picture sizes Bv2.1 allows (2K then 4K: Flat, Scope, Full).
+const BV21_SIZES: [(u32, u32); 6] = [
+    (1998, 1080),
+    (2048, 858),
+    (2048, 1080),
+    (3996, 2160),
+    (4096, 1716),
+    (4096, 2160),
+];
 
 fn check_signature(r: &mut Report, what: &str, path: &Path, xml: &str, signed: bool) {
     if !signed {
@@ -399,6 +459,15 @@ fn check_pictures(
             format!(
                 "reel {reel}: ScreenAspectRatio {:?} for a {width}×{height} picture",
                 p.screen_aspect
+            ),
+        );
+    }
+    if dcp.standard == crate::Standard::Smpte && !BV21_SIZES.contains(&(width, height)) {
+        r.push(
+            Severity::Error,
+            "picture-size",
+            format!(
+                "reel {reel}: {width}×{height} is not a Bv2.1 picture size (1998×1080, 2048×858, 2048×1080, 3996×2160, 4096×1716, 4096×2160)"
             ),
         );
     }

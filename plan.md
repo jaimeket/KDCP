@@ -1193,7 +1193,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 ### Phase 8+ — After v1 (backlog, not ordered)
 - [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) for
       network encode servers: the engine distributes frames to other KDCP nodes.
-- [ ] **Verifier Bv2.1 gaps** found by comparing with dcpverify on the official Tears of Steel
+- [~] (**done 2026-10-10 except QCD**) **Verifier Bv2.1 gaps** found by comparing with dcpverify on the official Tears of Steel
       4K DCP (2026-10-08):
   - PKL/CPL AnnotationText must match ContentTitleText.
   - CPL assets must carry `<Hash>`.
@@ -1634,3 +1634,11 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Still open (need AppKit hooks winit 0.30 lacks):** Finder "Open With"/double-click on a
     running or fresh app (an Apple Event, not argv; the Info.plist document types are in place),
     the native menu bar (`muda`), and "keep rendering in background" with the window hidden.
+- 2026-10-10 — **Phase 8: verifier Bv2.1 gaps.** Added (SMPTE only): CPL and PKL AnnotationText
+  must equal the CPL's ContentTitleText (`cpl-annotation-mismatch`, `pkl-annotation-mismatch`),
+  every CPL asset needs a `<Hash>` (`cpl-asset-no-hash`), and the picture size must be one of the
+  six Bv2.1 sizes (`picture-size`). On the third-party Tears of Steel 4K DCP our verifier now
+  reports the same problems dcpverify did (no hashes, 4096×1714, no Bv2.1 metadata). Our own DCPs
+  stay clean (workspace tests, ClairMeta and dcpverify oracles). **Not done:** QCD/quantisation
+  checks (nothing to compare against yet), and a fresh side-by-side dcpverify run: it didn't
+  finish in 10 minutes reading the DCP off the portable SSD, so I stopped it.
