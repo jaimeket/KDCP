@@ -212,9 +212,11 @@ pub(crate) fn encode_frame_with(
         let mut stream = Vec::new();
         for attempt in 0..8 {
             if attempt == 0 {
-                let l = bisect(
-                    |l| selected_bytes(&blocks, &hulls, &[l, l, l]),
-                    budget.saturating_sub(overhead),
+                let flat = FlatHulls::new(&hulls);
+                let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead));
+                debug_assert_eq!(
+                    flat.bytes_at(l),
+                    selected_bytes(&blocks, &hulls, &[l, l, l])
                 );
                 lambda = vec![l; 3];
             }
@@ -398,6 +400,42 @@ fn selected_bytes(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) ->
         .sum()
 }
 
+/// Every hull point of every block as (slope, bytes it adds over the previous point). Because a
+/// block's hull slopes decrease, the bytes selected at λ are the sum over points with
+/// slope ≥ λ: one flat, vectorisable pass per bisection step instead of walking every block.
+struct FlatHulls {
+    slope: Vec<f64>,
+    bytes: Vec<f64>,
+}
+
+impl FlatHulls {
+    fn new(hulls: &[Vec<HullPoint>]) -> Self {
+        let n = hulls.iter().map(Vec::len).sum();
+        let (mut slope, mut bytes) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for h in hulls {
+            let mut prev = 0;
+            for (i, p) in h.iter().enumerate() {
+                slope.push(p.slope);
+                // `selected_bytes` counts rate + 4 for a block with any pass selected.
+                let add = if i == 0 { p.rate + 4 } else { p.rate - prev };
+                bytes.push(add as f64);
+                prev = p.rate;
+            }
+        }
+        FlatHulls { slope, bytes }
+    }
+
+    fn bytes_at(&self, lambda: f64) -> usize {
+        let total: f64 = self
+            .slope
+            .iter()
+            .zip(&self.bytes)
+            .map(|(&s, &b)| if s >= lambda { b } else { 0.0 })
+            .sum();
+        total as usize
+    }
+}
+
 /// Smallest λ (largest selection) whose estimated size fits `budget`, by bisection on log λ.
 fn bisect(size: impl Fn(f64) -> usize, budget: usize) -> f64 {
     let (mut lo, mut hi) = (-40.0f64, 60.0f64); // log2 λ
@@ -437,14 +475,22 @@ fn assemble_tile_parts(
     progressions: &[std::ops::Range<usize>],
 ) -> Vec<Vec<u8>> {
     let levels = res.len() as u32 - 1;
+    // Blocks of each (component, resolution, band, precinct), found once instead of scanning
+    // every block for every packet.
+    let mut index: std::collections::HashMap<(usize, usize, usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, blk) in blocks.iter().enumerate() {
+        index
+            .entry((blk.comp, blk.res, blk.band, blk.precinct))
+            .or_default()
+            .push(i);
+    }
+    let order = cprl_order(res, levels);
     let mut parts = Vec::new();
     for range in progressions {
         for c in 0..3 {
             let mut part = Vec::new();
-            for (r, p) in cprl_order(res, levels)
-                .into_iter()
-                .filter(|(r, _)| range.contains(r))
-            {
+            for &(r, p) in order.iter().filter(|(r, _)| range.contains(r)) {
                 let resolution = &res[r];
                 let mut bands = Vec::new();
                 for (b, band) in resolution.bands.iter().enumerate() {
@@ -459,15 +505,14 @@ fn assemble_tile_parts(
                     let gh = cbs.iter().map(|c| c.1).max().map_or(0, |m| m + 1) as usize;
                     let mut contrib: Vec<Option<BlockContribution>> =
                         (0..gw * gh).map(|_| None).collect();
-                    for (i, blk) in blocks.iter().enumerate() {
-                        if blk.comp == c && blk.res == r && blk.band == b && blk.precinct == p {
-                            let (n, rate) = choice[i];
-                            contrib[blk.grid_index] = Some(BlockContribution {
-                                passes: n,
-                                data: &blk.coded.data[..rate],
-                                zero_bitplanes: blk.zero_bitplanes,
-                            });
-                        }
+                    for &i in index.get(&(c, r, b, p)).map_or(&[][..], Vec::as_slice) {
+                        let blk = &blocks[i];
+                        let (n, rate) = choice[i];
+                        contrib[blk.grid_index] = Some(BlockContribution {
+                            passes: n,
+                            data: &blk.coded.data[..rate],
+                            zero_bitplanes: blk.zero_bitplanes,
+                        });
                     }
                     bands.push((
                         gw,

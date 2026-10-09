@@ -78,6 +78,7 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-09 | native + cleanup/setup work | ToS | 2K Scope | 150 | 27.7 (single run) | later runs show the machine is noisy: use `--repeat 3` |
 | 2026-10-09 | **native + contiguous horizontal DWT, vectorised ICT/gather** (`--repeat 3`, 3 runs) | ToS | 2K Scope | 150 | **24.2–26.1** (OpenJPEG 17.7–17.9 same session) | **≈1.4×**. A/B vs previous commit in the same session: 23.0–23.7 → 25.3–26.1. PSNR 65.85–65.90 |
 | 2026-10-09 | **native + register column flags, SC12, branch-free MQ byte output** (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **27.3–27.6** (OpenJPEG 18.1–18.5) | **1.5×**, PSNR 65.87–65.90 (−0.22), 0 violations |
+| 2026-10-09 | native + faster rate control (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **26.6–27.3** (OpenJPEG 17.4–17.6) | **≈1.55×**, PSNR 65.88–65.90, 0 violations |
 | 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
 
 **Command:**
@@ -233,7 +234,22 @@ every pass; its checksum must stay `5ddcff5332d1faa6` (bit-identical codewords).
 | 12-bit SC table (`SC12[f & 0xFFF]`) instead of gathering 8 bits | 216.2 | 166.2 |
 | **MQ: branch-free common byte output** (pre-sized buffer, conditional store; carry/0xFF/multi-byte go to `renorm_slow`) | **197.9** | **151.9** |
 
-**Profiling works now** (2026-10-09). Recipe:
+**Rate control** (2026-10-09): flat hull arrays for bisection (`FlatHulls`, debug-asserted equal
+to `selected_bytes`), and packet assembly indexes blocks by (comp, res, band, precinct) instead
+of scanning all blocks per packet: 7–13 → 4.6–8.6 ms/frame.
+
+**Tried: caching "last byte was 0xFF" in a register** instead of loading `buf[len-1]`. It was
+measurably slower (199 → 215 ms full), even though the profile blamed that load (sampling
+skid). Always A/B.
+
+**Where Tier-1 time goes now** (full mode, 198 ms):
+- MQ alone, as a serial dependency chain: about 7 ns/symbol × 19 M symbols ≈ 133 ms.
+- Modelling alone: about 150 ms.
+- They overlap out of order. Both must shrink for big wins; decoupling them (symbol buffers
+  + two interleaved MQ streams) would lose that overlap.
+
+**Profiling works now** (2026-10-09). Script: `src/scripts/profile_lines.py` (usage in its
+docstring). Recipe:
 - Install `cargo install samply`, then build with
   `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release -p kdcp-testkit --example bench_t1`.
 - Record with `samply record --save-only --unstable-presymbolicate -r 4000 -o t1.json.gz ./target/release/examples/bench_t1 --media …`.
