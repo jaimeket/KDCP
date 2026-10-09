@@ -62,6 +62,17 @@ pub const CHANNELS_WILD_TRACK: Ul = ul(0x060e2b34_0401010b_04020210_03010400);
 pub const ESSENCE_J2K: Ul = ul(0x060e2b34_01020101_0d010301_15010801);
 pub const ESSENCE_WAVE: Ul = ul(0x060e2b34_01020101_0d010301_16010101);
 pub const ENCRYPTED_TRIPLET: Ul = ul(0x060e2b34_02040101_0d010301_027e0100);
+// Timed text (ST 429-5)
+pub const GC_TIMED_TEXT: Ul = ul(0x060e2b34_0401010a_0d010301_02130101);
+pub const DATA_DEF_TIMED_TEXT: Ul = ul(0x060e2b34_04010101_01030202_03000000);
+pub const ESSENCE_TIMED_TEXT: Ul = ul(0x060e2b34_01020101_0d010301_17010b01);
+pub const GENERIC_STREAM_PARTITION: Ul = ul(0x060e2b34_02050101_0d010201_01031100);
+pub const GENERIC_STREAM_DATA: Ul = ul(0x060e2b34_0101010c_0d010509_01000000);
+/// OP1a: asdcplib labels generic-stream partitions with it (they are written before the file
+/// is relabelled OP-Atom).
+pub const OP_1A: Ul = ul(0x060e2b34_04010101_0d010201_01010100);
+pub const TIMED_TEXT_DESCRIPTOR: Ul = ul(0x060e2b34_02530101_0d010101_01016400);
+pub const TIMED_TEXT_RESOURCE: Ul = ul(0x060e2b34_02530101_0d010101_01016500);
 
 /// Property ULs for dynamically tagged properties (tags assigned per file in the primer).
 pub mod dynamic {
@@ -93,4 +104,10 @@ pub mod dynamic {
     pub const SOUNDFIELD_GROUP_LINK_ID: Ul = ul(0x060e2b34_0101010e_01030701_06000000);
     pub const MCA_CHANNEL_ID: Ul = ul(0x060e2b34_0101010e_0103040a_00000000);
     pub const RFC5646_SPOKEN_LANGUAGE: Ul = ul(0x060e2b34_0101010d_03010102_03150000);
+    pub const TT_RESOURCE_ID: Ul = ul(0x060e2b34_0101010c_01011512_00000000);
+    pub const TT_UCS_ENCODING: Ul = ul(0x060e2b34_0101010c_04090500_00000000);
+    pub const TT_NAMESPACE: Ul = ul(0x060e2b34_01010108_01020105_01000000);
+    pub const TT_LANGUAGES: Ul = ul(0x060e2b34_0101010e_03010102_02160000);
+    pub const TT_ANCILLARY_ID: Ul = ul(0x060e2b34_0101010c_01011513_00000000);
+    pub const TT_MIME_TYPE: Ul = ul(0x060e2b34_01010107_04090201_00000000);
 }

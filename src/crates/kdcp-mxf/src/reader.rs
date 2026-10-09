@@ -26,6 +26,14 @@ pub enum Descriptor {
         channels: u32,
         bits: u32,
     },
+    /// ST 429-5 timed text: the XML document's Id, its namespace and language, and its
+    /// ancillary resources (fonts) as (id, MIME type).
+    TimedText {
+        resource_id: Uuid,
+        namespace: String,
+        language: String,
+        resources: Vec<(Uuid, String)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +71,9 @@ pub struct TrackFile {
     essence_start: u64,
     index: Index,
     product: String,
+    /// Timed text: resource id → generic stream BodySID; and the RIP (BodySID, offset) pairs.
+    resource_streams: Vec<(Uuid, u32)>,
+    rip: Vec<(u32, u64)>,
 }
 
 impl TrackFile {
@@ -95,6 +106,12 @@ impl TrackFile {
             &mut file,
             len.checked_sub(rip_len).ok_or_else(|| bad("bad RIP"))?,
         )?;
+        let rip_pairs: Vec<(u32, u64)> = rip[..rip.len() - 4]
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|e| (u32::from_be_bytes([e[0], e[1], e[2], e[3]]), be_u64(e, 4)))
+            .collect();
         let body_pos = rip[..rip.len() - 4]
             .as_chunks::<12>()
             .0
@@ -148,9 +165,47 @@ impl TrackFile {
                 },
                 d,
             )
+        } else if let Some(d) = find(&ul::TIMED_TEXT_DESCRIPTOR) {
+            let text = |u: &Ul| d.get(u).map(decode_utf16).unwrap_or_default();
+            let resource_id = d
+                .get(&dynamic::TT_RESOURCE_ID)
+                .and_then(|b| Uuid::from_slice(b).ok())
+                .unwrap_or_default();
+            let resources: Vec<(Uuid, String)> = sets
+                .iter()
+                .filter(|s| s.key == ul::TIMED_TEXT_RESOURCE)
+                .filter_map(|s| {
+                    let id = Uuid::from_slice(s.get(&dynamic::TT_ANCILLARY_ID)?).ok()?;
+                    Some((
+                        id,
+                        s.get(&dynamic::TT_MIME_TYPE)
+                            .map(decode_utf16)
+                            .unwrap_or_default(),
+                    ))
+                })
+                .collect();
+            (
+                Descriptor::TimedText {
+                    resource_id,
+                    namespace: text(&dynamic::TT_NAMESPACE),
+                    language: text(&dynamic::TT_LANGUAGES),
+                    resources,
+                },
+                d,
+            )
         } else {
-            return Err(bad("no picture or sound descriptor"));
+            return Err(bad("no picture, sound or timed-text descriptor"));
         };
+        let resource_streams: Vec<(Uuid, u32)> = sets
+            .iter()
+            .filter(|s| s.key == ul::TIMED_TEXT_RESOURCE)
+            .filter_map(|s| {
+                Some((
+                    Uuid::from_slice(s.get(&dynamic::TT_ANCILLARY_ID)?).ok()?,
+                    s.u32(&prop_ul(klv::props::BODY_SID))?,
+                ))
+            })
+            .collect();
         let edit_rate = desc_set
             .get(&prop_ul(klv::props::SAMPLE_RATE))
             .filter(|b| b.len() == 8)
@@ -178,7 +233,48 @@ impl TrackFile {
             essence_start,
             index,
             product,
+            resource_streams,
+            rip: rip_pairs,
         })
+    }
+
+    /// Timed text: the XML document (edit unit 0), decrypted if needed.
+    pub fn timed_text_xml(&mut self, key: Option<&[u8; 16]>) -> Result<String> {
+        if !matches!(self.descriptor, Descriptor::TimedText { .. }) {
+            return Err(Error::Invalid("not a timed-text track file".into()));
+        }
+        let bytes = self.read_frame(0, key)?;
+        String::from_utf8(bytes).map_err(|_| Error::Invalid("timed text is not UTF-8".into()))
+    }
+
+    /// Timed text: an ancillary resource (font) by id, decrypted if needed.
+    pub fn read_resource(&mut self, id: Uuid, key: Option<&[u8; 16]>) -> Result<Vec<u8>> {
+        let sid = self
+            .resource_streams
+            .iter()
+            .find(|r| r.0 == id)
+            .map(|r| r.1)
+            .ok_or_else(|| Error::Invalid(format!("no resource {id}")))?;
+        let pos = self
+            .rip
+            .iter()
+            .find(|r| r.0 == sid)
+            .map(|r| r.1)
+            .ok_or_else(|| Error::Invalid(format!("no partition for stream {sid}")))?;
+        let (_, pack) = read_klv_at(&mut self.file, pos)?;
+        let (k, value) = read_klv_at(&mut self.file, pos + 20 + pack.len() as u64)?;
+        if k != ul::ENCRYPTED_TRIPLET {
+            return Ok(value);
+        }
+        let key = key.ok_or(Error::NeedsKey)?;
+        // Sequence numbers continue after the XML document: resource i (0-based) is i + 2.
+        let index = self
+            .resource_streams
+            .iter()
+            .position(|r| r.1 == sid)
+            .unwrap_or(0) as u64;
+        decrypt_triplet(&value, key, self.asset_id, index + 2)
+            .ok_or(Error::Integrity { frame: index + 1 })
     }
 
     pub fn descriptor(&self) -> &Descriptor {

@@ -17,7 +17,9 @@ mod writer;
 
 pub use crypto::{ContentKey, mic_key};
 pub use reader::{Descriptor, TrackFile};
-pub use writer::{Essence, PictureInfo, SoundInfo, Summary, TrackFileWriter, WriterOptions};
+pub use writer::{
+    Essence, PictureInfo, SoundInfo, Summary, TimedTextInfo, TrackFileWriter, WriterOptions,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -356,6 +356,15 @@ fn mxf_info(path: &Path) -> anyhow::Result<()> {
             channels,
             bits,
         } => format!("sound {channels} ch, {sample_rate} Hz, {bits}-bit"),
+        kdcp_mxf::Descriptor::TimedText {
+            resource_id,
+            language,
+            resources,
+            ..
+        } => format!(
+            "timed text \"{language}\" (document {resource_id}, {} font(s))",
+            resources.len()
+        ),
     };
     println!("MXF {}", path.display());
     println!(

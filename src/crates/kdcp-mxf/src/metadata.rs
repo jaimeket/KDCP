@@ -27,8 +27,24 @@ pub struct EncryptionInfo {
     pub key_id: Uuid,
 }
 
+/// An ancillary resource (a font) of a timed-text file, stored in its own generic stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceInfo {
+    pub id: Uuid,
+    pub mime_type: String,
+    /// The generic stream's BodySID.
+    pub stream_id: u32,
+}
+
 pub enum DescriptorInfo {
     Picture(J2kHeader),
+    /// ST 429-5 timed text: the XML document's Id, namespace and language, and its fonts.
+    TimedText {
+        resource_id: Uuid,
+        namespace: String,
+        language: String,
+        resources: Vec<ResourceInfo>,
+    },
     Sound {
         sample_rate: u32,
         channels: u32,
@@ -137,6 +153,13 @@ fn essence_kind(d: &DescriptorInfo) -> (Ul, Ul, Ul, &'static str, &'static str) 
             "File Package: SMPTE 382M frame wrapping of wave audio",
             "Sound Track",
         ),
+        DescriptorInfo::TimedText { .. } => (
+            ul::GC_TIMED_TEXT,
+            ul::DATA_DEF_TIMED_TEXT,
+            ul::ESSENCE_TIMED_TEXT,
+            "File Package: SMPTE 429-5 clip wrapping of D-Cinema Timed Text data",
+            "Timed Text Track",
+        ),
     }
 }
 
@@ -150,7 +173,9 @@ pub fn partition_containers(info: &HeaderInfo) -> [Ul; 2] {
     };
     // asdcplib lists the generic "multiple" label alongside the specific one.
     match info.descriptor {
-        DescriptorInfo::Picture(_) => [ul::GC_MULTIPLE, specific],
+        DescriptorInfo::Picture(_) | DescriptorInfo::TimedText { .. } => {
+            [ul::GC_MULTIPLE, specific]
+        }
         DescriptorInfo::Sound { .. } if info.encryption.is_some() => [ul::GC_MULTIPLE, specific],
         DescriptorInfo::Sound { .. } => [specific, ul::GC_MULTIPLE],
     }
@@ -293,7 +318,12 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
         &mut sets,
         &mut primer,
         fp_ess,
-        track_number(&essence_key),
+        // asdcplib leaves the timed-text track number at 0.
+        if matches!(info.descriptor, DescriptorInfo::TimedText { .. }) {
+            0
+        } else {
+            track_number(&essence_key)
+        },
         track_name,
         &edit_rate,
         data_def,
@@ -362,6 +392,35 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
 
     // Essence descriptor
     match &info.descriptor {
+        DescriptorInfo::TimedText {
+            resource_id,
+            namespace,
+            language,
+            resources,
+        } => {
+            let d = |u| Prop::Dynamic(u);
+            let sub_ids: Vec<Uuid> = resources.iter().map(|_| id()).collect();
+            let mut s = LocalSet::new(ul::TIMED_TEXT_DESCRIPTOR, descriptor_id, &mut primer);
+            s.prop(&mut primer, d(dynamic::SUB_DESCRIPTORS), &refs(&sub_ids));
+            file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
+            s.prop(&mut primer, p::DATA_ESSENCE_CODING, &[0u8; 16])
+                .prop(
+                    &mut primer,
+                    d(dynamic::TT_RESOURCE_ID),
+                    resource_id.as_bytes(),
+                )
+                .prop(&mut primer, d(dynamic::TT_UCS_ENCODING), &utf16("UTF-8"))
+                .prop(&mut primer, d(dynamic::TT_NAMESPACE), &utf16(namespace))
+                .prop(&mut primer, d(dynamic::TT_LANGUAGES), &utf16(language));
+            s.finish(&mut sets);
+            for (r, sub_id) in resources.iter().zip(sub_ids) {
+                let mut s = LocalSet::new(ul::TIMED_TEXT_RESOURCE, sub_id, &mut primer);
+                s.prop(&mut primer, d(dynamic::TT_ANCILLARY_ID), r.id.as_bytes())
+                    .prop(&mut primer, d(dynamic::TT_MIME_TYPE), &utf16(&r.mime_type))
+                    .prop(&mut primer, p::BODY_SID, &u32v(r.stream_id));
+                s.finish(&mut sets);
+            }
+        }
         DescriptorInfo::Picture(j2k) => {
             let mut s = LocalSet::new(ul::RGBA_DESCRIPTOR, descriptor_id, &mut primer);
             s.prop(
@@ -526,7 +585,10 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
     ] {
         primer.tag(prop);
     }
-    if matches!(info.descriptor, DescriptorInfo::Picture(_)) {
+    if matches!(
+        info.descriptor,
+        DescriptorInfo::Picture(_) | DescriptorInfo::TimedText { .. }
+    ) {
         primer.tag(p::DELTA_ENTRIES);
     }
 

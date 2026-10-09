@@ -301,3 +301,153 @@ fn mca_sound_matches_asdcplib() {
     let b = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&ours)]).unwrap());
     assert_eq!(a, b);
 }
+
+const TT_FONT_ID: &str = "8e7f6f4e-1b2c-4d5e-9f00-112233445566";
+const TT_DOC_ID: &str = "4d1f0a8e-6c5b-4a3e-9d2f-aabbccddeeff";
+
+fn tt_xml() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<SubtitleReel xmlns="http://www.smpte-ra.org/schemas/428-7/2010/DCST" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Id>urn:uuid:{TT_DOC_ID}</Id>
+  <ContentTitleText>Test</ContentTitleText>
+  <IssueDate>2026-10-09T12:00:00+00:00</IssueDate>
+  <ReelNumber>1</ReelNumber>
+  <Language>en</Language>
+  <EditRate>24 1</EditRate>
+  <TimeCodeRate>24</TimeCodeRate>
+  <StartTime>00:00:00:00</StartTime>
+  <LoadFont ID="font">urn:uuid:{TT_FONT_ID}</LoadFont>
+  <SubtitleList>
+    <Font ID="font" Color="FFFFFFFF" Size="42">
+      <Subtitle SpotNumber="1" TimeIn="00:00:05:00" TimeOut="00:00:07:00" FadeUpTime="00:00:00:00" FadeDownTime="00:00:00:00">
+        <Text Valign="bottom" Vposition="8">Hello</Text>
+      </Subtitle>
+    </Font>
+  </SubtitleList>
+</SubtitleReel>
+"#
+    )
+}
+
+/// Stand-in font bytes (the MXF treats the resource as opaque).
+fn tt_font() -> Vec<u8> {
+    (0..5000u32).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+fn write_timed_text(path: &Path, opts: WriterOptions) {
+    use kdcp_mxf::{Essence, TimedTextInfo};
+    let mut w = TrackFileWriter::create(
+        path,
+        Essence::TimedText(TimedTextInfo {
+            edit_rate: FrameRate::FPS_24,
+            duration: 168,
+            resource_id: Uuid::parse_str(TT_DOC_ID).unwrap(),
+            namespace: "http://www.smpte-ra.org/schemas/428-7/2010/DCST".into(),
+            language: "en".into(),
+        }),
+        opts,
+    )
+    .unwrap();
+    w.write_frame(tt_xml().as_bytes()).unwrap();
+    w.write_resource(
+        Uuid::parse_str(TT_FONT_ID).unwrap(),
+        "application/x-font-opentype",
+        &tt_font(),
+    )
+    .unwrap();
+    w.finish().unwrap();
+}
+
+#[test]
+fn timed_text_unwraps_identically_and_matches_asdcplib_structure() {
+    if require(Tool::AsdcpUnwrap).is_none() || require(Tool::Klvwalk).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let asset = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+    let ours = dir.path().join("ours.mxf");
+    write_timed_text(
+        &ours,
+        WriterOptions {
+            asset_id: asset,
+            ..WriterOptions::default()
+        },
+    );
+    let info = run_tool(Tool::AsdcpInfo, &["-i", s(&ours)]).unwrap();
+    assert!(info.contains("Timed Text, (168 edit units)"), "{info}");
+
+    // Our own reader gets the same document and font back.
+    let mut tf = kdcp_mxf::TrackFile::open(&ours).unwrap();
+    assert_eq!(tf.duration(), 168);
+    assert_eq!(tf.timed_text_xml(None).unwrap(), tt_xml());
+    let font_id = Uuid::parse_str(TT_FONT_ID).unwrap();
+    assert_eq!(tf.read_resource(font_id, None).unwrap(), tt_font());
+
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    run_tool(Tool::AsdcpUnwrap, &[s(&ours), s(&out.join("tt"))]).unwrap();
+    // asdcp-unwrap writes the XML to the prefix itself and each font as <uuid> beside it.
+    assert_eq!(std::fs::read_to_string(out.join("tt")).unwrap(), tt_xml());
+    assert_eq!(std::fs::read(out.join(TT_FONT_ID)).unwrap(), tt_font());
+
+    // The same XML and font through asdcp-wrap (if built with XML support).
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("sub.xml"), tt_xml()).unwrap();
+    std::fs::write(src.join(TT_FONT_ID), tt_font()).unwrap();
+    let reference = dir.path().join("ref.mxf");
+    let wrapped = run_tool(
+        Tool::AsdcpWrap,
+        &[
+            "-L",
+            "-a",
+            &asset.to_string(),
+            s(&src.join("sub.xml")),
+            s(&reference),
+        ],
+    );
+    if wrapped.is_err() || !reference.exists() {
+        eprintln!("asdcp-wrap without XML support; structure comparison skipped");
+        return;
+    }
+    let a = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&reference)]).unwrap());
+    let b = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&ours)]).unwrap());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn encrypted_timed_text_decrypts_in_asdcplib() {
+    if require(Tool::AsdcpUnwrap).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let key = ContentKey::generate();
+    let ours = dir.path().join("enc.mxf");
+    write_timed_text(
+        &ours,
+        WriterOptions {
+            key: Some(key.clone()),
+            ..WriterOptions::default()
+        },
+    );
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let hex: String = key.key.iter().map(|b| format!("{b:02x}")).collect();
+    let mut tf = kdcp_mxf::TrackFile::open(&ours).unwrap();
+    assert_eq!(tf.key_id(), Some(key.id));
+    assert_eq!(tf.timed_text_xml(Some(&key.key)).unwrap(), tt_xml());
+    let font_id = Uuid::parse_str(TT_FONT_ID).unwrap();
+    assert_eq!(
+        tf.read_resource(font_id, Some(&key.key)).unwrap(),
+        tt_font()
+    );
+    run_tool(
+        Tool::AsdcpUnwrap,
+        &["-m", "-k", &hex, s(&ours), s(&out.join("tt"))],
+    )
+    .unwrap();
+    // asdcp-unwrap writes the XML to the prefix itself and each font as <uuid> beside it.
+    assert_eq!(std::fs::read_to_string(out.join("tt")).unwrap(), tt_xml());
+    assert_eq!(std::fs::read(out.join(TT_FONT_ID)).unwrap(), tt_font());
+}

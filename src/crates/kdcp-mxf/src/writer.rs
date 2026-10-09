@@ -21,7 +21,18 @@ use crate::metadata::{self, DescriptorInfo, EncryptionInfo, HeaderInfo, J2kHeade
 use crate::ul::{self, Ul};
 use crate::{Error, Result};
 
+/// Header partition size (pack + metadata + fill): 16 KiB, as asdcplib writes picture and
+/// sound files. asdcplib's timed-text writer gives the metadata itself 16 384 + 14 bytes, so
+/// its header partition is 16 538 bytes; [`header_size`] matches each.
 const HEADER_SIZE: u64 = 16_384;
+const TIMED_TEXT_HEADER_SIZE: u64 = 16_538;
+
+fn header_size(essence: &Essence) -> u64 {
+    match essence {
+        Essence::TimedText(_) => TIMED_TEXT_HEADER_SIZE,
+        _ => HEADER_SIZE,
+    }
+}
 const PARTITION_PACK_LEN: usize = 16 + BER_LEN + 88 + 2 * 16; // with two essence container labels
 const INDEX_SID: u32 = 129;
 const BODY_SID: u32 = 1;
@@ -35,7 +46,26 @@ pub enum Essence {
     Picture(PictureInfo),
     /// 24-bit PCM, one block per edit unit (ST 429-3 / ST 382).
     Sound(SoundInfo),
+    /// ST 429-5 timed text: one XML document ([`TrackFileWriter::write_frame`], once), then
+    /// its fonts ([`TrackFileWriter::write_resource`]), each in a generic stream partition.
+    TimedText(TimedTextInfo),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimedTextInfo {
+    pub edit_rate: FrameRate,
+    /// The reel duration in edit units (the CPL's IntrinsicDuration).
+    pub duration: u64,
+    /// The XML document's `Id`.
+    pub resource_id: Uuid,
+    /// The XML namespace, e.g. `http://www.smpte-ra.org/schemas/428-7/2010/DCST`.
+    pub namespace: String,
+    /// RFC 5646 language.
+    pub language: String,
+}
+
+/// First generic-stream BodySID for ancillary resources (as asdcplib).
+const FIRST_RESOURCE_SID: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureInfo {
@@ -110,12 +140,14 @@ pub struct TrackFileWriter {
     j2k: Option<J2kHeader>,
     /// Sound: every edit unit must be the same size for the constant-bytes index.
     sound_unit: Option<u64>,
+    /// Timed text: fonts written so far, and where each generic stream partition starts.
+    resources: Vec<(metadata::ResourceInfo, u64)>,
 }
 
 impl TrackFileWriter {
     pub fn create(path: &Path, essence: Essence, options: WriterOptions) -> Result<Self> {
         let mut file = BufWriter::new(File::create(path)?);
-        file.write_all(&vec![0u8; HEADER_SIZE as usize])?; // header placeholder
+        file.write_all(&vec![0u8; header_size(&essence) as usize])?; // header placeholder
         let crypt = options.key.clone().map(|key| Crypt {
             mic_key: crypto::mic_key(&key.key),
             key,
@@ -131,11 +163,12 @@ impl TrackFileWriter {
             stream_pos: 0,
             j2k: None,
             sound_unit: None,
+            resources: Vec::new(),
         };
         let containers = w.containers();
         let body = partition_pack(
             &ul::BODY_CLOSED_COMPLETE,
-            HEADER_SIZE,
+            header_size(&w.essence),
             0,
             0,
             0,
@@ -160,33 +193,17 @@ impl TrackFileWriter {
                 ul::ESSENCE_J2K
             }
             Essence::Sound(_) => ul::ESSENCE_WAVE,
-        };
-        let mut packet = Vec::with_capacity(data.len() + 200);
-        match &self.crypt {
-            None => put_klv(&mut packet, &essence_key, data),
-            Some(c) => {
-                let sequence = self.offsets.len() as u64 + 1;
-                let esv = crypto::encrypt_frame(data, &c.key.key, rand::random(), 0);
-                let mic = crypto::mic(&c.mic_key, &esv, self.options.asset_id, sequence);
-                let mut v = Vec::with_capacity(esv.len() + 160);
-                v.extend_from_slice(&klv::ber4(16));
-                v.extend_from_slice(c.context_id.as_bytes());
-                v.extend_from_slice(&klv::ber4(8));
-                v.extend_from_slice(&0u64.to_be_bytes()); // plaintext offset
-                v.extend_from_slice(&klv::ber4(16));
-                v.extend_from_slice(&essence_key);
-                v.extend_from_slice(&klv::ber4(8));
-                v.extend_from_slice(&(data.len() as u64).to_be_bytes());
-                v.extend_from_slice(&klv::ber(esv.len()));
-                v.extend_from_slice(&esv);
-                v.extend_from_slice(&crypto::integrity_pack_header(
-                    self.options.asset_id,
-                    sequence,
-                ));
-                v.extend_from_slice(&mic);
-                put_klv(&mut packet, &ul::ENCRYPTED_TRIPLET, &v);
+            Essence::TimedText(_) => {
+                if !self.offsets.is_empty() {
+                    return Err(Error::Invalid(
+                        "a timed-text file holds exactly one XML document".into(),
+                    ));
+                }
+                ul::ESSENCE_TIMED_TEXT
             }
-        }
+        };
+        let sequence = self.offsets.len() as u64 + 1;
+        let packet = self.packet(&essence_key, data, sequence);
         if matches!(self.essence, Essence::Sound(_)) {
             let unit = packet.len() as u64;
             if *self.sound_unit.get_or_insert(unit) != unit {
@@ -201,24 +218,100 @@ impl TrackFileWriter {
         Ok(())
     }
 
+    /// One KLV, or an ST 429-6 encrypted triplet wrapping it.
+    fn packet(&self, essence_key: &Ul, data: &[u8], sequence: u64) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(data.len() + 200);
+        match &self.crypt {
+            None => put_klv(&mut packet, essence_key, data),
+            Some(c) => {
+                let esv = crypto::encrypt_frame(data, &c.key.key, rand::random(), 0);
+                let mic = crypto::mic(&c.mic_key, &esv, self.options.asset_id, sequence);
+                let mut v = Vec::with_capacity(esv.len() + 160);
+                v.extend_from_slice(&klv::ber4(16));
+                v.extend_from_slice(c.context_id.as_bytes());
+                v.extend_from_slice(&klv::ber4(8));
+                v.extend_from_slice(&0u64.to_be_bytes()); // plaintext offset
+                v.extend_from_slice(&klv::ber4(16));
+                v.extend_from_slice(essence_key);
+                v.extend_from_slice(&klv::ber4(8));
+                v.extend_from_slice(&(data.len() as u64).to_be_bytes());
+                v.extend_from_slice(&klv::ber(esv.len()));
+                v.extend_from_slice(&esv);
+                v.extend_from_slice(&crypto::integrity_pack_header(
+                    self.options.asset_id,
+                    sequence,
+                ));
+                v.extend_from_slice(&mic);
+                put_klv(&mut packet, &ul::ENCRYPTED_TRIPLET, &v);
+            }
+        }
+        packet
+    }
+
+    /// Timed text: appends an ancillary resource (a font) in its own generic stream partition,
+    /// after the XML document.
+    pub fn write_resource(&mut self, id: Uuid, mime_type: &str, data: &[u8]) -> Result<()> {
+        if !matches!(self.essence, Essence::TimedText(_)) || self.offsets.is_empty() {
+            return Err(Error::Invalid(
+                "resources follow the XML document of a timed-text file".into(),
+            ));
+        }
+        let header = header_size(&self.essence);
+        let here = header + PARTITION_PACK_LEN as u64 + self.stream_pos;
+        let previous = self.resources.last().map_or(header, |r| r.1);
+        let stream_id = FIRST_RESOURCE_SID + self.resources.len() as u32;
+        let containers = self.containers();
+        let mut out = partition_pack_op(
+            &ul::GENERIC_STREAM_PARTITION,
+            here,
+            previous,
+            0,
+            0,
+            0,
+            0,
+            stream_id,
+            &containers,
+            &ul::OP_1A,
+        );
+        // Sequence numbers continue after the XML document (asdcplib's frame counter).
+        let sequence = 2 + self.resources.len() as u64;
+        out.extend_from_slice(&self.packet(&ul::GENERIC_STREAM_DATA, data, sequence));
+        self.file.write_all(&out)?;
+        self.stream_pos += out.len() as u64;
+        self.resources.push((
+            metadata::ResourceInfo {
+                id,
+                mime_type: mime_type.to_string(),
+                stream_id,
+            },
+            here,
+        ));
+        Ok(())
+    }
+
     pub fn frames_written(&self) -> u64 {
         self.offsets.len() as u64
     }
 
     /// Writes the footer, index and RIP, then the final header. Returns the file summary.
     pub fn finish(mut self) -> Result<Summary> {
-        let duration = self.offsets.len() as u64;
-        if duration == 0 {
+        if self.offsets.is_empty() {
             return Err(Error::Invalid("no frames were written".into()));
         }
+        let duration = match &self.essence {
+            Essence::TimedText(t) => t.duration,
+            _ => self.offsets.len() as u64,
+        };
+        let header_total = header_size(&self.essence);
+        let last_partition = self.resources.last().map_or(header_total, |r| r.1);
         let containers = self.containers();
-        let footer_pos = HEADER_SIZE + PARTITION_PACK_LEN as u64 + self.stream_pos;
+        let footer_pos = header_total + PARTITION_PACK_LEN as u64 + self.stream_pos;
 
         let index = self.index_segments();
         let footer = partition_pack(
             &ul::FOOTER_COMPLETE,
             footer_pos,
-            HEADER_SIZE,
+            last_partition,
             footer_pos,
             0,
             index.len() as u64,
@@ -229,14 +322,19 @@ impl TrackFileWriter {
         self.file.write_all(&footer)?;
         self.file.write_all(&index)?;
 
-        let rip = Bytes::default()
+        let mut rip = Bytes::default()
             .u32(0)
             .u64(0)
             .u32(BODY_SID)
-            .u64(HEADER_SIZE)
+            .u64(header_total);
+        for (r, at) in &self.resources {
+            rip = rip.u32(r.stream_id).u64(*at);
+        }
+        let entries = 3 + self.resources.len() as u32;
+        let rip = rip
             .u32(0)
             .u64(footer_pos)
-            .u32(16 + BER_LEN as u32 + 40) // total RIP length, including this field
+            .u32(16 + BER_LEN as u32 + 12 * entries + 4) // total RIP length, including this field
             .0;
         let mut rip_klv = Vec::new();
         put_klv(&mut rip_klv, &ul::RIP, &rip);
@@ -259,7 +357,7 @@ impl TrackFileWriter {
             }),
         };
         let meta = metadata::build(&info, self.options.ids.as_ref());
-        let header_byte_count = HEADER_SIZE - PARTITION_PACK_LEN as u64;
+        let header_byte_count = header_total - PARTITION_PACK_LEN as u64;
         let fill_len = header_byte_count as usize - meta.len();
         if fill_len < 16 + BER_LEN {
             return Err(Error::HeaderTooLarge(meta.len()));
@@ -277,7 +375,7 @@ impl TrackFileWriter {
         );
         header.extend_from_slice(&meta);
         put_klv(&mut header, &ul::FILL, &vec![0u8; fill_len - 16 - BER_LEN]);
-        debug_assert_eq!(header.len() as u64, HEADER_SIZE);
+        debug_assert_eq!(header.len() as u64, header_total);
 
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&header)?;
@@ -296,6 +394,7 @@ impl TrackFileWriter {
         match &self.essence {
             Essence::Picture(p) => p.edit_rate,
             Essence::Sound(s) => s.edit_rate,
+            Essence::TimedText(t) => t.edit_rate,
         }
     }
 
@@ -315,6 +414,12 @@ impl TrackFileWriter {
                 },
                 mca: s.mca.clone(),
             },
+            Essence::TimedText(t) => DescriptorInfo::TimedText {
+                resource_id: t.resource_id,
+                namespace: t.namespace.clone(),
+                language: t.language.clone(),
+                resources: self.resources.iter().map(|r| r.0.clone()).collect(),
+            },
         }
     }
 
@@ -327,6 +432,14 @@ impl TrackFileWriter {
                     ul::GC_ENCRYPTED
                 } else {
                     ul::GC_JPEG2000
+                },
+            ],
+            Essence::TimedText(_) => [
+                ul::GC_MULTIPLE,
+                if encrypted {
+                    ul::GC_ENCRYPTED
+                } else {
+                    ul::GC_TIMED_TEXT
                 },
             ],
             Essence::Sound(_) if encrypted => [ul::GC_MULTIPLE, ul::GC_ENCRYPTED],
@@ -403,6 +516,33 @@ fn partition_pack(
     body_sid: u32,
     containers: &[Ul; 2],
 ) -> Vec<u8> {
+    partition_pack_op(
+        key,
+        this,
+        previous,
+        footer,
+        header_bytes,
+        index_bytes,
+        index_sid,
+        body_sid,
+        containers,
+        &ul::OP_ATOM,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn partition_pack_op(
+    key: &Ul,
+    this: u64,
+    previous: u64,
+    footer: u64,
+    header_bytes: u64,
+    index_bytes: u64,
+    index_sid: u32,
+    body_sid: u32,
+    containers: &[Ul; 2],
+    op: &Ul,
+) -> Vec<u8> {
     let value = Bytes::default()
         .u16(1) // major version
         .u16(2) // minor version
@@ -415,7 +555,7 @@ fn partition_pack(
         .u32(index_sid)
         .u64(0) // body offset
         .u32(body_sid)
-        .raw(&ul::OP_ATOM)
+        .raw(op)
         .raw(&batch(containers, 16))
         .0;
     let mut out = Vec::with_capacity(PARTITION_PACK_LEN);

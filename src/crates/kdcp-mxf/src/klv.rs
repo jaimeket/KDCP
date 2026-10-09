@@ -306,6 +306,7 @@ pub mod props {
     pub const BLOCK_ALIGN: Prop = Static(0x3d0a, u(0x060e2b34_01010105_04020302_01000000));
     pub const AVG_BPS: Prop = Static(0x3d09, u(0x060e2b34_01010105_04020303_05000000));
     pub const CHANNEL_ASSIGNMENT: Prop = Static(0x3d32, u(0x060e2b34_01010107_04020101_05000000));
+    pub const DATA_ESSENCE_CODING: Prop = Static(0x3e01, u(0x060e2b34_01010103_04030302_00000000));
     // Index table segment
     pub const INDEX_EDIT_RATE: Prop = Static(0x3f0b, u(0x060e2b34_01010105_05300406_00000000));
     pub const INDEX_START: Prop = Static(0x3f0c, u(0x060e2b34_01010105_07020103_010a0000));
