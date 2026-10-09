@@ -467,39 +467,45 @@ fn selected_bytes(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) ->
         .sum()
 }
 
-/// Every hull point of every block as (slope, bytes it adds over the previous point). Because a
-/// block's hull slopes decrease, the bytes selected at λ are the sum over points with
-/// slope ≥ λ: one flat, vectorisable pass per bisection step instead of walking every block.
+/// Every hull point of every block as (slope, bytes it adds over the previous point), sorted by
+/// decreasing slope with running byte totals. Because a block's hull slopes decrease, the bytes
+/// selected at λ are the total over points with slope ≥ λ: a binary search per bisection step
+/// instead of walking every block.
 struct FlatHulls {
     slope: Vec<f64>,
-    bytes: Vec<f64>,
+    /// `total[i]`: bytes of the first `i` points.
+    total: Vec<usize>,
 }
 
 impl FlatHulls {
     fn new(hulls: &[Vec<HullPoint>]) -> Self {
         let n = hulls.iter().map(Vec::len).sum();
-        let (mut slope, mut bytes) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        let mut pts: Vec<(f64, usize)> = Vec::with_capacity(n);
         for h in hulls {
             let mut prev = 0;
             for (i, p) in h.iter().enumerate() {
-                slope.push(p.slope);
                 // `selected_bytes` counts rate + 4 for a block with any pass selected.
                 let add = if i == 0 { p.rate + 4 } else { p.rate - prev };
-                bytes.push(add as f64);
+                pts.push((p.slope, add));
                 prev = p.rate;
             }
         }
-        FlatHulls { slope, bytes }
+        pts.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut total = Vec::with_capacity(n + 1);
+        total.push(0);
+        let mut acc = 0;
+        for &(_, b) in &pts {
+            acc += b;
+            total.push(acc);
+        }
+        FlatHulls {
+            slope: pts.into_iter().map(|p| p.0).collect(),
+            total,
+        }
     }
 
     fn bytes_at(&self, lambda: f64) -> usize {
-        let total: f64 = self
-            .slope
-            .iter()
-            .zip(&self.bytes)
-            .map(|(&s, &b)| if s >= lambda { b } else { 0.0 })
-            .sum();
-        total as usize
+        self.total[self.slope.partition_point(|&s| s >= lambda)]
     }
 }
 
