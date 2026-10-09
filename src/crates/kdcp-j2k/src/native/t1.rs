@@ -9,7 +9,7 @@ use super::layout::Orient;
 #[cfg(test)]
 use super::mq::{CTX_RL, CTX_UNI, MqEncoder};
 
-pub use fast::encode_block;
+pub use fast::{encode_block, resume_block};
 
 /// Result of coding one code-block.
 #[derive(Clone, Debug, Default)]
@@ -21,6 +21,24 @@ pub struct CodedBlock {
     pub num_bitplanes: u32,
     /// Coding stopped before the last bit-plane (early stop); more passes exist.
     pub stopped_early: bool,
+    /// Where coding stopped, so [`resume_block`] can carry on instead of starting over.
+    pub resume: Option<Box<Resume>>,
+}
+
+/// The coder's state after an early stop, at a bit-plane boundary. The coefficient flags are
+/// not kept: they follow from the magnitudes and the plane, so they are rebuilt on resume.
+#[derive(Clone, Debug)]
+pub struct Resume {
+    pub(crate) mq: super::mq::MqEncoder,
+    /// The passes so far, with rates before the final truncation adjustments.
+    pub(crate) passes: Vec<Pass>,
+    /// The next bit-plane to code.
+    pub(crate) plane: u32,
+    /// Distortion estimate still removable (early-stop bound).
+    pub(crate) remaining: f64,
+    /// The early-stop estimate that ended coding: a resume with a threshold still above it
+    /// would stop at the same place.
+    pub(crate) estimate: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -177,6 +195,7 @@ pub fn encode_block_reference(values: &[f32], w: usize, h: usize, orient: Orient
     }
     CodedBlock {
         stopped_early: false,
+        resume: None,
         data,
         passes,
         num_bitplanes: nplanes,
@@ -373,6 +392,62 @@ mod tests {
                 assert!((x.distortion - y.distortion).abs() <= 1e-3 * (1.0 + y.distortion.abs()));
             }
         }
+    }
+
+    /// Stopping early and resuming with a lower threshold gives exactly what coding with the
+    /// lower threshold from the start gives.
+    #[test]
+    fn resuming_equals_coding_in_one_go() {
+        let mut seed = 777u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut resumed = 0;
+        for trial in 0..300 {
+            let w = 1 + (rnd() % 32) as usize;
+            let h = 1 + (rnd() % 32) as usize;
+            let orient = [Orient::Ll, Orient::Hl, Orient::Lh, Orient::Hh][trial % 4];
+            let vals: Vec<f32> = (0..w * h)
+                .map(|_| {
+                    let r = rnd();
+                    // Laplacian-ish: mostly small, some large.
+                    let m = ((r >> 8) % 1000) as f32 / 10.0;
+                    let m = if r % 7 == 0 { m * 30.0 } else { m };
+                    if r & 1 == 0 { m } else { -m }
+                })
+                .collect();
+            let (hi, lo) = (2000.0 + (rnd() % 5000) as f64, 1.0 + (rnd() % 400) as f64);
+            let first = encode_block(&vals, w, h, orient, Some(hi));
+            let resumed_block = resume_block(&vals, w, h, orient, Some(lo), first.clone());
+            let direct = encode_block(&vals, w, h, orient, Some(lo));
+            if first.stopped_early {
+                resumed += 1;
+            }
+            assert_eq!(
+                resumed_block.data,
+                direct.data,
+                "trial {trial} {w}x{h} first {} passes stopped {} plane {:?}, resumed {} direct {} nbp {}",
+                first.passes.len(),
+                first.stopped_early,
+                first.resume.as_ref().map(|r| r.plane),
+                resumed_block.passes.len(),
+                direct.passes.len(),
+                direct.num_bitplanes
+            );
+            assert_eq!(resumed_block.stopped_early, direct.stopped_early);
+            assert_eq!(resumed_block.passes.len(), direct.passes.len());
+            for (x, y) in resumed_block.passes.iter().zip(&direct.passes) {
+                assert_eq!(x.rate, y.rate);
+                assert_eq!(x.distortion, y.distortion);
+            }
+            // And resuming all the way down gives the full codeword.
+            let full = resume_block(&vals, w, h, orient, None, first);
+            assert_eq!(full.data, encode_block(&vals, w, h, orient, None).data);
+        }
+        assert!(resumed > 50, "the test should exercise resuming ({resumed})");
     }
 
     #[test]

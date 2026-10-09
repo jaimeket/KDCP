@@ -3,7 +3,7 @@
 use super::dwt::forward_2d;
 use super::layout::{Band, Resolution, codeblocks, resolutions};
 use super::quant::{ICT_NORMS, Step, band_norm};
-use super::t1::{CodedBlock, encode_block};
+use super::t1::{CodedBlock, encode_block, resume_block};
 use super::t2::{BlockContribution, encode_packet};
 use crate::{Error, J2kEncoder, J2kParams, Profile, Result, Xyz12Image};
 
@@ -78,7 +78,9 @@ fn encode_frame(
     use rayon::prelude::*;
     // Code-blocks are rayon tasks too: when frames are encoded in parallel, a core that runs
     // out of frames steals blocks from frames still in progress (efficiency cores are slow).
-    let recode = |j: &Job, c: f64| encode_block(&j.values, j.w, j.h, j.orient, Some(c / j.weight));
+    let recode = |j: &Job, c: f64, prev: CodedBlock| {
+        resume_block(&j.values, j.w, j.h, j.orient, Some(c / j.weight), prev)
+    };
     encode_frame_with(
         image,
         params,
@@ -107,9 +109,9 @@ pub(crate) struct Job {
     mb: i32,
 }
 
-/// Re-codes one block with a new early-stop λ (see the recoding rounds in
-/// [`encode_frame_with`]).
-pub(crate) type Recode = dyn Fn(&Job, f64) -> CodedBlock + Sync;
+/// Codes more of a block that stopped early, down to a new early-stop λ (see the recoding
+/// rounds in [`encode_frame_with`]).
+pub(crate) type Recode = dyn Fn(&Job, f64, CodedBlock) -> CodedBlock + Sync;
 
 /// The whole frame encoder with a pluggable Tier-1 stage (`code` must return one
 /// [`CodedBlock`] per job, in order).
@@ -279,9 +281,14 @@ pub(crate) fn encode_frame_with(
             }
             use rayon::prelude::*;
             // λ only rises as blocks gain passes, so half the current λ is a safe new cut.
+            let previous: Vec<CodedBlock> = again
+                .iter()
+                .map(|&i| std::mem::take(&mut blocks[i].coded))
+                .collect();
             let recoded: Vec<CodedBlock> = again
                 .par_iter()
-                .map(|&i| recode(&jobs[i], lambda[jobs[i].comp] * 0.5))
+                .zip(previous)
+                .map(|(&i, prev)| recode(&jobs[i], lambda[jobs[i].comp] * 0.5, prev))
                 .collect();
             for (&i, coded) in again.iter().zip(recoded) {
                 cuts[i] = lambda[jobs[i].comp] * 0.5;

@@ -4,7 +4,7 @@
 
 use super::super::layout::Orient;
 use super::super::mq::{CTX_RL, CTX_UNI, MqEncoder};
-use super::{CodedBlock, Pass};
+use super::{CodedBlock, Pass, Resume};
 
 // Neighbour significance bits (bits 0..8) and neighbour sign bits for the 4-neighbourhood.
 const S_NW: u16 = 1 << 0;
@@ -320,6 +320,37 @@ pub fn encode_block(
     orient: Orient,
     stop_below: Option<f64>,
 ) -> CodedBlock {
+    code(values, w, h, orient, stop_below, None)
+}
+
+/// Continues a block that stopped early (`prev` must come from coding the same `values`) down
+/// to the new early-stop threshold. The result is what coding with that threshold from the
+/// start would have given.
+pub fn resume_block(
+    values: &[f32],
+    w: usize,
+    h: usize,
+    orient: Orient,
+    stop_below: Option<f64>,
+    prev: CodedBlock,
+) -> CodedBlock {
+    match &prev.resume {
+        Some(r) if stop_below.is_none_or(|t| r.estimate >= t) => {
+            let r = prev.resume.expect("matched");
+            code(values, w, h, orient, stop_below, Some(*r))
+        }
+        _ => prev,
+    }
+}
+
+fn code(
+    values: &[f32],
+    w: usize,
+    h: usize,
+    orient: Orient,
+    stop_below: Option<f64>,
+    resume: Option<Resume>,
+) -> CodedBlock {
     // |v| in f32 and its integer magnitude.
     let absval: Vec<f32> = values.iter().map(|v| v.abs()).collect();
     let mags: Vec<u32> = absval.iter().map(|&a| a as u32).collect();
@@ -359,18 +390,27 @@ pub fn encode_block(
             *m = (*m).max(v);
         }
     }
-    let mut mq = MqEncoder::new();
     let mut stopped_early = false;
-    let mut passes = Vec::with_capacity(3 * nplanes as usize);
-
-    // Distortion still removable by later passes: starts at the block's energy, minus each
-    // pass's gain. Used for the early-stop bound below.
-    let mut remaining: f64 = if stop_below.is_some() {
-        energy(&absval)
-    } else {
-        0.0
+    let (mut mq, mut passes, mut remaining, top) = match resume {
+        Some(r) => {
+            rebuild_flags(&mut fl, &mags, values, w, r.plane);
+            (r.mq, r.passes, r.remaining, r.plane)
+        }
+        // Distortion still removable by later passes: starts at the block's energy, minus
+        // each pass's gain. Used for the early-stop bound below.
+        None => (
+            MqEncoder::new(),
+            Vec::with_capacity(3 * nplanes as usize),
+            if stop_below.is_some() {
+                energy(&absval)
+            } else {
+                0.0
+            },
+            nplanes - 1,
+        ),
     };
-    for p in (0..nplanes).rev() {
+    let mut snapshot = None;
+    for p in (0..=top).rev() {
         let plane_start = (passes.len(), mq.num_bytes());
         let inv = 1.0 / (1u32 << p) as f32;
         let scale = 4f64.powi(p as i32);
@@ -532,8 +572,16 @@ pub fn encode_block(
             } else {
                 f64::INFINITY
             };
-            if p > 0 && bound.min(predicted) < t {
+            let estimate = bound.min(predicted);
+            if p > 0 && estimate < t {
                 stopped_early = true;
+                snapshot = Some(Box::new(Resume {
+                    mq: mq.clone(),
+                    passes: passes.clone(),
+                    plane: p - 1,
+                    remaining,
+                    estimate,
+                }));
                 break;
             }
         }
@@ -551,5 +599,24 @@ pub fn encode_block(
         passes,
         num_bitplanes: nplanes,
         stopped_early,
+        resume: snapshot,
+    }
+}
+
+/// The flags as they are at the start of bit-plane `p`: significant where a bit above `p` is
+/// set, refined where one above `p + 1` is, nothing visited. Signs were set by the caller.
+fn rebuild_flags(fl: &mut Flags, mags: &[u32], values: &[f32], w: usize, p: u32) {
+    for (k, &m) in mags.iter().enumerate() {
+        if m >> (p + 1) == 0 {
+            continue;
+        }
+        let (y, x) = (k / w, k % w);
+        let (st, r) = (y / 4, y % 4);
+        let ci = fl.ci(st, x);
+        let mut own = fl.significant_except_own(ci, r, values[k] < 0.0);
+        if m >> (p + 2) != 0 {
+            own |= (REFINED as u64) << (16 * r);
+        }
+        fl.cols[ci] |= own;
     }
 }

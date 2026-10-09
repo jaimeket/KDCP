@@ -113,6 +113,7 @@ static RECORDS: [u32; 128] = build_records();
 /// Context slots, a power of two so `cx & (SLOTS - 1)` needs no bounds check.
 const SLOTS: usize = 32;
 
+#[derive(Clone, Debug)]
 pub struct MqEncoder {
     a: u32,
     /// C, 64 bits wide: renormalisation shifts it straight away and the byte output catches up

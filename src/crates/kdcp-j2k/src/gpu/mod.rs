@@ -293,6 +293,7 @@ impl GpuT1 {
                     passes,
                     num_bitplanes: r.num_bitplanes,
                     stopped_early: false,
+                    resume: None,
                 }
             })
             .collect()
