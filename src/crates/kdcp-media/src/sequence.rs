@@ -13,7 +13,8 @@ use crate::{
     VideoInfo,
 };
 
-const EXTENSIONS: [&str; 5] = ["png", "tif", "tiff", "jpg", "jpeg"];
+/// File extensions read as images (sequences and stills).
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "tif", "tiff", "jpg", "jpeg"];
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImageSequenceBackend {
@@ -47,7 +48,7 @@ impl ImageSequence {
             .filter(|p| {
                 p.extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+                    .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
             })
             .collect();
         // Natural order so frame_9 sorts before frame_10 even without zero padding.
@@ -55,7 +56,7 @@ impl ImageSequence {
         let first = files.first().ok_or_else(|| {
             Error::Sequence(format!("no PNG, TIFF or JPEG files in {}", dir.display()))
         })?;
-        let probe = load(first)?;
+        let probe = load_image(first)?;
         let duration = files.len() as f64 / frame_rate.to_f64();
         let info = MediaInfo {
             path: dir.to_path_buf(),
@@ -110,7 +111,7 @@ impl MediaSource for ImageSequence {
             .as_ref()
             .map_or(24.0, |v| v.frame_rate.to_f64());
         let frame = VideoFrame {
-            image: load(path)?,
+            image: load_image(path)?,
             time_seconds: self.next as f64 / rate,
         };
         self.next += 1;
@@ -122,7 +123,8 @@ impl MediaSource for ImageSequence {
     }
 }
 
-fn load(path: &Path) -> Result<Rgb16Image> {
+/// Loads one PNG, TIFF or JPEG as 16-bit RGB (also used for still-image content).
+pub fn load_image(path: &Path) -> Result<Rgb16Image> {
     let img = image::open(path)
         .map_err(|e| Error::Sequence(format!("{}: {e}", path.display())))?
         .into_rgb16();

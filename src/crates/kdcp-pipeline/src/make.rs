@@ -1,0 +1,405 @@
+//! `make_dcp`: checks the film, encodes picture and sound per reel, writes the CPL (markers,
+//! MCA sound configuration, metadata), PKL, ASSETMAP and VOLINDEX, signs, and verifies.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, anyhow, bail};
+use kdcp_core::{RandomIds, Timestamp, Uuid};
+use kdcp_crypto::Signer;
+use kdcp_dcp::cpl::{
+    CompositionMetadata, ContentKind, Cpl, Marker, PictureAsset, Rating, Reel, ReelAsset,
+    ReelMarkers,
+};
+use kdcp_dcp::{PackageOptions, Standard, TrackFileEntry, write_package};
+use kdcp_j2k::{EncoderKind, J2kParams};
+use kdcp_mxf::ContentKey;
+use kdcp_project::keys::{KeyEntry, KeyStore};
+use kdcp_project::playlist::Playlist;
+use kdcp_project::{Film, Resolution};
+
+use crate::audio::{mca_for, write_sound};
+use crate::cache::FrameCache;
+use crate::video::{VideoJob, write_picture};
+use crate::{CancelToken, Progress, Stage};
+
+pub struct MakeOptions<'a> {
+    /// The project folder: the default output parent, the frame cache and `keys.kdcp` live
+    /// here. `None` disables the cache and needs `output`.
+    pub project_dir: Option<PathBuf>,
+    /// Output folder; default `<project>/<DCP name>` (or `film.output`).
+    pub output: Option<PathBuf>,
+    /// Encode threads; default: all cores.
+    pub threads: Option<usize>,
+    /// Signs the CPL and PKL when `film.dcp.signed` is on.
+    pub signer: Option<&'a Signer>,
+    /// Replace the DCP files in an existing output folder.
+    pub overwrite: bool,
+    /// Run the verifier at the end (hashes, structure, signatures, J2K profile).
+    pub verify: bool,
+    pub cancel: CancelToken,
+    pub progress: Option<&'a (dyn Fn(Progress) + Sync)>,
+}
+
+impl Default for MakeOptions<'_> {
+    fn default() -> Self {
+        MakeOptions {
+            project_dir: None,
+            output: None,
+            threads: None,
+            signer: None,
+            overwrite: false,
+            verify: true,
+            cancel: CancelToken::new(),
+            progress: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MadeDcp {
+    pub dir: PathBuf,
+    pub name: String,
+    pub cpl_id: Uuid,
+    pub frames: u64,
+    pub reels: usize,
+    /// Frames encoded in this run, and frames reused from the cache.
+    pub encoded: u64,
+    pub cached: u64,
+    pub elapsed: Duration,
+    pub report: Option<kdcp_dcp::verify::Report>,
+}
+
+pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
+    let start = Instant::now();
+    let noop = |_: Progress| {};
+    let progress: &(dyn Fn(Progress) + Sync) = opts.progress.unwrap_or(&noop);
+
+    // 1. Checks.
+    if film.dcp.standard == Standard::Interop {
+        bail!("Interop DCPs are not supported yet (planned for Phase 7); use SMPTE");
+    }
+    if let Some(c) = film.content.iter().find(|c| c.examined.is_none()) {
+        bail!("{} has not been examined", c.path.display());
+    }
+    if film.dcp.bandwidth_mbps == 0 || film.dcp.bandwidth_mbps > kdcp_j2k::MAX_BITRATE_MBPS {
+        bail!(
+            "JPEG2000 bandwidth must be 1–{} Mbit/s",
+            kdcp_j2k::MAX_BITRATE_MBPS
+        );
+    }
+    let playlist = Playlist::new(film);
+    if playlist.length == 0 {
+        bail!("nothing to make: add content with video or audio");
+    }
+    let len = playlist.length;
+    if film.dcp.content_kind == ContentKind::Feature
+        && (film.markers.ffec.is_none() || film.markers.ffmc.is_none())
+    {
+        bail!(
+            "feature DCPs need FFEC and FFMC markers (first frame of end credits / moving \
+             credits; Bv2.1). Set them, e.g. `kdcp set <project> markers.ffec=<frame> \
+             markers.ffmc=<frame>`, or choose another content kind (dcp.content_kind)"
+        );
+    }
+    for (label, offset) in film.markers.set_markers() {
+        if offset >= len {
+            bail!("marker {label} at frame {offset} is past the end ({len} frames)");
+        }
+    }
+    let fps = playlist.frame_rate;
+    let reels = playlist.reels(film);
+    let params = match film.dcp.resolution {
+        Resolution::TwoK => J2kParams::cinema_2k(film.dcp.bandwidth_mbps, fps),
+        Resolution::FourK => J2kParams::cinema_4k(film.dcp.bandwidth_mbps, fps),
+    };
+    let kind: EncoderKind = film.dcp.encoder.parse().map_err(|e: String| anyhow!(e))?;
+    let encoder = kind.create();
+
+    // 2. Output folder.
+    let now = Timestamp::now();
+    let (y, m, d, ..) = now.to_utc();
+    let name = film.dcp_name(&format!("{y:04}{m:02}{d:02}"));
+    let dir = opts
+        .output
+        .clone()
+        .or_else(|| film.output.clone())
+        .or_else(|| opts.project_dir.as_ref().map(|p| p.join(&name)))
+        .context("no output folder (give a project folder or an output path)")?;
+    prepare_output(&dir, opts.overwrite)?;
+
+    // 3. Keys (reused from keys.kdcp so existing KDMs keep working).
+    let (pic_key, snd_key) = if film.dcp.encrypted {
+        let pd = opts
+            .project_dir
+            .as_deref()
+            .context("encrypted DCPs need a project folder to keep keys.kdcp in")?;
+        content_keys(pd)?
+    } else {
+        (None, None)
+    };
+
+    // 4. Picture.
+    let cache = FrameCache::new(opts.project_dir.as_deref());
+    let threads = opts.threads.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
+    });
+    let video = write_picture(&VideoJob {
+        film,
+        playlist: &playlist,
+        reels: &reels,
+        dir: &dir,
+        cache: &cache,
+        encoder: encoder.as_ref(),
+        encoder_name: kind.name(),
+        params,
+        key: pic_key.clone(),
+        threads,
+        cancel: &opts.cancel,
+        progress,
+    })?;
+
+    // 5. Sound.
+    let sound = write_sound(
+        film,
+        &playlist,
+        &reels,
+        &dir,
+        snd_key.clone(),
+        &opts.cancel,
+        progress,
+    )?;
+
+    // 6. CPL.
+    let edit_rate = (fps.fps(), 1);
+    let container = film.container_size();
+    let asset = |id, n: u64, key: &Option<ContentKey>| ReelAsset {
+        id,
+        annotation: None,
+        edit_rate,
+        intrinsic_duration: n,
+        entry_point: 0,
+        duration: n,
+        key_id: key.as_ref().map(|k| k.id),
+        hash: None,
+    };
+    // FFOC at offset 1 of the first reel and LFOC on the last frame (as DCP-o-matic and
+    // libdcp do), unless the user set them; then every other marker the user set.
+    let mut markers: Vec<(&str, u64)> = vec![
+        ("FFOC", film.markers.ffoc.unwrap_or(1.min(len - 1))),
+        ("LFOC", film.markers.lfoc.unwrap_or(len - 1)),
+    ];
+    markers.extend(
+        film.markers
+            .set_markers()
+            .into_iter()
+            .filter(|(l, _)| *l != "FFOC" && *l != "LFOC"),
+    );
+    let cpl_reels: Vec<Reel> = reels
+        .iter()
+        .zip(video.reels.iter().zip(&sound))
+        .map(|(range, (pic, snd))| {
+            let n = range.end - range.start;
+            let mut reel_markers: Vec<Marker> = markers
+                .iter()
+                .filter(|(_, o)| range.contains(o))
+                .map(|(l, o)| Marker {
+                    label: (*l).into(),
+                    offset: o - range.start,
+                })
+                .collect();
+            reel_markers.sort_by_key(|m| m.offset);
+            Reel {
+                id: Uuid::new_v4(),
+                picture: Some(PictureAsset {
+                    asset: asset(pic.id, pic.frames, &pic_key),
+                    frame_rate: edit_rate,
+                    screen_aspect: container,
+                }),
+                sound: Some(asset(snd.id, n, &snd_key)),
+                subtitle: None,
+                markers: (!reel_markers.is_empty()).then(|| ReelMarkers {
+                    id: Uuid::new_v4(),
+                    markers: reel_markers,
+                }),
+            }
+        })
+        .collect();
+    let mca = mca_for(film);
+    let md = &film.metadata;
+    let mut cpl = Cpl {
+        id: Uuid::new_v4(),
+        annotation: Some(name.clone()),
+        issue_date: now,
+        issuer: md.issuer.clone(),
+        creator: md.creator.clone(),
+        content_title: name.clone(),
+        content_kind: film.dcp.content_kind,
+        content_version_id: format!("urn:uuid:{}", Uuid::new_v4()),
+        content_version_label: format!("{name}_{y:04}-{m:02}-{d:02}"),
+        ratings: md
+            .ratings
+            .iter()
+            .map(|r| Rating {
+                agency: r.agency.clone(),
+                label: r.label.clone(),
+            })
+            .collect(),
+        reels: cpl_reels,
+        metadata: Some(CompositionMetadata {
+            id: Uuid::new_v4(),
+            full_title: film.name.clone(),
+            title_language: film.audio.language.clone(),
+            release_territory: md.release_territory.clone(),
+            version_number: md.version_number,
+            chain: md.chain.clone(),
+            distributor: md.distributor.clone(),
+            facility: md.facility.clone(),
+            main_sound_configuration: mca.soundfield.cpl_configuration(&mca.channels),
+            main_sound_sample_rate: film.audio.sample_rate,
+            stored_area: container,
+            active_area: container,
+            subtitle_languages: Vec::new(),
+        }),
+    };
+    let tracks: Vec<TrackFileEntry> = video
+        .reels
+        .iter()
+        .map(|p| TrackFileEntry {
+            id: p.id,
+            file_name: p.file_name.clone(),
+        })
+        .chain(sound.iter().map(|s| TrackFileEntry {
+            id: s.id,
+            file_name: s.file_name.clone(),
+        }))
+        .collect();
+
+    // 7. Package (hash, sign).
+    let total_bytes: u64 = tracks
+        .iter()
+        .filter_map(|t| std::fs::metadata(dir.join(&t.file_name)).ok())
+        .map(|m| m.len())
+        .sum();
+    let signer = if film.dcp.signed { opts.signer } else { None };
+    write_package(
+        &dir,
+        &mut cpl,
+        &tracks,
+        &PackageOptions {
+            standard: film.dcp.standard,
+            signer,
+            issuer: md.issuer.clone(),
+            creator: md.creator.clone(),
+            annotation: name.clone(),
+            issue_date: now,
+            ids: &RandomIds,
+        },
+        |done| {
+            progress(Progress {
+                stage: Stage::Hashing,
+                done,
+                total: total_bytes,
+                fps: None,
+            })
+        },
+    )?;
+
+    // 8. Verify.
+    let report = opts.verify.then(|| {
+        progress(Progress {
+            stage: Stage::Verifying,
+            done: 0,
+            total: 1,
+            fps: None,
+        });
+        // The hashes were just computed from these files; re-hashing would only double the
+        // I/O. Structure, signatures and J2K profile are checked.
+        kdcp_dcp::verify::verify(
+            &dir,
+            &kdcp_dcp::verify::Options {
+                check_hashes: false,
+                ..Default::default()
+            },
+        )
+    });
+
+    Ok(MadeDcp {
+        dir,
+        name,
+        cpl_id: cpl.id,
+        frames: len,
+        reels: reels.len(),
+        encoded: video.encoded,
+        cached: video.cached,
+        elapsed: start.elapsed(),
+        report,
+    })
+}
+
+/// DCP files KDCP writes (removed from an existing output folder when overwriting).
+fn is_dcp_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".mxf") || lower.ends_with(".xml") || lower == "assetmap" || lower == "volindex"
+}
+
+fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> {
+    if dir.exists() {
+        let entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        if !entries.is_empty() {
+            if !overwrite {
+                bail!(
+                    "{} already exists and isn't empty (use --force to replace the DCP in it)",
+                    dir.display()
+                );
+            }
+            for p in entries {
+                let dcp = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(is_dcp_file);
+                if dcp && p.is_file() {
+                    std::fs::remove_file(&p).with_context(|| format!("{}", p.display()))?;
+                }
+            }
+        }
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))
+}
+
+fn content_keys(project_dir: &Path) -> anyhow::Result<(Option<ContentKey>, Option<ContentKey>)> {
+    let mut store = KeyStore::load(project_dir)?;
+    let mut changed = false;
+    let mut get = |kind: &str| -> anyhow::Result<ContentKey> {
+        if let Some(e) = store.of_kind(kind) {
+            return parse_key(e);
+        }
+        let k = ContentKey::generate();
+        store.keys.push(KeyEntry {
+            id: k.id,
+            key: k.key.iter().map(|b| format!("{b:02x}")).collect(),
+            kind: kind.into(),
+        });
+        changed = true;
+        Ok(k)
+    };
+    let (pic, snd) = (get("MDIK")?, get("MDAK")?);
+    if changed {
+        store.save(project_dir)?;
+    }
+    Ok((Some(pic), Some(snd)))
+}
+
+fn parse_key(e: &KeyEntry) -> anyhow::Result<ContentKey> {
+    let bytes: Vec<u8> = (0..e.key.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(e.key.get(i..i + 2).unwrap_or("zz"), 16))
+        .collect::<Result<_, _>>()
+        .map_err(|_| anyhow!("keys.kdcp: key {} is not hex", e.id))?;
+    let key: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("keys.kdcp: key {} is not 16 bytes", e.id))?;
+    Ok(ContentKey { id: e.id, key })
+}

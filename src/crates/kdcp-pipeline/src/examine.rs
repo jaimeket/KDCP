@@ -1,0 +1,89 @@
+//! Examining content: what kind it is, its size, frame rate, length and audio streams.
+
+use std::path::Path;
+
+use anyhow::Context;
+use kdcp_core::Rational;
+use kdcp_media::{FfmpegBackend, IMAGE_EXTENSIONS, MediaBackend, MediaInfo, StreamSelection};
+use kdcp_project::{Content, ContentType, Examined, ExaminedAudio, ExaminedVideo};
+
+/// Probes a file, image-sequence folder or still image.
+pub fn examine(path: &Path) -> anyhow::Result<Examined> {
+    if path.is_dir() {
+        let seq = kdcp_media::ImageSequenceBackend::default()
+            .open(path, StreamSelection::default())
+            .with_context(|| format!("{}", path.display()))?;
+        return Ok(from_info(seq.info(), ContentType::ImageSequence));
+    }
+    let is_image = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+    if is_image {
+        let img = kdcp_media::load_image(path).with_context(|| format!("{}", path.display()))?;
+        return Ok(Examined {
+            kind: ContentType::Still,
+            format: "image".into(),
+            duration_seconds: None,
+            video: Some(ExaminedVideo {
+                width: img.width(),
+                height: img.height(),
+                frame_rate: Rational::integer(24),
+                sample_aspect: Rational::integer(1),
+                frames: 1,
+                colour_space: "rgb".into(),
+                full_range: true,
+            }),
+            audio: Vec::new(),
+        });
+    }
+    let src = FfmpegBackend
+        .open(
+            path,
+            StreamSelection {
+                video: true,
+                audio: None,
+            },
+        )
+        .with_context(|| format!("{}", path.display()))?;
+    Ok(from_info(src.info(), ContentType::Movie))
+}
+
+/// Examines `content.path` and stores the result (and the defaults that follow, like the
+/// audio mapping for `dcp_channels`).
+pub fn examine_content(content: &mut Content, dcp_channels: u16) -> anyhow::Result<()> {
+    let ex = examine(&content.path)?;
+    content.set_examined(ex, dcp_channels);
+    Ok(())
+}
+
+fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
+    let video = info.video.as_ref().map(|v| ExaminedVideo {
+        width: v.width,
+        height: v.height,
+        frame_rate: v.frame_rate,
+        sample_aspect: v.sample_aspect,
+        frames: v.frames.unwrap_or_else(|| {
+            (info.duration_seconds.unwrap_or(0.0) * v.frame_rate.to_f64()).round() as u64
+        }),
+        colour_space: v.colour_space.clone(),
+        full_range: v.full_range,
+    });
+    Examined {
+        kind,
+        format: info.format.clone(),
+        duration_seconds: info.duration_seconds,
+        video,
+        audio: info
+            .audio
+            .iter()
+            .map(|a| ExaminedAudio {
+                channels: a.channels,
+                sample_rate: a.sample_rate,
+                layout: a.layout.clone(),
+                lufs: None,
+                peak_dbfs: None,
+            })
+            .collect(),
+    }
+}

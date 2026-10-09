@@ -13,7 +13,7 @@ use kdcp_core::Rational;
 use kdcp_image::Rgb16Image;
 
 pub use ffmpeg::FfmpegBackend;
-pub use sequence::ImageSequenceBackend;
+pub use sequence::{IMAGE_EXTENSIONS, ImageSequenceBackend, load_image};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -354,13 +354,12 @@ impl Content {
 
     /// Applies what an examine found and the defaults that follow from it (audio mapping).
     pub fn set_examined(&mut self, examined: Examined, dcp_channels: u16) {
-        if let Some(a) = examined.audio.get(self.audio.stream) {
-            if self.audio.mapping.inputs() != a.channels as usize
-                || self.audio.mapping.outputs() != dcp_channels as usize
-            {
-                self.audio.mapping =
-                    ChannelMap::default_for(a.channels as usize, dcp_channels as usize);
-            }
+        if let Some(a) = examined.audio.get(self.audio.stream)
+            && (self.audio.mapping.inputs() != a.channels as usize
+                || self.audio.mapping.outputs() != dcp_channels as usize)
+        {
+            self.audio.mapping =
+                ChannelMap::default_for(a.channels as usize, dcp_channels as usize);
         }
         self.examined = Some(examined);
     }

@@ -5,10 +5,29 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The transcoder: Film to frames to JPEG2000 to MXF to DCP."
+description = "The KDCP transcoder: Film → decode → image/audio processing → JPEG2000 → MXF → DCP."
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-project.workspace = true
+kdcp-media.workspace = true
+kdcp-image.workspace = true
+kdcp-audio.workspace = true
+kdcp-j2k.workspace = true
+kdcp-mxf.workspace = true
+kdcp-dcp.workspace = true
+kdcp-crypto.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+blake3.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

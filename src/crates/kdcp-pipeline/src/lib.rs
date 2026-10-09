@@ -1,1 +1,68 @@
-//! The transcoder: Film to frames to JPEG2000 to MXF to DCP.
+//! The KDCP transcoder (plan §5.4): turns a [`kdcp_project::Film`] into a DCP.
+//!
+//! ```text
+//! decode thread ─▶ bounded channel ─▶ N workers (crop → fit → place → fade → X'Y'Z' → J2K)
+//!      │ (cache hits, repeats)                         │ (frame cache write)
+//!      └───────────────────────────────▶ writer: reorder buffer → picture MXF per reel
+//! audio: decode → speed-change resample → channel matrix × gain → mix → 24-bit → sound MXF
+//! → CPL (markers, MCA config) → PKL (hashes) → ASSETMAP/VOLINDEX → sign → verify
+//! ```
+//!
+//! - [`make_dcp`] is the entry point; [`examine`] probes content first.
+//! - Encoded frames are cached under `<project>/cache/j2c`, keyed by everything that affects
+//!   the picture ([`cache`]), so re-making after a metadata change is fast.
+//! - Cancelling is cooperative ([`CancelToken`]); progress arrives as [`Progress`] events.
+
+mod audio;
+pub mod cache;
+pub mod certs;
+pub mod examine;
+mod make;
+mod video;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use make::{MadeDcp, MakeOptions, make_dcp};
+
+/// Shared cancel flag, checked between frames.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The error a cancelled make returns (find it with `anyhow::Error::is::<Cancelled>()`).
+#[derive(Debug, thiserror::Error)]
+#[error("cancelled")]
+pub struct Cancelled;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Video,
+    Audio,
+    Hashing,
+    Verifying,
+}
+
+/// A progress event: `done` of `total` units (frames, or bytes when hashing).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Progress {
+    pub stage: Stage,
+    pub done: u64,
+    pub total: u64,
+    /// Frames per second (video stage only).
+    pub fps: Option<f64>,
+}
