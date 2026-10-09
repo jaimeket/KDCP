@@ -1177,7 +1177,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
       CPL/PKL/ASSETMAP/VOLINDEX (extensionless files, `asdcpKind` types, decimal ScreenAspectRatio, no CompositionMetadataAsset) and RSA-SHA1 signing. Validated with our verifier,
       ClairMeta, dcpverify (`--ignore-bv21-smpte`) and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`, `pipeline.rs`).
 - [ ] 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
-- [ ] VF/OV support: Add DCP as content, then reference assets from the OV instead of
+- [x] (**done 2026-10-09**: `Film.reference` (Editor "Version of → Original DCP…", `kdcp set <p> reference=<OV dir>`); `vf.rs` writes only new subtitle/sound tracks and the CPL points at the OV's picture/sound assets with their hashes; the reader now parses ST 429-16 metadata and Interop decimal aspect ratios. Not yet: encrypted VFs, Interop VF subtitles, verifier support for a VF + OV pair) VF/OV support: reference assets from the OV instead of
       re-encoding.
 - [x] (**done 2026-10-09**: new crate `kdcp-export`; `kdcp export <dcp> -o f.mp4|f.mov [--format prores] [--half] [--kdm]`; Player "Export video…". LGPL FFmpeg has no libx264, so MP4 = `h264_videotoolbox` + AAC, MOV = `prores_ks` + PCM) Export (DCP → MP4/ProRes via FFmpeg) for screeners.
 - [~] (**partly done 2026-10-09**: `cargo xtask package` builds an ad-hoc-signed arm64 KDCP.app with a bundled LGPL FFmpeg 9.0.2 (`cargo xtask ffmpeg`; Homebrew FFmpeg is GPL and is NOT bundled) and a .dmg; universal binary, Developer ID and notarization open) Packaging (`xtask package`):

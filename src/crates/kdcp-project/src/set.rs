@@ -57,6 +57,14 @@ fn walk<'a>(mut v: &'a mut Value, path: &str) -> Result<&'a mut Value> {
 
 fn shorthand(path: &str, raw: &str) -> Result<Option<Value>> {
     let bad = |what: &str| Error::Invalid(format!("{path}={raw}: {what}"));
+    // `reference=<OV folder>` makes this a VF of that DCP; `reference=none` goes back to an OV.
+    if path == "reference" && !raw.starts_with('{') {
+        return Ok(Some(if raw.eq_ignore_ascii_case("none") {
+            Value::Null
+        } else {
+            serde_json::json!({ "path": raw, "cpl": null })
+        }));
+    }
     if path.ends_with("video.fit") && !raw.starts_with('{') {
         let v = match raw.to_ascii_lowercase().as_str() {
             "fit" => serde_json::json!({"mode": "fit"}),

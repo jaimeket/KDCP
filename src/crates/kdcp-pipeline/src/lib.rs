@@ -21,6 +21,7 @@ pub mod kdm;
 mod make;
 pub mod preview;
 mod text;
+mod vf;
 mod video;
 
 use std::sync::Arc;

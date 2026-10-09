@@ -61,6 +61,18 @@ pub struct Film {
     pub content: Vec<Content>,
     /// Output folder; `None` means `<project>/<DCP name>/`.
     pub output: Option<PathBuf>,
+    /// Make a version file (VF) of this original instead of encoding picture: the CPL refers
+    /// to the OV's picture (and sound) assets, and only the new content is written.
+    pub reference: Option<Reference>,
+}
+
+/// The original-version DCP a VF refers to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reference {
+    /// The OV's DCP folder.
+    pub path: PathBuf,
+    /// Which of its CPLs; `None` takes the first.
+    pub cpl: Option<Uuid>,
 }
 
 impl Default for Film {
@@ -75,6 +87,7 @@ impl Default for Film {
             markers: Markers::default(),
             content: Vec::new(),
             output: None,
+            reference: None,
         }
     }
 }

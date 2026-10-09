@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use kdcp_core::{Timestamp, Uuid};
 use roxmltree::{Document, Node};
 
-use crate::cpl::{ContentKind, Cpl, Marker, PictureAsset, Rating, Reel, ReelAsset, ReelMarkers};
+use crate::cpl::{
+    CompositionMetadata, ContentKind, Cpl, Marker, PictureAsset, Rating, Reel, ReelAsset,
+    ReelMarkers,
+};
 use crate::pkl::{PackageAsset, Pkl};
 use crate::{Error, Result, Standard};
 
@@ -158,7 +161,7 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
                     Ok(PictureAsset {
                         asset: reel_asset(p)?,
                         frame_rate: pair(text(p, "FrameRate")).unwrap_or((24, 1)),
-                        screen_aspect: pair(text(p, "ScreenAspectRatio")).unwrap_or((0, 1)),
+                        screen_aspect: aspect(text(p, "ScreenAspectRatio")),
                     })
                 })
                 .transpose()?;
@@ -219,9 +222,54 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
                 label: text(r, "Label").unwrap_or_default().to_string(),
             })
             .collect(),
+        metadata: children(root, "ReelList")
+            .flat_map(|l| children(l, "Reel"))
+            .filter_map(|r| child(r, "AssetList"))
+            .find_map(|l| child(l, "CompositionMetadataAsset"))
+            .and_then(composition_metadata),
         reels,
-        metadata: None,
     })
+}
+
+/// ST 429-16 composition metadata (SMPTE only), as far as KDCP writes it.
+fn composition_metadata(n: Node) -> Option<CompositionMetadata> {
+    let area = |name: &str| {
+        let a = child(n, name)?;
+        Some((
+            text(a, "Width")?.trim().parse().ok()?,
+            text(a, "Height")?.trim().parse().ok()?,
+        ))
+    };
+    let title = child(n, "FullContentTitleText")?;
+    Some(CompositionMetadata {
+        id: uuid(text(n, "Id")).ok()?,
+        full_title: title.text().unwrap_or_default().to_string(),
+        title_language: title.attribute("language").unwrap_or("en").to_string(),
+        release_territory: text(n, "ReleaseTerritory")?.trim().to_string(),
+        version_number: text(n, "VersionNumber")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1),
+        chain: text(n, "Chain").map(|t| t.trim().to_string()),
+        distributor: text(n, "Distributor").map(|t| t.trim().to_string()),
+        facility: text(n, "Facility").map(|t| t.trim().to_string()),
+        main_sound_configuration: text(n, "MainSoundConfiguration")?.trim().to_string(),
+        main_sound_sample_rate: pair(text(n, "MainSoundSampleRate")).map_or(48_000, |p| p.0),
+        stored_area: area("MainPictureStoredArea")?,
+        active_area: area("MainPictureActiveArea")?,
+        subtitle_languages: text(n, "MainSubtitleLanguageList")
+            .map(|t| t.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default(),
+    })
+}
+
+/// SMPTE writes the aspect ratio as a rational (`1998 1080`), Interop as a decimal (`1.85`).
+fn aspect(t: Option<&str>) -> (u32, u32) {
+    match t.map(str::trim) {
+        Some(s) if s.contains('.') => s
+            .parse::<f64>()
+            .map_or((0, 1), |v| ((v * 1000.0).round() as u32, 1000)),
+        other => pair(other).unwrap_or((0, 1)),
+    }
 }
 
 fn reel_asset(n: Node) -> Result<ReelAsset> {

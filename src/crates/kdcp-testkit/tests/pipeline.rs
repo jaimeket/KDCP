@@ -330,3 +330,95 @@ fn makes_interop_dcps_plain_and_encrypted() {
         oracles(&made.dir);
     }
 }
+
+/// A VF refers to the OV's picture and sound and writes only its own subtitle track.
+#[test]
+fn version_file_references_the_ov() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(ov_film) = film_with_clip(dir.path(), 4.0) else {
+        return;
+    };
+    let s = signer();
+    let ov = make_dcp(
+        &ov_film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("ov-project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+
+    // The VF film holds only the subtitles.
+    let srt = dir.path().join("subs.srt");
+    std::fs::write(
+        &srt,
+        SRT.replace("00:00:04", "00:00:01")
+            .replace("00:00:05", "00:00:02")
+            .replace("00:00:06", "00:00:02")
+            .replace("00:00:07", "00:00:03"),
+    )
+    .unwrap();
+    let mut vf_film = Film::new("Pipeline Test");
+    vf_film.dcp.content_kind = ContentKind::Test;
+    vf_film.isdcf.rating = Some("NR".into());
+    let mut c = Content::new(srt);
+    examine_content(&mut c, vf_film.audio.channels).unwrap();
+    c.text.language = Some("fr".into());
+    vf_film.content.push(c);
+    vf_film.reference = Some(kdcp_project::Reference {
+        path: ov.dir.clone(),
+        cpl: None,
+    });
+    let vf = make_dcp(
+        &vf_film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("vf-project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(vf.name.contains("_VF"), "{}", vf.name);
+    let files: Vec<String> = std::fs::read_dir(&vf.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !files
+            .iter()
+            .any(|f| f.starts_with("j2c_") || f.starts_with("pcm_")),
+        "{files:?}"
+    );
+    assert!(files.iter().any(|f| f.starts_with("sub_")), "{files:?}");
+
+    // Merged with the OV, the VF plays: picture decodes, subtitles come from the VF.
+    let mut merged = kdcp_dcp::reader::Dcp::open(&ov.dir).unwrap();
+    let vf_dcp = kdcp_dcp::reader::Dcp::open(&vf.dir).unwrap();
+    merged.assets.extend(vf_dcp.assets.clone());
+    merged.cpls.extend(vf_dcp.cpls.clone());
+    let ov_cpl = &merged.cpls[0].cpl;
+    let vf_index = merged
+        .cpls
+        .iter()
+        .position(|c| c.cpl.id == vf.cpl_id)
+        .unwrap();
+    let vf_cpl = &merged.cpls[vf_index].cpl;
+    assert_eq!(
+        vf_cpl.reels[0].picture.as_ref().unwrap().asset.id,
+        ov_cpl.reels[0].picture.as_ref().unwrap().asset.id
+    );
+    assert_eq!(
+        vf_cpl.reels[0].sound.as_ref().unwrap().id,
+        ov_cpl.reels[0].sound.as_ref().unwrap().id
+    );
+    assert!(vf_cpl.metadata.is_some(), "Bv2.1 metadata is kept");
+    let comp = kdcp_playback::Composition::open(&merged, vf_index).unwrap();
+    assert_eq!(comp.frames, ov.frames);
+    assert!(!comp.picture_frame(0).unwrap().is_empty());
+    assert!(!comp.subtitles().entries.is_empty());
+    assert!(
+        kdcp_dcp::verify::verify(&ov.dir, &Default::default()).is_ok(),
+        "OV untouched"
+    );
+}

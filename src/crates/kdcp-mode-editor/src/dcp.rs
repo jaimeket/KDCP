@@ -136,6 +136,29 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                 "Legacy format for old servers; no Bv2.1 metadata, MCA or SMPTE subtitles",
             );
     });
+    row(ui, t, "Version of", |ui| {
+        match &film.reference {
+            Some(r) => {
+                ui.label(r.path.display().to_string());
+                if ui.small_button("Clear").clicked() {
+                    film.reference = None;
+                }
+            }
+            None => {
+                if ui
+                    .button("Original DCP…")
+                    .on_hover_text(
+                        "Make a version file (VF): refer to this OV's picture and sound and write only the new subtitles / audio",
+                    )
+                    .clicked()
+                    && let Some(path) = kdcp_ui::files::choose_folder("Choose the original DCP (OV)")
+                {
+                    film.reference = Some(kdcp_project::Reference { path, cpl: None });
+                    film.isdcf.package = "VF".into();
+                }
+            }
+        }
+    });
     row(ui, t, "Encrypted", |ui| {
         toggle(ui, t, &mut film.dcp.encrypted)
     });

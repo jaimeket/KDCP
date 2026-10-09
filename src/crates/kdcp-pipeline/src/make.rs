@@ -75,6 +75,10 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let noop = |_: Progress| {};
     let progress: &(dyn Fn(Progress) + Sync) = opts.progress.unwrap_or(&noop);
 
+    if film.reference.is_some() {
+        return crate::vf::make_vf(film, opts);
+    }
+
     // 1. Checks.
     if let Some(c) = film.content.iter().find(|c| c.examined.is_none()) {
         bail!("{} has not been examined", c.path.display());
@@ -367,7 +371,7 @@ fn is_dcp_file(name: &str) -> bool {
     lower.ends_with(".mxf") || lower.ends_with(".xml") || lower == "assetmap" || lower == "volindex"
 }
 
-fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> {
+pub(crate) fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> {
     if dir.exists() {
         let entries: Vec<PathBuf> = std::fs::read_dir(dir)?
             .filter_map(|e| e.ok().map(|e| e.path()))
