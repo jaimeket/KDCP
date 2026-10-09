@@ -17,6 +17,7 @@
 mod audio;
 mod composition;
 mod display;
+pub mod qc;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

@@ -2959,6 +2959,7 @@ name = "kdcp-playback"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "ebur128",
  "kdcp-audio",
  "kdcp-core",
  "kdcp-crypto",
@@ -2971,6 +2972,7 @@ dependencies = [
  "kdcp-testkit",
  "rayon",
  "roxmltree 0.21.1",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

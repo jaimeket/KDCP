@@ -78,6 +78,26 @@ enum Command {
         #[arg(long)]
         no_hash: bool,
     },
+    /// Quality control: verifier findings plus picture bitrate and sound levels, silence,
+    /// phase and A/V length. Exit status 1 when something is wrong.
+    Qc {
+        dcp: PathBuf,
+        /// Which composition (index) when the DCP has several.
+        #[arg(long, default_value_t = 0)]
+        cpl: usize,
+        /// A KDM for this machine's certificate (encrypted DCPs).
+        #[arg(long)]
+        kdm: Option<PathBuf>,
+        /// Print everything as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Also write an HTML report here.
+        #[arg(long)]
+        html: Option<PathBuf>,
+        /// Skip re-hashing the essence (fast).
+        #[arg(long)]
+        no_hash: bool,
+    },
     /// Describe a project, DCP folder or MXF file.
     Info { path: PathBuf },
     /// Export a DCP to an MP4 (H.264 + AAC) or ProRes MOV screener.
@@ -222,6 +242,19 @@ fn main() -> anyhow::Result<()> {
             no_hash,
         }) => {
             if !cli::verify(&dcp, &with, json, !no_hash)? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Some(Command::Qc {
+            dcp,
+            cpl,
+            kdm,
+            json,
+            html,
+            no_hash,
+        }) => {
+            if !cli::qc(&dcp, cpl, kdm.as_deref(), json, html.as_deref(), !no_hash)? {
                 std::process::exit(1);
             }
             Ok(())

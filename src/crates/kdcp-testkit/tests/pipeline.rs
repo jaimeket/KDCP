@@ -127,6 +127,43 @@ fn makes_a_valid_dcp_from_media_and_reuses_the_cache() {
 }
 
 #[test]
+fn qc_measures_picture_and_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_clip(dir.path(), 6.0) else {
+        return;
+    };
+    film.dcp.reels = ReelMode::ByLength { gigabytes: 0.1 };
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let package = kdcp_playback::open_dcp(&made.dir).unwrap();
+    let comp = kdcp_playback::Composition::open(&package, 0).unwrap();
+    let report = kdcp_playback::qc::analyse(&comp, &|_, _| {}, &|| false).unwrap();
+    assert_eq!(report.picture.frames, made.frames);
+    assert!(report.picture.mean_mbps > 1.0 && report.picture.max_mbps < 250.0);
+    assert!(report.picture.over_limit.is_empty());
+    let audio = report.audio.as_ref().expect("the clip has sound");
+    assert_eq!(audio.bad_length_frames, 0, "A/V lengths match");
+    assert_eq!(audio.reel_lufs.len(), made.reels);
+    assert_eq!(audio.channels.len(), comp.channels as usize);
+    assert!(
+        report
+            .issues
+            .iter()
+            .all(|i| i.level != kdcp_playback::qc::Level::Error),
+        "{:#?}",
+        report.issues
+    );
+}
+
+#[test]
 fn encrypted_4k_multi_reel_dcp() {
     let dir = tempfile::tempdir().unwrap();
     let Some(mut film) = film_with_clip(dir.path(), 3.0) else {

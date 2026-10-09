@@ -779,3 +779,170 @@ pub fn export(
     );
     Ok(())
 }
+
+/// `kdcp qc <dcp> [--cpl N] [--kdm file] [--json] [--html file] [--no-hash]`: the verifier's
+/// findings plus picture bitrate and sound measurements. Exit status is non-zero on errors.
+pub fn qc(
+    dcp: &Path,
+    cpl: usize,
+    kdm: Option<&Path>,
+    json: bool,
+    html: Option<&Path>,
+    hashes: bool,
+) -> anyhow::Result<bool> {
+    use anyhow::Context;
+    let verify = kdcp_dcp::verify::verify(
+        dcp,
+        &kdcp_dcp::verify::Options {
+            check_hashes: hashes,
+            ..Default::default()
+        },
+    );
+    let package = kdcp_playback::open_dcp(dcp).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let comp = kdcp_playback::Composition::open(&package, cpl)?;
+    if let Some(path) = kdm {
+        let xml = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let kdm = kdcp_kdm::Kdm::parse(&xml)?;
+        let own =
+            kdcp_pipeline::certs::load_or_create_decryption(&kdcp_pipeline::certs::config_dir())?;
+        kdm.validate(
+            own.chain.leaf(),
+            Some(comp.cpl.id),
+            kdcp_core::Timestamp::now(),
+        )?;
+        comp.add_keys(&kdm.decrypt(&own.key)?);
+    }
+    if !comp.missing_keys().is_empty() {
+        anyhow::bail!("the DCP is encrypted: give a KDM for this machine with --kdm");
+    }
+    let report = kdcp_playback::qc::analyse(
+        &comp,
+        &|done, total| {
+            if !json {
+                eprint!("\r{done}/{total} frames");
+            }
+        },
+        &|| false,
+    )?;
+    if !json {
+        eprintln!();
+    }
+    let ok = verify.is_ok() && report.is_ok();
+    if let Some(path) = html {
+        std::fs::write(path, qc_html(&verify, &report))
+            .with_context(|| path.display().to_string())?;
+        println!("wrote {}", path.display());
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": ok,
+                "verifier": verify,
+                "qc": report,
+            }))?
+        );
+    } else {
+        println!(
+            "{} ({} frames at {} fps)",
+            report.title, report.frames, report.fps
+        );
+        print_findings(&verify);
+        let p = &report.picture;
+        println!(
+            "  picture: mean {:.1} Mbit/s, peak {:.1} Mbit/s at frame {}",
+            p.mean_mbps, p.max_mbps, p.max_frame
+        );
+        if let Some(a) = &report.audio {
+            println!(
+                "  sound: {:.1} LUFS integrated, true peak {:.1} dBTP, reels {:?} LUFS",
+                a.integrated_lufs,
+                a.true_peak_dbtp,
+                a.reel_lufs
+                    .iter()
+                    .map(|l| (l * 10.0).round() / 10.0)
+                    .collect::<Vec<_>>()
+            );
+        }
+        for i in &report.issues {
+            println!("  {:?} [{}] {}", i.level, i.code, i.message);
+        }
+        println!("{}", if ok { "OK" } else { "FAILED" });
+    }
+    Ok(ok)
+}
+
+fn qc_html(v: &kdcp_dcp::verify::Report, r: &kdcp_playback::qc::QcReport) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let ok = v.is_ok() && r.is_ok();
+    let mut h = format!(
+        "<!doctype html><meta charset=utf-8><title>KDCP QC: {t}</title>\
+<style>body{{font:15px system-ui;background:#1A171B;color:#D1D1D1;max-width:760px;margin:2em auto;padding:0 1em}}\
+h1,h2{{color:#fff}}.ok{{color:#2D9D78}}.error,.bad{{color:#E8664F}}.warning{{color:#F0A93B}}.info{{color:#B0B0B0}}\
+table{{border-collapse:collapse}}td,th{{padding:2px 12px 2px 0;text-align:left}}</style>\
+<h1>{t}</h1><p class={c}><b>{s}</b> · {f} frames at {fps} fps</p>",
+        t = esc(&r.title),
+        c = if ok { "ok" } else { "bad" },
+        s = if ok { "PASSED" } else { "FAILED" },
+        f = r.frames,
+        fps = r.fps
+    );
+    h += "<h2>Verifier</h2><ul>";
+    for f in &v.findings {
+        h += &format!(
+            "<li class={:?}>[{}] {}</li>",
+            format!("{:?}", f.severity).to_lowercase(),
+            f.code,
+            esc(&f.message)
+        );
+    }
+    h += "</ul><h2>Picture</h2>";
+    let p = &r.picture;
+    h += &format!(
+        "<p>Mean {:.1} Mbit/s, peak {:.1} Mbit/s (frame {}), limit {} Mbit/s, {} frame(s) over.</p><table><tr><th>Highest frames<th>Mbit/s</tr>",
+        p.mean_mbps,
+        p.max_mbps,
+        p.max_frame,
+        kdcp_playback::qc::LIMIT_MBPS,
+        p.over_limit.len()
+    );
+    for (f, m) in &p.peaks {
+        h += &format!("<tr><td>{f}<td>{m:.1}</tr>");
+    }
+    h += "</table>";
+    if let Some(a) = &r.audio {
+        h += &format!(
+            "<h2>Sound</h2><p>{:.1} LUFS integrated, true peak {:.1} dBTP.</p><table><tr><th>Channel<th>Peak dBFS<th>Clipped frames<th></tr>",
+            a.integrated_lufs, a.true_peak_dbtp
+        );
+        for c in &a.channels {
+            h += &format!(
+                "<tr><td>{}<td>{:.1}<td>{}<td>{}</tr>",
+                c.channel,
+                c.peak_dbfs,
+                c.clipped_frames,
+                if c.silent { "silent" } else { "" }
+            );
+        }
+        h += "</table><table><tr><th>Reel<th>LUFS</tr>";
+        for (i, l) in a.reel_lufs.iter().enumerate() {
+            h += &format!("<tr><td>{}<td>{l:.1}</tr>", i + 1);
+        }
+        h += "</table>";
+    }
+    h += "<h2>Findings</h2><ul>";
+    for i in &r.issues {
+        h += &format!(
+            "<li class={:?}>[{}] {}</li>",
+            format!("{:?}", i.level).to_lowercase(),
+            i.code,
+            esc(&i.message)
+        );
+    }
+    h += "</ul>";
+    h
+}

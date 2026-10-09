@@ -1223,7 +1223,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Enable it only when its self-benchmark beats the CPU.
 - [ ] Optional grok encoder plugin (AGPL, separate download). (GPU and native encoders
       moved to Phase 2.5.)
-- [ ] **Quality-control report** (idea from EasyDCP's QC):
+- [~] (**first slice done 2026-10-10**: `kdcp qc`; image PSNR/SSIM, thumbnails, PDF and a GUI button still open) **Quality-control report** (idea from EasyDCP's QC):
   - One click after Make DCP (and on any DCP in the Player) gives a red/green report: the
     `kdcp-dcp` verifier results, plus image and audio metrics.
   - **Image:** per-frame PSNR/SSIM between the processed source frame and the decoded DCP
@@ -1642,3 +1642,12 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   stay clean (workspace tests, ClairMeta and dcpverify oracles). **Not done:** QCD/quantisation
   checks (nothing to compare against yet), and a fresh side-by-side dcpverify run: it didn't
   finish in 10 minutes reading the DCP off the portable SSD, so I stopped it.
+- 2026-10-10 — **Phase 8: QC report, first slice.** `kdcp qc <dcp> [--kdm f] [--json] [--html f]
+  [--no-hash]` runs the verifier and `kdcp_playback::qc::analyse`: picture bitrate (mean, peak,
+  top 10 frames, frames over 250 Mbit/s), per-channel peak, clipping and silence, integrated and
+  per-reel LUFS, true peak, L/R phase, and A/V length per sound frame. Exits 1 on errors; HTML
+  and JSON output. Test: `qc_measures_picture_and_sound`. Run on the third-party Tears of Steel 4K
+  DCP (17 616 frames, read from the portable SSD, 6.6 min): mean 146.8, peak 180.0 Mbit/s; -14.3
+  LUFS, true peak +2.2 dBTP, clipping on all six channels (the film's own mastering); plus the
+  Bv2.1 verifier errors from the previous entry. **Not done:** image PSNR/SSIM and worst-frame
+  thumbnails (needs the source or a second DCP), PDF export, a Player/Editor button.
