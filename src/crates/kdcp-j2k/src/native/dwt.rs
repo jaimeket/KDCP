@@ -130,6 +130,113 @@ pub fn forward_2d(plane: &mut Vec<f32>, w: usize, h: usize, levels: u32) {
     }
 }
 
+/// Like [`forward_2d`], but the plane's rows come from `src(y, row)` as level 1 needs them:
+/// level 1 lifts in a ring of eight rows, so the untransformed plane never exists in memory
+/// (the encoder computes the colour transform row by row here). Returns the transformed plane.
+pub fn forward_2d_from(
+    w: usize,
+    h: usize,
+    levels: u32,
+    src: &mut dyn FnMut(usize, &mut [f32]),
+) -> Vec<f32> {
+    let mut out = vec![0f32; w * h];
+    if levels == 0 {
+        for (y, row) in out.chunks_exact_mut(w).enumerate() {
+            src(y, row);
+        }
+        return out;
+    }
+    let mut row_tmp = vec![0f32; w];
+    level_streamed(src, &mut out, w, h, &mut row_tmp);
+    let (mut cw, mut ch) = (w.div_ceil(2), h.div_ceil(2));
+    let mut scratch = vec![0f32; cw * ch];
+    for _ in 1..levels {
+        level(&mut out, &mut scratch, w, cw, ch, &mut row_tmp);
+        for r in 0..ch {
+            out[r * w..r * w + cw].copy_from_slice(&scratch[r * cw..r * cw + cw]);
+        }
+        cw = cw.div_ceil(2);
+        ch = ch.div_ceil(2);
+    }
+    out
+}
+
+/// Rows held by [`level_streamed`]: rows `2k−4 … 2k+2` are live in iteration `k`.
+const RING: usize = 8;
+
+/// Level 1 of a `w × h` plane read row by row from `src`, into `out` (subbands in place).
+/// The same schedule and operations as [`level`].
+fn level_streamed(
+    src: &mut dyn FnMut(usize, &mut [f32]),
+    out: &mut [f32],
+    w: usize,
+    h: usize,
+    row_tmp: &mut [f32],
+) {
+    let mut ring = vec![0f32; RING * w];
+    if h == 1 {
+        src(0, &mut out[..w]);
+        if w > 1 {
+            horizontal(&mut out[..w], &mut row_tmp[..w]);
+        }
+        return;
+    }
+    let lows = h.div_ceil(2);
+    let slot = |r: usize| (r % RING) * w;
+    let mirror = |i: isize| -> usize {
+        let n = h as isize;
+        let i = i.abs();
+        (if i >= n { 2 * (n - 1) - i } else { i }) as usize
+    };
+    let step = |ring: &mut [f32], i: isize, c: f32| {
+        if i >= 0 && (i as usize) < h {
+            let (i, a, b) = (i as usize, mirror(i - 1), mirror(i + 1));
+            lift_slots(ring, w, slot(i) / w, slot(a) / w, slot(b) / w, c);
+        }
+    };
+    let mut loaded = 0usize;
+    let mut k: isize = 0;
+    loop {
+        let need = ((2 * k + 2).max(0) as usize).min(h - 1);
+        while loaded <= need {
+            let o = slot(loaded);
+            src(loaded, &mut ring[o..o + w]);
+            loaded += 1;
+        }
+        step(&mut ring, 2 * k + 1, ALPHA);
+        step(&mut ring, 2 * k, BETA);
+        step(&mut ring, 2 * k - 1, GAMMA);
+        step(&mut ring, 2 * k - 2, DELTA);
+        for r in [2 * k - 3, 2 * k - 2] {
+            if r >= 0 && (r as usize) < h {
+                let r = r as usize;
+                let (dst, scale) = if r.is_multiple_of(2) {
+                    (r / 2, 1.0 / K)
+                } else {
+                    (lows + r / 2, K / 2.0)
+                };
+                let o = &mut out[dst * w..dst * w + w];
+                for (d, &v) in o.iter_mut().zip(&ring[slot(r)..slot(r) + w]) {
+                    *d = v * scale;
+                }
+                if w > 1 {
+                    horizontal(o, &mut row_tmp[..w]);
+                }
+            }
+        }
+        if 2 * k - 2 >= h as isize {
+            break;
+        }
+        k += 1;
+    }
+}
+
+/// `ring row i += c · (ring row a + ring row b)` (rows of length `w`; `a`, `b` ≠ `i`).
+#[inline]
+fn lift_slots(ring: &mut [f32], w: usize, i: usize, a: usize, b: usize, c: f32) {
+    lift_row(ring, w, w, i, a, b, c);
+}
+
 /// One decomposition level of the `cw × ch` region of `plane` (row stride `stride`, lifted in
 /// place) into `out`. Level 1 (`cw` = `stride`) writes the subbands at their final place; deeper
 /// levels write a packed `cw × ch` region that the caller copies back.
@@ -397,6 +504,31 @@ mod tests {
             for (a, b) in orig.iter().zip(&back) {
                 assert!((a - b).abs() < 1e-3, "n={n}: {orig:?} vs {back:?}");
             }
+        }
+    }
+
+    #[test]
+    fn streamed_matches_in_memory_exactly() {
+        for (w, h, levels) in [
+            (64, 48, 3),
+            (97, 61, 5),
+            (2, 2, 1),
+            (3, 3, 2),
+            (5, 2, 1),
+            (1, 9, 2),
+            (9, 1, 2),
+            (7, 13, 0),
+            (2048, 858, 5),
+        ] {
+            let orig: Vec<f32> = (0..w * h)
+                .map(|i| ((i * 7919 + 13) % 4096) as f32 - 2048.0)
+                .collect();
+            let mut a = orig.clone();
+            forward_2d(&mut a, w, h, levels);
+            let b = forward_2d_from(w, h, levels, &mut |y, row| {
+                row.copy_from_slice(&orig[y * w..y * w + w])
+            });
+            assert!(a == b, "{w}×{h} L{levels}");
         }
     }
 

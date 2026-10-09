@@ -1,6 +1,6 @@
 //! The native encoder: X'Y'Z' 12-bit frame → DCI JPEG2000 codestream.
 
-use super::dwt::forward_2d;
+use super::dwt::forward_2d_from;
 use super::layout::{Band, Resolution, codeblocks, resolutions};
 use super::quant::{ICT_NORMS, Step, band_norm};
 use super::t1::{CodedBlock, encode_block, resume_block};
@@ -156,12 +156,17 @@ pub(crate) fn encode_frame_with(
 
         let profile = std::env::var_os("KDCP_J2K_PROFILE").is_some();
         let t0 = std::time::Instant::now();
-        // DC level shift + irreversible colour transform (G.2), then the DWT per component.
-        let mut planes = ict(image);
+        // DC level shift + irreversible colour transform (G.2), computed row by row as the
+        // DWT of each component reads it (the colour-transformed planes are never stored).
         let t_ict = t0.elapsed();
-        for p in &mut planes {
-            forward_2d(p, w, h, levels);
-        }
+        let pixels = image.data().as_chunks::<3>().0;
+        let planes: Vec<Vec<f32>> = (0..3)
+            .map(|c| {
+                forward_2d_from(w, h, levels, &mut |y, row| {
+                    ict_row(&pixels[y * w..y * w + w], c, row)
+                })
+            })
+            .collect();
 
         let t_dwt = t0.elapsed();
         // Gather every code-block's quantised coefficients.
@@ -380,19 +385,19 @@ fn precinct_regions(res: &Resolution, band: &Band, r: u32) -> Vec<(usize, super:
     out
 }
 
-fn ict(image: &Xyz12Image) -> [Vec<f32>; 3] {
-    let n = image.width() as usize * image.height() as usize;
-    let (mut y, mut cb, mut cr) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
-    let pixels = image.data().as_chunks::<3>().0;
-    for (((px, y), cb), cr) in pixels.iter().zip(&mut y).zip(&mut cb).zip(&mut cr) {
+/// Component `c` (Y, Cb or Cr) of one row of the DC-shifted irreversible colour transform.
+fn ict_row(pixels: &[[u16; 3]], c: usize, out: &mut [f32]) {
+    let (kr, kg, kb) = match c {
+        0 => (0.299, 0.587, 0.114),
+        1 => (-0.168_75, -0.331_26, 0.5),
+        _ => (0.5, -0.418_69, -0.081_31),
+    };
+    for (o, px) in out.iter_mut().zip(pixels) {
         let r = px[0] as f32 - 2048.0;
         let g = px[1] as f32 - 2048.0;
         let b = px[2] as f32 - 2048.0;
-        *y = 0.299 * r + 0.587 * g + 0.114 * b;
-        *cb = -0.168_75 * r - 0.331_26 * g + 0.5 * b;
-        *cr = 0.5 * r - 0.418_69 * g - 0.081_31 * b;
+        *o = kr * r + kg * g + kb * b;
     }
-    [y, cb, cr]
 }
 
 #[derive(Clone, Copy, Debug)]
