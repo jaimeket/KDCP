@@ -1200,16 +1200,15 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
   - QCD/quantisation checks.
   Also run dcpverify and our verifier side by side on several real DCPs.
-- [~] (**2026-10-09: 2K 2.0×, 4K 2.25× OpenJPEG; see GPUa.md "Phase 8 speed round 2 log"**) **Native encoder speed, round 2 (deferred from Phase 2.5 on 2026-10-09).**
-  - Goal: ≥2× OpenJPEG (≥38 fps 2K, ≥13 fps 4K on the M1).
-  - Start from GPUa.md: "Route B log" and "Resume here".
-  - Tier-1 is bound by the MQ coder's serial dependency chain overlapped with context
-    modelling, so both must shrink.
-  - Candidates:
-    - Resumable Tier-1 state, so tighter early-stop cuts don't restart blocks.
-    - Cheaper modelling: SP eligibility, `bit == 1` mispredicts.
-    - Remaining front-end/rate-control costs, about 15–20 ms/frame.
-  - Re-profile first with `src/scripts/profile_lines.py`.
+- [x] (**closed 2026-10-10 by the user: "it's now perfect"**) **Native encoder speed, round 2.**
+  - Result on the M1 (Tears of Steel): 2K Scope 150 Mbit/s **36.3–37.0 fps = 2.0× OpenJPEG**
+    (18.2–18.4); 4K Scope 250 Mbit/s **13.7 fps = 2.25×** (6.1). PSNR −0.07/−0.10 dB vs
+    OpenJPEG; output byte-identical to before the round; ClairMeta, dcpverify and our verifier clean.
+  - What worked: lean MQ coder, resumable Tier-1 for early-stop recoding, line-based DWT with the
+    colour transform streamed into it, code-block gather inside the Tier-1 tasks, sorted-hull
+    rate control. Rejected experiments are in GPUa.md ("Phase 8 speed round 2 log").
+  - Not pursued (optional, only if speed is wanted again): Tier-1 context-modelling redesign,
+    T2/rate-control remainder, a λ estimate for the first frames in flight.
 - [ ] **GPU encoding (moved from Phase 2.5 on 2026-10-09).** Start from what exists:
   - `kdcp_j2k::gpu::GpuT1`: WGSL Tier-1, byte-identical to the CPU coder.
   - `GpuEncoder`: CPU/GPU split per frame.
@@ -1586,3 +1585,8 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     native menu bar, single instance, Finder "Open With", Dock badge and background rendering
     (all need AppKit/winit hooks, planned for Phase 8); Developer ID signing and notarization
     (waiting for the Ketcom Apple Developer account); the manual QA checklist (§10).
+- 2026-10-10 — **Encoder speed work closed (user decision).** Native encoder is 2.0× OpenJPEG at 2K
+  (36–37 fps) and 2.25× at 4K (13.7 fps) on the M1, with quality and conformance unchanged;
+  details in GPUa.md. GPU encoding stays parked in Phase 8+. Remaining Phase 7 leftovers:
+  Interop subtitle tracks, encrypted VFs, VF + OV verifier, universal binary, native-Mac
+  niceties, Developer ID/notarization (needs the Apple Developer account), manual QA (§10).
