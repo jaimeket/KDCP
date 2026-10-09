@@ -137,6 +137,11 @@ impl Subtitles {
         }
     }
 
+    /// Parses SMPTE or Interop DCP subtitle XML (times are seconds from the start of the file).
+    pub fn parse_dcp_xml(xml: &str) -> Result<Subtitles> {
+        dcsubtitle::parse(xml)
+    }
+
     /// Entries sorted by start time, with empty ones dropped.
     pub fn normalised(mut self) -> Subtitles {
         self.entries

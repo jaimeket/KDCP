@@ -16,13 +16,27 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".kdcp"))
 }
 
-const CHAIN_FILE: &str = "signer-chain.pem";
-const KEY_FILE: &str = "signer-key.pem";
-
 /// Loads `<config>/certs/signer-*.pem`, generating and saving a new chain the first time.
 pub fn load_or_create_signer(config: &Path) -> anyhow::Result<Signer> {
+    load_or_create(config, "signer", ChainSpec::kdcp_signer)
+}
+
+/// The player's decryption certificate chain and private key (`<config>/certs/player-*.pem`),
+/// generated on first use. KDM makers encrypt to its leaf certificate.
+pub fn load_or_create_decryption(config: &Path) -> anyhow::Result<Signer> {
+    load_or_create(config, "player", ChainSpec::kdcp_decryption)
+}
+
+fn load_or_create(
+    config: &Path,
+    name: &str,
+    spec: fn(Timestamp) -> ChainSpec,
+) -> anyhow::Result<Signer> {
     let dir = config.join("certs");
-    let (chain_path, key_path) = (dir.join(CHAIN_FILE), dir.join(KEY_FILE));
+    let (chain_path, key_path) = (
+        dir.join(format!("{name}-chain.pem")),
+        dir.join(format!("{name}-key.pem")),
+    );
     if chain_path.exists() && key_path.exists() {
         let chain = CertificateChain::from_pem(&std::fs::read_to_string(&chain_path)?)
             .with_context(|| format!("{}", chain_path.display()))?;
@@ -32,15 +46,10 @@ pub fn load_or_create_signer(config: &Path) -> anyhow::Result<Signer> {
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
     // Valid from yesterday so clock skew between machines can't make it "not yet valid".
-    let signer = generate_chain(&ChainSpec::kdcp_signer(
-        Timestamp::now().add_seconds(-86_400),
-    ))?;
+    let signer = generate_chain(&spec(Timestamp::now().add_seconds(-86_400)))?;
     std::fs::write(&chain_path, signer.chain.to_pem())?;
     write_private(&key_path, signer.key.to_pem().as_bytes())?;
-    tracing::info!(
-        "generated a new signer certificate chain in {}",
-        dir.display()
-    );
+    tracing::info!("generated a new {name} certificate chain in {}", dir.display());
     Ok(signer)
 }
 
@@ -73,5 +82,8 @@ mod tests {
         let b = load_or_create_signer(dir.path()).unwrap();
         assert_eq!(a.chain.leaf().thumbprint(), b.chain.leaf().thumbprint());
         a.chain.validate().unwrap();
+        let p = load_or_create_decryption(dir.path()).unwrap();
+        assert!(p.chain.leaf().common_name().unwrap().starts_with("SM."));
+        assert_ne!(p.chain.leaf().thumbprint(), a.chain.leaf().thumbprint());
     }
 }

@@ -234,6 +234,18 @@ pub fn dcdm_encode_fast(v: f32) -> u16 {
     (y * 4095.0 + 0.5).min(4095.0) as u16
 }
 
+/// Linear XYZ (DCDM scale, Y = 1 at 48 cd/m²) → linear RGB of a display with `primaries`,
+/// adapting the DCI white to the display's white (Bradford). Used by the Player.
+pub fn xyz_to_display(primaries: &Primaries) -> Mat3 {
+    let adapt = bradford(DCI_WHITE, primaries.white);
+    mul(&invert(&primaries.rgb_to_xyz()), &adapt)
+}
+
+/// Decodes a 12-bit DCDM code value to normalised linear light: `(52.37/48)·(c/4095)^2.6`.
+pub fn dcdm_decode(code: u16) -> f64 {
+    52.37 / 48.0 * (code.min(4095) as f64 / 4095.0).powf(2.6)
+}
+
 /// Converts whole frames. Build once per content (the tables are about 300 KiB) and share
 /// across threads.
 pub struct XyzConverter {
@@ -339,6 +351,23 @@ fn invert(m: &Mat3) -> Mat3 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dcdm_decode_inverts_encode_and_xyz_white_maps_to_white() {
+        for c in [0u16, 1, 100, 2048, 3800, 4095] {
+            assert_eq!(dcdm_encode(dcdm_decode(c)), c);
+        }
+        // The DCI white at Y = 1 lands on equal RGB in Rec. 709 (after adaptation).
+        let m = xyz_to_display(&Primaries::REC709);
+        let w = DCI_WHITE.to_xyz();
+        let rgb = mul_vec(&m, w);
+        for v in rgb {
+            assert!((v - 1.0).abs() < 1e-3, "{rgb:?}");
+        }
+        // DCI-P3 needs no adaptation: white maps to white too.
+        let rgb = mul_vec(&xyz_to_display(&Primaries::DCI_P3), w);
+        assert!(rgb.iter().all(|v| (v - 1.0).abs() < 1e-3), "{rgb:?}");
+    }
+
     use super::*;
 
     // Reference values computed independently with numpy (see plan §4).

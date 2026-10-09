@@ -9,6 +9,23 @@ description = "DCP playback: read, decrypt, decode, audio output and A/V clock."
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-image.workspace = true
+kdcp-audio.workspace = true
+kdcp-j2k.workspace = true
+kdcp-mxf.workspace = true
+kdcp-dcp.workspace = true
+kdcp-kdm.workspace = true
+kdcp-crypto.workspace = true
+kdcp-subs.workspace = true
+rayon.workspace = true
+cpal.workspace = true
+roxmltree.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+kdcp-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

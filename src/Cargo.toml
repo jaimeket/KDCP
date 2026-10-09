@@ -48,6 +48,7 @@ crossbeam-channel = "0.5"
 blake3 = "1"
 dirs = "6"
 ab_glyph = "0.2"
+cpal = "0.18"
 fast_image_resize = { version = "6", features = ["rayon"] }
 bytemuck = "1"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }

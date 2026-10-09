@@ -369,9 +369,15 @@ mod tests {
 </Msg>
 "#;
         let signed = sign_ids(doc, &signer, &["ID_Public", "ID_Private"]).unwrap();
-        assert_eq!(verify_enveloped(&signed).unwrap().leaf(), signer.chain.leaf());
+        assert_eq!(
+            verify_enveloped(&signed).unwrap().leaf(),
+            signer.chain.leaf()
+        );
         for (from, to) in [("<A>one</A>", "<A>uno</A>"), ("<B>two</B>", "<B>dos</B>")] {
-            assert!(verify_enveloped(&signed.replace(from, to)).is_err(), "{from}");
+            assert!(
+                verify_enveloped(&signed.replace(from, to)).is_err(),
+                "{from}"
+            );
         }
     }
 

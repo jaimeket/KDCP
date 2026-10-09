@@ -143,6 +143,10 @@ pub struct ClipSpec {
     pub audio_rate: u32,
     /// FFmpeg video source; `testsrc2` (bars, moving pattern, frame counter) by default.
     pub source: String,
+    /// An FFmpeg filter applied to the video source before the colour conversion.
+    pub video_filter: Option<String>,
+    /// A complete lavfi audio source (e.g. `aevalsrc=…`) used instead of the sine tones.
+    pub audio_lavfi: Option<String>,
 }
 
 impl Default for ClipSpec {
@@ -155,6 +159,8 @@ impl Default for ClipSpec {
             audio_channels: Some(2),
             audio_rate: 48_000,
             source: "testsrc2".into(),
+            video_filter: None,
+            audio_lavfi: None,
         }
     }
 }
@@ -182,7 +188,20 @@ pub fn generate_clip(dir: &Path, name: &str, spec: &ClipSpec) -> anyhow::Result<
     .into_iter()
     .map(String::from)
     .collect();
-    if let Some(ch) = spec.audio_channels {
+    if let Some(src) = &spec.audio_lavfi {
+        args.extend([
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            src.clone(),
+            "-map".into(),
+            "0:v".into(),
+            "-map".into(),
+            "1:a".into(),
+            "-c:a".into(),
+            "pcm_s24le".into(),
+        ]);
+    } else if let Some(ch) = spec.audio_channels {
         // One sine per channel at a distinct frequency, merged into one multichannel stream.
         for c in 0..ch {
             args.extend([
@@ -221,6 +240,10 @@ pub fn generate_clip(dir: &Path, name: &str, spec: &ClipSpec) -> anyhow::Result<
         ]
         .map(String::from),
     );
+    if let Some(f) = &spec.video_filter {
+        let i = args.iter().position(|a| a == "-vf").expect("-vf present");
+        args[i + 1] = format!("{f},{}", args[i + 1]);
+    }
     args.push(out.to_string_lossy().into_owned());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(&ffmpeg, &refs)?;

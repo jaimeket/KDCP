@@ -51,6 +51,38 @@ impl Burner {
     /// Draws `lines` into `img` (R'G'B', 0–1, interleaved).
     pub fn burn(&self, img: &mut RgbF32Image, lines: &[Line]) {
         let (w, h) = (img.width() as usize, img.height() as usize);
+        let data = img.data_mut();
+        self.render(w, h, lines, &mut |ix, iy, a_out, a_fill, tint| {
+            let p = (iy * w + ix) * 3;
+            for c in 0..3 {
+                let v = data[p + c] * (1.0 - a_out); // black border
+                data[p + c] = v * (1.0 - a_fill) + tint[c] * a_fill;
+            }
+        });
+    }
+
+    /// Draws `lines` into an 8-bit RGBA image of `w × h` (the Player's display frames).
+    pub fn burn_rgba8(&self, rgba: &mut [u8], w: usize, h: usize, lines: &[Line]) {
+        self.render(w, h, lines, &mut |ix, iy, a_out, a_fill, tint| {
+            let p = (iy * w + ix) * 4;
+            for c in 0..3 {
+                let v = rgba[p + c] as f32 * (1.0 - a_out);
+                rgba[p + c] = (v * (1.0 - a_fill) + tint[c] * 255.0 * a_fill)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        });
+    }
+
+    /// Lays out and rasterises `lines` for a `w × h` picture, calling `put(x, y, border alpha,
+    /// fill alpha, fill colour)` for every pixel the text touches.
+    fn render(
+        &self,
+        w: usize,
+        h: usize,
+        lines: &[Line],
+        put: &mut dyn FnMut(usize, usize, f32, f32, [f32; 3]),
+    ) {
         let px = (self.size * h as f64 / 792.0) as f32;
         let scale = PxScale::from(px);
         let border = (px / 20.0).max(1.0).round() as i32;
@@ -140,12 +172,7 @@ impl Burner {
                     if a_out <= 0.0 {
                         continue;
                     }
-                    let p = (iy as usize * w + ix as usize) * 3;
-                    let data = img.data_mut();
-                    for c in 0..3 {
-                        let v = data[p + c] * (1.0 - a_out); // black border
-                        data[p + c] = v * (1.0 - a_fill) + tint[i][c] * a_fill;
-                    }
+                    put(ix as usize, iy as usize, a_out, a_fill, tint[i]);
                 }
             }
         }
