@@ -151,7 +151,7 @@ fn level(
     let lows = ch.div_ceil(2);
     // A finished vertical row `r`: scale, horizontal transform, store at its subband row.
     let mut emit = |plane: &[f32], out: &mut [f32], r: usize| {
-        let (dst, scale) = if r % 2 == 0 {
+        let (dst, scale) = if r.is_multiple_of(2) {
             (r / 2, 1.0 / K)
         } else {
             (lows + r / 2, K / 2.0)
