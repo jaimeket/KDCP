@@ -1567,3 +1567,22 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     in macOS crash handling: 0% CPU, immune to SIGKILL, and new runs may hang afterwards. Only a
     reboot clears them. So that oracle test is opt-in (`--ignored`), its commands run under a
     timeout, and its probe step uses plain media.
+- 2026-10-09 — **Phase 7 (mostly done; open items below).**
+  - **Batch mode** (queue UI over the engine, templates, "add files → one DCP each", `kdcp batch
+    run`), **Preferences** (general, encoding, new-film defaults, notifications, certificates).
+  - **Packaging:** `cargo xtask ffmpeg` builds an LGPL-only FFmpeg 9.0.2 into
+    `~/.local/kdcp-tools/ffmpeg-lgpl` (Homebrew's FFmpeg is GPL and must not be bundled).
+    `cargo xtask package` builds `dist/KDCP.app` (id `co.ketcom.kdcp`, min macOS 13, dylibs
+    relinked to `@executable_path/../Frameworks`, ad-hoc codesigned, licences included) and
+    `dist/KDCP-<ver>-<arch>.dmg`. `dist/` is gitignored.
+  - **Interop output** validated by our verifier, ClairMeta, dcpverify (`--ignore-bv21-smpte`)
+    and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`).
+  - **Export** DCP → MP4 (VideoToolbox H.264 + AAC) or ProRes MOV (`kdcp-export`).
+  - **VF** referencing OV assets (`Film.reference`, `vf.rs`).
+  - **3D** (`stereo.rs`, ST 429-10 writer/reader, `MainStereoscopicPicture`).
+  - **Open in Phase 7:** Interop subtitle tracks (DCSubtitle XML + fonts); encrypted VFs; a
+    verifier mode for VF + OV; universal binary (the x86_64 build needs an Intel build host or
+    x86_64 LGPL FFmpeg and libs: run `cargo xtask package` on each architecture meanwhile);
+    native menu bar, single instance, Finder "Open With", Dock badge and background rendering
+    (all need AppKit/winit hooks, planned for Phase 8); Developer ID signing and notarization
+    (waiting for the Ketcom Apple Developer account); the manual QA checklist (§10).
