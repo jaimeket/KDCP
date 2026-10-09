@@ -1669,3 +1669,22 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   accept an encrypted edit (dcpverify rightly flagged my first test edit that moved LFOC off the
   last frame). **Open:** re-encoding (bitrate, 2K↔4K), encrypt/decrypt with a KDM, trim/join
   reels, adding or replacing subtitles.
+- 2026-10-10 — **Editor preview was slow: measured, fixed, FFmpeg was not the cause.** Bench:
+  `cargo run -p kdcp-pipeline --example preview_bench -- <media>` (M1, Tears of Steel).
+  - Before (dev build, what `cargo run` gives): 1080p 16 fps, 4K 4 fps. FFmpeg itself decodes the
+    4K clip at 540 fps with threads (176 fps on one thread), so it was never the limit.
+  - Causes, all in our code: (1) `kdcp-media`, `kdcp-pipeline` and the Editor ran at opt-level 0
+    in dev builds (decode+convert 20 vs 65 fps); (2) swscale RGB conversion with
+    `ACCURATE_RND | FULL_CHR_H_INT` costs 3× (22 vs 60 fps at 4K); (3) the preview resized a
+    full-size float copy of every frame to the full container, then box-downscaled it again.
+  - Changes: dev opt-levels for those crates; `FfmpegSource::open_fast` (quick conversion,
+    previews only: encodes are unchanged, so output bytes and cache keys are the same);
+    `Previewer::new_scaled` (frames at a power-of-two fraction of the container, same geometry)
+    with `kdcp_image::place::prepare_frame_preview` (crops as a view, resizes 16-bit samples
+    bilinear); libavcodec frame threading on for all video decoding.
+  - After (dev build): 1080p 140 fps, 4K 46 fps through `Previewer`; the full-size path used by
+    DCP encodes is untouched (1080p 41, 4K 12 fps there, with the accurate conversion).
+  - **Decision:** no Rust rewrite of FFmpeg and no GPL switch. Nothing measured points at FFmpeg;
+    LGPL FFmpeg linked dynamically already lets the MIT app ship. Revisit only if profiling shows
+    decode itself limiting (e.g. 8K, ProRes 4444 4K): the next step would then be VideoToolbox
+    hardware decode through FFmpeg, not a new decoder.

@@ -29,6 +29,13 @@ fn init() {
     });
 }
 
+impl FfmpegBackend {
+    /// [`FfmpegSource::open_fast`] as a boxed source.
+    pub fn open_fast(&self, path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>> {
+        Ok(Box::new(FfmpegSource::open_fast(path, streams)?))
+    }
+}
+
 impl MediaBackend for FfmpegBackend {
     fn open(&self, path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>> {
         Ok(Box::new(FfmpegSource::open(path, streams)?))
@@ -40,6 +47,8 @@ struct VideoState {
     decoder: ff::decoder::Video,
     time_base: f64,
     scaler: Option<(ScalerKey, scaling::Context)>,
+    /// Quick colour conversion for previews (see [`FfmpegSource::open_fast`]).
+    fast: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +98,17 @@ fn time_base(r: ff::Rational) -> f64 {
 
 impl FfmpegSource {
     pub fn open(path: &Path, select: StreamSelection) -> Result<Self> {
+        Self::open_with(path, select, false)
+    }
+
+    /// Like [`open`](Self::open), but converts to RGB with swscale's fast paths (no accurate
+    /// rounding): about three times faster at 4K, and visually the same. For previews; DCP
+    /// encodes use [`open`](Self::open) so their output doesn't change.
+    pub fn open_fast(path: &Path, select: StreamSelection) -> Result<Self> {
+        Self::open_with(path, select, true)
+    }
+
+    fn open_with(path: &Path, select: StreamSelection, fast: bool) -> Result<Self> {
         init();
         let open_err = |e: ff::Error| Error::Open {
             path: path.to_path_buf(),
@@ -99,8 +119,14 @@ impl FfmpegSource {
         let mut video_info = None;
         let mut video = None;
         if let Some(stream) = input.streams().best(MediaType::Video) {
-            let ctx = ff::codec::context::Context::from_parameters(stream.parameters())
+            let mut ctx = ff::codec::context::Context::from_parameters(stream.parameters())
                 .map_err(open_err)?;
+            // libavcodec decodes on one thread unless told otherwise: let it use every core
+            // (frames and slices), which matters most for 4K H.264/HEVC.
+            ctx.set_threading(ff::threading::Config {
+                kind: ff::threading::Type::Frame,
+                count: 0,
+            });
             let decoder = ctx.decoder().video().map_err(open_err)?;
             let frame_rate = rational(stream.avg_frame_rate())
                 .or_else(|| rational(stream.rate()))
@@ -126,6 +152,7 @@ impl FfmpegSource {
                     decoder,
                     time_base: time_base(stream.time_base()),
                     scaler: None,
+                    fast,
                 });
             }
         }
@@ -320,8 +347,11 @@ fn to_rgb48(v: &mut VideoState, frame: &ff::frame::Video) -> Result<Rgb16Image> 
         range: frame.color_range(),
     };
     if v.scaler.as_ref().is_none_or(|(k, _)| *k != key) {
-        let flags =
-            scaling::Flags::BICUBIC | scaling::Flags::ACCURATE_RND | scaling::Flags::FULL_CHR_H_INT;
+        let flags = if v.fast {
+            scaling::Flags::BICUBIC
+        } else {
+            scaling::Flags::BICUBIC | scaling::Flags::ACCURATE_RND | scaling::Flags::FULL_CHR_H_INT
+        };
         let mut ctx = scaling::Context::get(key.format, w, h, Pixel::RGB48LE, w, h, flags)
             .map_err(|e| Error::Decode(format!("scaler: {e}")))?;
         set_colourspace(&mut ctx, &key);

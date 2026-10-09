@@ -109,6 +109,14 @@ opt-level = 2
 opt-level = 3
 [profile.dev.package.kdcp-image]
 opt-level = 3
+# The Editor preview decodes and converts every frame (a debug build ran it at a third of the
+# release speed).
+[profile.dev.package.kdcp-media]
+opt-level = 3
+[profile.dev.package.kdcp-pipeline]
+opt-level = 2
+[profile.dev.package.kdcp-mode-editor]
+opt-level = 2
 [profile.dev.package.kdcp-subs]
 opt-level = 2
 [profile.dev.package.kdcp-mxf]

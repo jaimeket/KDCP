@@ -218,7 +218,8 @@ pub(crate) enum Reader {
 }
 
 impl Reader {
-    pub(crate) fn open(film: &Film, piece: &Piece) -> anyhow::Result<Reader> {
+    /// `fast`: quick colour conversion (previews only; encodes must pass `false`).
+    pub(crate) fn open(film: &Film, piece: &Piece, fast: bool) -> anyhow::Result<Reader> {
         let c = &film.content[piece.content];
         let ex = c.examined.as_ref().context("content not examined")?;
         let rate = ex
@@ -238,6 +239,7 @@ impl Reader {
             ContentType::ImageSequence => {
                 ImageSequenceBackend { frame_rate: rate }.open(&c.path, select)
             }
+            ContentType::Movie if fast => FfmpegBackend.open_fast(&c.path, select),
             ContentType::Movie => FfmpegBackend.open(&c.path, select),
             ContentType::Subtitles => return Err(anyhow!("subtitle content has no video")),
         }
@@ -346,7 +348,7 @@ fn decode_all(
                     let reader = match readers.entry(piece.content) {
                         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::hash_map::Entry::Vacant(e) => {
-                            e.insert(Reader::open(job.film, piece)?)
+                            e.insert(Reader::open(job.film, piece, false)?)
                         }
                     };
                     (Some((reader.frame(frame)?, pi)), fade)

@@ -81,7 +81,9 @@ fn worker(rx: &Receiver<Request>, tx: &Sender<Reply>) {
         if let Some(f) = film {
             match &mut previewer {
                 Some(p) => p.update(&f),
-                None => previewer = Some(kdcp_pipeline::preview::Previewer::new(&f)),
+                None => {
+                    previewer = Some(kdcp_pipeline::preview::Previewer::new_scaled(&f, PREVIEW_W))
+                }
             }
         }
         let Some(p) = &mut previewer else { continue };

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use kdcp_image::RgbF32Image;
-use kdcp_image::place::prepare_frame;
+use kdcp_image::place::{prepare_frame, prepare_frame_preview};
 use kdcp_project::Film;
 use kdcp_project::playlist::Playlist;
 
@@ -17,18 +17,46 @@ pub struct Previewer {
     playlist: Playlist,
     readers: HashMap<std::path::PathBuf, Reader>,
     burn: Option<BurnIn>,
+    /// `Some(w)`: frames come out at most `w` wide (the container halved or quartered), made
+    /// by the faster preview resize. `None`: full container size, the DCP's own code path.
+    max_width: Option<u32>,
 }
 
 impl Previewer {
+    /// Full-size frames, made by exactly the code that makes the DCP.
     pub fn new(film: &Film) -> Self {
+        Self::build(film, None)
+    }
+
+    /// Frames at most `max_width` wide (a power-of-two fraction of the container, same
+    /// geometry), several times faster: for playing in the Editor.
+    pub fn new_scaled(film: &Film, max_width: u32) -> Self {
+        Self::build(film, Some(max_width))
+    }
+
+    fn build(film: &Film, max_width: Option<u32>) -> Self {
         let mut p = Previewer {
             film: film.clone(),
             playlist: Playlist::new(film),
             readers: HashMap::new(),
             burn: None,
+            max_width,
         };
         p.reload_text();
         p
+    }
+
+    /// The size frames come out at.
+    pub fn output_size(&self) -> (u32, u32) {
+        let (w, h) = self.film.container_size();
+        let Some(max) = self.max_width else {
+            return (w, h);
+        };
+        let mut f = 1;
+        while w / f > max && f < 8 {
+            f *= 2;
+        }
+        ((w / f).max(2), (h / f).max(2))
     }
 
     /// Takes new settings. Decoders of files still in use are kept.
@@ -66,7 +94,8 @@ impl Previewer {
 
     /// The picture at DCP frame `index` (black where there is no video).
     pub fn frame(&mut self, index: u64) -> anyhow::Result<RgbF32Image> {
-        let container = self.film.container_size();
+        let container = self.output_size();
+        let scaled = self.max_width.is_some();
         let mut rgb = match self.playlist.video_at(index) {
             None => RgbF32Image::new(container.0, container.1),
             Some((piece, frame)) => {
@@ -74,13 +103,17 @@ impl Previewer {
                 let reader = match self.readers.entry(c.path.clone()) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(Reader::open(&self.film, piece)?)
+                        e.insert(Reader::open(&self.film, piece, self.max_width.is_some())?)
                     }
                 };
                 let img = reader.frame(frame)?;
                 let (settings, _) =
                     frame_settings(c, container).ok_or_else(|| anyhow::anyhow!("not examined"))?;
-                let mut rgb = prepare_frame(&img, &settings)?;
+                let mut rgb = if scaled {
+                    prepare_frame_preview(&img, &settings)?
+                } else {
+                    prepare_frame(&img, &settings)?
+                };
                 let used = c
                     .examined
                     .as_ref()

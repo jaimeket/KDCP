@@ -48,6 +48,33 @@ pub fn prepare_frame(src: &Rgb16Image, settings: &FrameSettings) -> Result<RgbF3
     Ok(place(&scaled, &placement))
 }
 
+/// A faster [`prepare_frame`] for previews: the crop is a view (no copy), the resize works on
+/// the 16-bit samples with a bilinear filter (no full-size float image), and only the small
+/// result is converted to floats. Same geometry as [`prepare_frame`], slightly softer pixels.
+pub fn prepare_frame_preview(src: &Rgb16Image, settings: &FrameSettings) -> Result<RgbF32Image> {
+    let crop = settings.crop;
+    let (cw, ch) = crop
+        .apply(src.width(), src.height())
+        .ok_or(crate::Error::EmptyCrop {
+            width: src.width(),
+            height: src.height(),
+            crop,
+        })?;
+    let params = FitParams {
+        source_width: cw,
+        source_height: ch,
+        ..settings.fit
+    };
+    let placement = compute_placement(&params);
+    let scaled = crate::resize::resize_u16_region(
+        src,
+        (crop.left, crop.top, cw, ch),
+        placement.scaled_width,
+        placement.scaled_height,
+    )?;
+    Ok(place(&scaled.to_f32(), &placement))
+}
+
 /// [`prepare_frame`] followed by conversion to 12-bit X'Y'Z', ready for JPEG2000.
 pub fn process_frame(
     src: &Rgb16Image,
