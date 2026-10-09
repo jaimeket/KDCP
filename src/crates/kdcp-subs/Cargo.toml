@@ -5,10 +5,16 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Subtitle import, DCP subtitle output and burn-in rendering."
+description = "Subtitles: SRT/ASS/SSA/SMPTE/Interop import, SMPTE ST 428-7 export, burn-in."
 
 [dependencies]
 kdcp-core.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
