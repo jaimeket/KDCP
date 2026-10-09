@@ -38,6 +38,8 @@ pub const CRYPTO_CONTEXT: Ul = ul(0x060e2b34_02530101_0d010401_02020000);
 
 // Labels used as values.
 pub const OP_ATOM: Ul = ul(0x060e2b34_04010102_0d010201_10000000);
+/// MXF Interop (pre-SMPTE) OP-Atom label.
+pub const OP_ATOM_INTEROP: Ul = ul(0x060e2b34_04010101_0d010201_10000000);
 /// Generic container, generic (listed alongside the specific container in partitions).
 pub const GC_MULTIPLE: Ul = ul(0x060e2b34_04010103_0d010301_027f0100);
 pub const GC_JPEG2000: Ul = ul(0x060e2b34_04010107_0d010301_020c0100);
@@ -78,6 +80,7 @@ pub const TIMED_TEXT_RESOURCE: Ul = ul(0x060e2b34_02530101_0d010101_01016500);
 pub mod dynamic {
     use super::{Ul, ul};
     pub const SUB_DESCRIPTORS: Ul = ul(0x060e2b34_01010109_06010104_06100000);
+    pub const SUB_DESCRIPTORS_INTEROP: Ul = ul(0x060e2b34_01010102_06010104_06100000);
     pub const J2K_RSIZE: Ul = ul(0x060e2b34_0101010a_04010603_01000000);
     pub const J2K_XSIZE: Ul = ul(0x060e2b34_0101010a_04010603_02000000);
     pub const J2K_YSIZE: Ul = ul(0x060e2b34_0101010a_04010603_03000000);

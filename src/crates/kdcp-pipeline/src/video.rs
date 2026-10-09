@@ -12,6 +12,7 @@ use std::time::Instant;
 use anyhow::{Context, anyhow};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use kdcp_core::{Rational, Uuid};
+use kdcp_dcp::Standard;
 use kdcp_image::colour::XyzConverter;
 use kdcp_image::fit::FitParams;
 use kdcp_image::place::{FrameSettings, prepare_frame};
@@ -502,6 +503,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
                     WriterOptions {
                         asset_id: id,
                         key: job.key.clone(),
+                        interop: job.film.dcp.standard == Standard::Interop,
                         ..WriterOptions::default()
                     },
                 )?;

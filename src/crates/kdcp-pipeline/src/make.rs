@@ -76,9 +76,6 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let progress: &(dyn Fn(Progress) + Sync) = opts.progress.unwrap_or(&noop);
 
     // 1. Checks.
-    if film.dcp.standard == Standard::Interop {
-        bail!("Interop DCPs are not supported yet (planned for Phase 7); use SMPTE");
-    }
     if let Some(c) = film.content.iter().find(|c| c.examined.is_none()) {
         bail!("{} has not been examined", c.path.display());
     }
@@ -132,6 +129,9 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let texts = crate::text::load(film, &playlist)?;
     let burn = crate::text::BurnIn::new(&texts, fps);
     let has_tracks = texts.iter().any(|t| !t.burn_in);
+    if has_tracks && film.dcp.standard == Standard::Interop {
+        bail!("Interop subtitle tracks are not supported yet: burn the subtitles in, or use SMPTE");
+    }
 
     // 4. Keys (reused from keys.kdcp so existing KDMs keep working).
     let (pic_key, snd_key, sub_key) = if film.dcp.encrypted {

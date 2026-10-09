@@ -8,6 +8,7 @@ use crate::xml::{XmlWriter, urn};
 use crate::{Result, Standard};
 
 pub const CPL_NS_SMPTE: &str = "http://www.smpte-ra.org/schemas/429-7/2006/CPL";
+pub const CPL_NS_INTEROP: &str = "http://www.digicine.com/PROTO-ASDCP-CPL-20040511#";
 pub const META_NS: &str = "http://www.smpte-ra.org/schemas/429-16/2014/CPL-Metadata";
 const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 
@@ -157,15 +158,16 @@ impl Cpl {
 
     /// Serialises the CPL; signs it when `signer` is given.
     pub fn to_xml(&self, standard: Standard, signer: Option<&Signer>) -> Result<String> {
-        assert_eq!(
-            standard,
-            Standard::Smpte,
-            "Interop CPLs are not implemented yet (plan Phase 2 note)"
-        );
+        let interop = standard == Standard::Interop;
         let mut w = XmlWriter::new();
+        let ns = if interop {
+            CPL_NS_INTEROP
+        } else {
+            CPL_NS_SMPTE
+        };
         w.open(
             "CompositionPlaylist",
-            &[("xmlns", CPL_NS_SMPTE), ("xmlns:dsig", DSIG_NS)],
+            &[("xmlns", ns), ("xmlns:dsig", DSIG_NS)],
         );
         w.leaf("Id", &urn(self.id))
             .opt_leaf("AnnotationText", self.annotation.as_deref())
@@ -217,7 +219,15 @@ impl Cpl {
                 w.open("MainPicture", &[]);
                 asset_fields(&mut w, &p.asset);
                 w.leaf("FrameRate", &rate(p.frame_rate))
-                    .leaf("ScreenAspectRatio", &rate(p.screen_aspect))
+                    .leaf(
+                        "ScreenAspectRatio",
+                        &if interop {
+                            // Interop writes a decimal ratio ("1.85"), SMPTE a rational.
+                            format!("{:.2}", p.screen_aspect.0 as f64 / p.screen_aspect.1 as f64)
+                        } else {
+                            rate(p.screen_aspect)
+                        },
+                    )
                     .close("MainPicture");
             }
             if let Some(s) = &reel.sound {
@@ -234,7 +244,7 @@ impl Cpl {
                 w.close("MainSubtitle");
             }
 
-            if let (0, Some(m)) = (i, &self.metadata) {
+            if let (0, Some(m), false) = (i, &self.metadata, interop) {
                 self.write_metadata(&mut w, m, reel);
             }
             w.close("AssetList").close("Reel");
@@ -246,7 +256,7 @@ impl Cpl {
         w.close("CompositionPlaylist");
         let xml = w.finish();
         match signer {
-            Some(s) => Ok(sign_enveloped(&xml, s, Algorithm::Sha256)?),
+            Some(s) => Ok(sign_enveloped(&xml, s, signature_algorithm(standard))?),
             None => Ok(xml),
         }
     }
@@ -337,6 +347,14 @@ pub(crate) fn write_signer(w: &mut XmlWriter, signer: &Signer) {
         .leaf("dsig:X509SubjectName", &leaf.subject())
         .close("dsig:X509Data")
         .close("Signer");
+}
+
+/// SMPTE signs with RSA-SHA256, Interop with RSA-SHA1.
+pub(crate) fn signature_algorithm(standard: Standard) -> Algorithm {
+    match standard {
+        Standard::Smpte => Algorithm::Sha256,
+        Standard::Interop => Algorithm::Sha1,
+    }
 }
 
 pub(crate) fn rate((n, d): (u32, u32)) -> String {

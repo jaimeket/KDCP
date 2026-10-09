@@ -69,12 +69,31 @@ pub fn write_package(
                 }
             }
         }
+        let interop = options.standard == Standard::Interop;
+        let mime = if !interop {
+            "application/mxf".to_string()
+        } else {
+            // asdcplib-style kind, as Interop readers expect.
+            let kind = cpl.reels.iter().find_map(|r| {
+                if r.picture.as_ref().is_some_and(|p| p.asset.id == tf.id) {
+                    Some("Picture")
+                } else if r.sound.as_ref().is_some_and(|s| s.id == tf.id) {
+                    Some("Sound")
+                } else {
+                    None
+                }
+            });
+            match kind {
+                Some(kind) => format!("application/x-smpte-mxf;asdcpKind={kind}"),
+                None => "application/x-smpte-mxf".to_string(),
+            }
+        };
         assets.push(PackageAsset {
             id: tf.id,
             annotation: Some(tf.file_name.clone()),
             hash,
             size,
-            mime: "application/mxf".into(),
+            mime,
             path: tf.file_name.clone(),
         });
     }
@@ -88,7 +107,11 @@ pub fn write_package(
         annotation: Some(cpl.content_title.clone()),
         hash: hash_bytes(cpl_xml.as_bytes()),
         size: cpl_xml.len() as u64,
-        mime: "text/xml".into(),
+        mime: if options.standard == Standard::Interop {
+            "text/xml;asdcpKind=CPL".into()
+        } else {
+            "text/xml".into()
+        },
         path: cpl_name.clone(),
     });
 
@@ -120,13 +143,18 @@ pub fn write_package(
         creator: &options.creator,
         assets: map_assets,
     };
-    write(dir, "ASSETMAP.xml", &map.to_xml())?;
-    write(dir, "VOLINDEX.xml", &volindex_xml())?;
+    // Interop names the files without an extension.
+    let (map_name, vol_name) = match options.standard {
+        Standard::Smpte => ("ASSETMAP.xml", "VOLINDEX.xml"),
+        Standard::Interop => ("ASSETMAP", "VOLINDEX"),
+    };
+    write(dir, map_name, &map.to_xml(options.standard))?;
+    write(dir, vol_name, &volindex_xml(options.standard))?;
 
     Ok(PackageResult {
         cpl_path: dir.join(cpl_name),
         pkl_path: dir.join(pkl_name),
-        assetmap_path: dir.join("ASSETMAP.xml"),
+        assetmap_path: dir.join(map_name),
     })
 }
 

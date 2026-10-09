@@ -70,7 +70,12 @@ fn oracles(dcp: &Path) {
         );
     }
     if require(Tool::DcpVerify).is_some() {
-        let out = run_tool(Tool::DcpVerify, &["-q", dcp.to_str().unwrap()]).unwrap();
+        let mut args = vec!["-q"];
+        if dcp.join("ASSETMAP").is_file() {
+            args.push("--ignore-bv21-smpte"); // Interop DCPs
+        }
+        args.push(dcp.to_str().unwrap());
+        let out = run_tool(Tool::DcpVerify, &args).unwrap();
         // Without a KDM dcpverify can't read encrypted subtitles; it says so, which is fine.
         let real: Vec<&str> = out
             .lines()
@@ -294,4 +299,34 @@ fn burned_in_subtitles_change_the_picture_not_the_tracks() {
     assert!(dcp.cpls[0].cpl.reels.iter().all(|r| r.subtitle.is_none()));
     assert!(made.report.as_ref().unwrap().is_ok());
     oracles(&made.dir);
+}
+
+#[test]
+fn makes_interop_dcps_plain_and_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_clip(dir.path(), 1.0) else {
+        return;
+    };
+    film.dcp.standard = kdcp_dcp::Standard::Interop;
+    let project = dir.path().join("project");
+    film.save(&project).unwrap();
+    let s = signer();
+    for encrypted in [false, true] {
+        film.dcp.encrypted = encrypted;
+        let made = make_dcp(
+            &film,
+            &MakeOptions {
+                project_dir: Some(project.clone()),
+                signer: Some(&s),
+                overwrite: true,
+                ..MakeOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(made.name.contains("_IOP_"), "{}", made.name);
+        let report = made.report.as_ref().unwrap();
+        assert!(report.is_ok(), "{:#?}", report.findings);
+        assert!(made.dir.join("ASSETMAP").is_file());
+        oracles(&made.dir);
+    }
 }

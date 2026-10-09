@@ -16,14 +16,18 @@ use anyhow::{Context, bail};
 const FFMPEG_VERSION: &str = "9.0.2";
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("workspace root")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .canonicalize()
+        .expect("workspace root")
 }
 
 pub fn ffmpeg_prefix() -> PathBuf {
     std::env::var_os("KDCP_FFMPEG_LGPL")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/kdcp-tools/ffmpeg-lgpl")
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/kdcp-tools/ffmpeg-lgpl")
         })
 }
 
@@ -59,23 +63,39 @@ pub fn ffmpeg() -> anyhow::Result<()> {
     run(Command::new("curl")
         .args(["-fsSL", "-o"])
         .arg(&tar)
-        .arg(format!("https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz")))?;
+        .arg(format!(
+            "https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz"
+        )))?;
     run(Command::new("tar").arg("xf").arg(&tar).arg("-C").arg(&work))?;
     let src = work.join(format!("ffmpeg-{FFMPEG_VERSION}"));
     run(Command::new("./configure")
         .current_dir(&src)
         .arg(format!("--prefix={}", prefix.display()))
         .args([
-            "--enable-shared", "--disable-static", "--disable-programs", "--disable-doc",
-            "--disable-debug", "--disable-gpl", "--disable-nonfree", "--disable-autodetect",
-            "--enable-zlib", "--enable-iconv", "--enable-videotoolbox", "--enable-pic",
+            "--enable-shared",
+            "--disable-static",
+            "--disable-programs",
+            "--disable-doc",
+            "--disable-debug",
+            "--disable-gpl",
+            "--disable-nonfree",
+            "--disable-autodetect",
+            "--enable-zlib",
+            "--enable-iconv",
+            "--enable-videotoolbox",
+            "--enable-pic",
             "--extra-libs=-liconv",
         ]))?;
     let jobs = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    run(Command::new("make").current_dir(&src).arg(format!("-j{jobs}")))?;
+    run(Command::new("make")
+        .current_dir(&src)
+        .arg(format!("-j{jobs}")))?;
     run(Command::new("make").current_dir(&src).arg("install"))?;
     let _ = std::fs::remove_dir_all(&work);
-    eprintln!("LGPL FFmpeg {FFMPEG_VERSION} installed in {}", prefix.display());
+    eprintln!(
+        "LGPL FFmpeg {FFMPEG_VERSION} installed in {}",
+        prefix.display()
+    );
     Ok(())
 }
 
@@ -112,8 +132,11 @@ pub fn package() -> anyhow::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     std::fs::copy(&binary, macos.join("kdcp"))?;
-    std::fs::copy(root.join("assets/brand/generated/KDCP.icns"), resources.join("KDCP.icns"))
-        .context("assets/brand/generated/KDCP.icns (run `cargo xtask icons`)")?;
+    std::fs::copy(
+        root.join("assets/brand/generated/KDCP.icns"),
+        resources.join("KDCP.icns"),
+    )
+    .context("assets/brand/generated/KDCP.icns (run `cargo xtask icons`)")?;
     std::fs::write(app.join("Contents/Info.plist"), info_plist(version))?;
     std::fs::write(app.join("Contents/PkgInfo"), "APPL????")?;
     let licences = resources.join("Licenses");
@@ -133,10 +156,16 @@ pub fn package() -> anyhow::Result<()> {
 
     // 4. Ad-hoc signature (each library, then the app), and checks.
     for lib in std::fs::read_dir(&frameworks)? {
-        run(Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(lib?.path()))?;
+        run(Command::new("codesign")
+            .args(["--force", "--sign", "-", "--timestamp=none"])
+            .arg(lib?.path()))?;
     }
-    run(Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&app))?;
-    run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&app))?;
+    run(Command::new("codesign")
+        .args(["--force", "--sign", "-", "--timestamp=none"])
+        .arg(&app))?;
+    run(Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&app))?;
     let left_over: Vec<String> = linked_libraries(&macos.join("kdcp"))?
         .into_iter()
         .filter(|l| !is_system(l) && !l.starts_with("@executable_path/"))
@@ -156,7 +185,15 @@ pub fn package() -> anyhow::Result<()> {
     std::os::unix::fs::symlink("/Applications", stage.join("Applications"))?;
     let _ = std::fs::remove_file(&dmg);
     run(Command::new("hdiutil")
-        .args(["create", "-volname", "KDCP", "-ov", "-format", "UDZO", "-srcfolder"])
+        .args([
+            "create",
+            "-volname",
+            "KDCP",
+            "-ov",
+            "-format",
+            "UDZO",
+            "-srcfolder",
+        ])
         .arg(&stage)
         .arg(&dmg))?;
     let _ = std::fs::remove_dir_all(&stage);
@@ -189,7 +226,11 @@ fn bundle_libraries(binary: &Path, dest: &Path) -> anyhow::Result<()> {
                 continue;
             }
             let src = resolve(&dep, &file)?;
-            let name = src.file_name().expect("library name").to_string_lossy().into_owned();
+            let name = src
+                .file_name()
+                .expect("library name")
+                .to_string_lossy()
+                .into_owned();
             let target = dest.join(&name);
             if done.insert(target.clone()) {
                 std::fs::copy(&src, &target).with_context(|| format!("copy {}", src.display()))?;
@@ -219,11 +260,16 @@ fn resolve(dep: &str, from: &Path) -> anyhow::Result<PathBuf> {
         from.parent().unwrap_or(Path::new("/")).join(rest)
     } else if let Some(rest) = dep.strip_prefix("@rpath/") {
         let prefix = ffmpeg_prefix().join("lib").join(rest);
-        if prefix.exists() { prefix } else { PathBuf::from("/opt/homebrew/lib").join(rest) }
+        if prefix.exists() {
+            prefix
+        } else {
+            PathBuf::from("/opt/homebrew/lib").join(rest)
+        }
     } else {
         PathBuf::from(dep)
     };
-    p.canonicalize().with_context(|| format!("{dep} (needed by {})", from.display()))
+    p.canonicalize()
+        .with_context(|| format!("{dep} (needed by {})", from.display()))
 }
 
 fn info_plist(version: &str) -> String {

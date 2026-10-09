@@ -119,8 +119,14 @@ impl TrackFile {
             .find(|e| u32::from_be_bytes([e[0], e[1], e[2], e[3]]) == 1)
             .map(|e| be_u64(e, 4))
             .ok_or_else(|| bad("no body partition in the RIP"))?;
-        let (_, body_pack) = read_klv_at(&mut file, body_pos)?;
-        let essence_start = body_pos + 20 + body_pack.len() as u64;
+        // Interop files have no body partition: BodySID 1 is the header partition and the
+        // essence follows its metadata.
+        let essence_start = if body_pos == 0 {
+            pack_len + header_bytes
+        } else {
+            let (_, body_pack) = read_klv_at(&mut file, body_pos)?;
+            body_pos + 20 + body_pack.len() as u64
+        };
 
         // Footer partition → index table segments.
         let (_, footer_pack) = read_klv_at(&mut file, footer_pos)?;

@@ -50,6 +50,8 @@ pub(crate) fn write_sound(
         as usize;
     let channels = film.audio.channels as usize;
     let mca = mca_for(film);
+    // Interop has no MCA labels (they are a Bv2.1 / SMPTE feature).
+    let interop = film.dcp.standard == kdcp_dcp::Standard::Interop;
     let mut streams: HashMap<usize, AudioStream> = HashMap::new();
     let mut out = Vec::new();
     for reel in reels {
@@ -62,11 +64,12 @@ pub(crate) fn write_sound(
                 sample_rate: rate,
                 channels: channels as u32,
                 channel_assignment: None,
-                mca: Some(mca.clone()),
+                mca: (!interop).then(|| mca.clone()),
             }),
             WriterOptions {
                 asset_id: id,
                 key: key.clone(),
+                interop,
                 ..WriterOptions::default()
             },
         )?;

@@ -20,6 +20,8 @@ pub struct HeaderInfo<'a> {
     pub product_uid: Uuid,
     pub descriptor: DescriptorInfo,
     pub encryption: Option<EncryptionInfo>,
+    /// MXF Interop labels (asdcplib's non-SMPTE mode).
+    pub interop: bool,
 }
 
 pub struct EncryptionInfo {
@@ -193,6 +195,11 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
     let (container, data_def, essence_key, package_name, track_name) =
         essence_kind(&info.descriptor);
 
+    let sub_descriptors_ul = if info.interop {
+        dynamic::SUB_DESCRIPTORS_INTEROP
+    } else {
+        dynamic::SUB_DESCRIPTORS
+    };
     let preface_id = id();
     let ident_id = id();
     let storage_id = id();
@@ -212,7 +219,15 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
         .prop(&mut primer, p::PRIMARY_PACKAGE, source_id.as_bytes())
         .prop(&mut primer, p::IDENTIFICATIONS, &refs(&[ident_id]))
         .prop(&mut primer, p::CONTENT_STORAGE, storage_id.as_bytes())
-        .prop(&mut primer, p::OPERATIONAL_PATTERN, &ul::OP_ATOM)
+        .prop(
+            &mut primer,
+            p::OPERATIONAL_PATTERN,
+            if info.interop {
+                &ul::OP_ATOM_INTEROP
+            } else {
+                &ul::OP_ATOM
+            },
+        )
         .prop(
             &mut primer,
             p::ESSENCE_CONTAINERS,
@@ -401,7 +416,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             let d = |u| Prop::Dynamic(u);
             let sub_ids: Vec<Uuid> = resources.iter().map(|_| id()).collect();
             let mut s = LocalSet::new(ul::TIMED_TEXT_DESCRIPTOR, descriptor_id, &mut primer);
-            s.prop(&mut primer, d(dynamic::SUB_DESCRIPTORS), &refs(&sub_ids));
+            s.prop(&mut primer, d(sub_descriptors_ul), &refs(&sub_ids));
             file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
             s.prop(&mut primer, p::DATA_ESSENCE_CODING, &[0u8; 16])
                 .prop(
@@ -425,7 +440,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             let mut s = LocalSet::new(ul::RGBA_DESCRIPTOR, descriptor_id, &mut primer);
             s.prop(
                 &mut primer,
-                Prop::Dynamic(dynamic::SUB_DESCRIPTORS),
+                Prop::Dynamic(sub_descriptors_ul),
                 &refs(&[subdescriptor_id]),
             );
             file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
@@ -502,11 +517,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
                 let subs: Vec<Uuid> = std::iter::once(group_id)
                     .chain(labelled.iter().map(|l| l.2))
                     .collect();
-                s.prop(
-                    &mut primer,
-                    Prop::Dynamic(dynamic::SUB_DESCRIPTORS),
-                    &refs(&subs),
-                );
+                s.prop(&mut primer, Prop::Dynamic(sub_descriptors_ul), &refs(&subs));
             }
             file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
             s.prop(

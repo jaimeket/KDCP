@@ -1167,20 +1167,20 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Round-trip: build → parse → same keys.
 
 ### Phase 7 — Batch mode + polish + packaging (≈3–4 days)
-- [ ] `kdcp-mode-batch`: the queue view (§7.2) over the shared engine queue, add projects,
+- [x] (**done 2026-10-09**) `kdcp-mode-batch`: the queue view (§7.2) over the shared engine queue, add projects,
       reorder, pause/resume, cancel, logs per job, "Resume all" after relaunch, and "add many
       files → one DCP each".
-- [ ] Complete the shared Preferences sections: threads, default container, default J2K
+- [x] (**done 2026-10-09**) Complete the shared Preferences sections: threads, default container, default J2K
       bitrate, default output folder, ISDCF defaults, signer chain management, and
       certificates.
-- [ ] Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf`, Interop
-      CPL/PKL/ASSETMAP namespaces and RSA-SHA1 signing in `kdcp-dcp`. Validate with
-      ClairMeta and dcpverify (`--ignore-bv21-smpte`).
+- [x] (**done 2026-10-09**; Interop *subtitle tracks* — DCSubtitle XML + fonts — still open, burn-in works) Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf` (no body partition, OP-Atom label 04010101, SubDescriptors UL v02, RIP), Interop
+      CPL/PKL/ASSETMAP/VOLINDEX (extensionless files, `asdcpKind` types, decimal ScreenAspectRatio, no CompositionMetadataAsset) and RSA-SHA1 signing. Validated with our verifier,
+      ClairMeta, dcpverify (`--ignore-bv21-smpte`) and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`, `pipeline.rs`).
 - [ ] 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
 - [ ] VF/OV support: Add DCP as content, then reference assets from the OV instead of
       re-encoding.
 - [ ] Export (DCP → MP4/ProRes via FFmpeg) for screeners.
-- [ ] Packaging (`xtask package`):
+- [~] (**partly done 2026-10-09**: `cargo xtask package` builds an ad-hoc-signed arm64 KDCP.app with a bundled LGPL FFmpeg 9.0.2 (`cargo xtask ffmpeg`; Homebrew FFmpeg is GPL and is NOT bundled) and a .dmg; universal binary, Developer ID and notarization open) Packaging (`xtask package`):
   - One **`KDCP.app`** (bundle ID `co.ketcom.kdcp`, `KDCP.icns` from §2.5, min macOS 13) with
     bundled FFmpeg dylibs (LGPL build, relinked with `install_name_tool` to
     `@executable_path/../Frameworks`), fonts and licence files.

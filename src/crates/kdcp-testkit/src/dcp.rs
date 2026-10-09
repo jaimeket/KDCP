@@ -32,6 +32,16 @@ pub struct BuiltDcp {
 
 /// A 2K Flat (1998×1080) 24 fps, 5.1, one-reel SMPTE DCP in `dir`.
 pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
+    build_test_dcp_as(dir, spec, Standard::Smpte)
+}
+
+/// The same DCP in either standard (Interop: MXF Interop labels, no MCA, Interop XML).
+pub fn build_test_dcp_as(
+    dir: &Path,
+    spec: &TestDcp,
+    standard: Standard,
+) -> anyhow::Result<BuiltDcp> {
+    let interop = standard == Standard::Interop;
     std::fs::create_dir_all(dir)?;
     let fps = FrameRate::FPS_24;
     let (pic_key, snd_key) = if spec.encrypt {
@@ -59,6 +69,7 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
     let opts = WriterOptions {
         asset_id: pic_id,
         key: pic_key.clone(),
+        interop,
         ..WriterOptions::default()
     };
     let mut w = TrackFileWriter::create(
@@ -81,11 +92,12 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
         sample_rate: 48_000,
         channels: 6,
         channel_assignment: None,
-        mca: Some(mca),
+        mca: (!interop).then_some(mca),
     };
     let opts = WriterOptions {
         asset_id: snd_id,
         key: snd_key.clone(),
+        interop,
         ..WriterOptions::default()
     };
     let mut w = TrackFileWriter::create(&dir.join(&snd_name), Essence::Sound(info), opts)?;
@@ -155,7 +167,7 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
                 ],
             }),
         }],
-        metadata: Some(CompositionMetadata {
+        metadata: (!interop).then(|| CompositionMetadata {
             id: Uuid::new_v4(),
             full_title: spec.title.clone(),
             title_language: "en".into(),
@@ -182,7 +194,7 @@ pub fn build_test_dcp(dir: &Path, spec: &TestDcp) -> anyhow::Result<BuiltDcp> {
         },
     ];
     let options = PackageOptions {
-        standard: Standard::Smpte,
+        standard,
         signer: spec.signer,
         issuer: "KDCP test".into(),
         creator: "KDCP test".into(),

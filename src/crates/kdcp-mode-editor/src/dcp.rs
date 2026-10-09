@@ -131,8 +131,10 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     section(ui, t, "Package");
     row(ui, t, "Standard", |ui| {
         ui.selectable_value(&mut film.dcp.standard, Standard::Smpte, "SMPTE");
-        ui.add_enabled(false, egui::Button::new("Interop"))
-            .on_disabled_hover_text("Interop arrives in a later version (Phase 7)");
+        ui.selectable_value(&mut film.dcp.standard, Standard::Interop, "Interop")
+            .on_hover_text(
+                "Legacy format for old servers; no Bv2.1 metadata, MCA or SMPTE subtitles",
+            );
     });
     row(ui, t, "Encrypted", |ui| {
         toggle(ui, t, &mut film.dcp.encrypted)

@@ -96,6 +96,8 @@ pub struct WriterOptions {
     pub version: String,
     /// Source of instance UIDs; tests pass `SequentialIds` for reproducible files.
     pub ids: Arc<dyn IdGen>,
+    /// Write MXF Interop labels and layout (no body partition) instead of SMPTE.
+    pub interop: bool,
 }
 
 impl Default for WriterOptions {
@@ -108,6 +110,7 @@ impl Default for WriterOptions {
             product: "KDCP".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             ids: Arc::new(RandomIds),
+            interop: false,
         }
     }
 }
@@ -146,6 +149,11 @@ pub struct TrackFileWriter {
 
 impl TrackFileWriter {
     pub fn create(path: &Path, essence: Essence, options: WriterOptions) -> Result<Self> {
+        if options.interop && matches!(essence, Essence::TimedText(_)) {
+            return Err(Error::Invalid(
+                "Interop subtitles are DCSubtitle XML, not MXF".into(),
+            ));
+        }
         let mut file = BufWriter::new(File::create(path)?);
         file.write_all(&vec![0u8; header_size(&essence) as usize])?; // header placeholder
         let crypt = options.key.clone().map(|key| Crypt {
@@ -165,19 +173,23 @@ impl TrackFileWriter {
             sound_unit: None,
             resources: Vec::new(),
         };
-        let containers = w.containers();
-        let body = partition_pack(
-            &ul::BODY_CLOSED_COMPLETE,
-            header_size(&w.essence),
-            0,
-            0,
-            0,
-            0,
-            0,
-            BODY_SID,
-            &containers,
-        );
-        w.file.write_all(&body)?;
+        // Interop has no body partition: the essence follows the header partition directly.
+        if !w.options.interop {
+            let containers = w.containers();
+            let body = partition_pack(
+                &ul::BODY_CLOSED_COMPLETE,
+                header_size(&w.essence),
+                0,
+                0,
+                0,
+                0,
+                0,
+                BODY_SID,
+                &containers,
+                &ul::OP_ATOM,
+            );
+            w.file.write_all(&body)?;
+        }
         Ok(w)
     }
 
@@ -261,7 +273,7 @@ impl TrackFileWriter {
         let previous = self.resources.last().map_or(header, |r| r.1);
         let stream_id = FIRST_RESOURCE_SID + self.resources.len() as u32;
         let containers = self.containers();
-        let mut out = partition_pack_op(
+        let mut out = partition_pack(
             &ul::GENERIC_STREAM_PARTITION,
             here,
             previous,
@@ -303,9 +315,23 @@ impl TrackFileWriter {
             _ => self.offsets.len() as u64,
         };
         let header_total = header_size(&self.essence);
-        let last_partition = self.resources.last().map_or(header_total, |r| r.1);
+        let interop = self.options.interop;
+        let op = if interop {
+            ul::OP_ATOM_INTEROP
+        } else {
+            ul::OP_ATOM
+        };
+        let body_pack_len = if interop {
+            0
+        } else {
+            PARTITION_PACK_LEN as u64
+        };
+        let last_partition = self
+            .resources
+            .last()
+            .map_or(if interop { 0 } else { header_total }, |r| r.1);
         let containers = self.containers();
-        let footer_pos = header_total + PARTITION_PACK_LEN as u64 + self.stream_pos;
+        let footer_pos = header_total + body_pack_len + self.stream_pos;
 
         let index = self.index_segments();
         let footer = partition_pack(
@@ -318,19 +344,24 @@ impl TrackFileWriter {
             INDEX_SID,
             0,
             &containers,
+            &op,
         );
         self.file.write_all(&footer)?;
         self.file.write_all(&index)?;
 
-        let mut rip = Bytes::default()
-            .u32(0)
-            .u64(0)
-            .u32(BODY_SID)
-            .u64(header_total);
+        let mut rip = if interop {
+            Bytes::default().u32(BODY_SID).u64(0)
+        } else {
+            Bytes::default()
+                .u32(0)
+                .u64(0)
+                .u32(BODY_SID)
+                .u64(header_total)
+        };
         for (r, at) in &self.resources {
             rip = rip.u32(r.stream_id).u64(*at);
         }
-        let entries = 3 + self.resources.len() as u32;
+        let entries = if interop { 2 } else { 3 } + self.resources.len() as u32;
         let rip = rip
             .u32(0)
             .u64(footer_pos)
@@ -355,6 +386,7 @@ impl TrackFileWriter {
                 context_id: c.context_id,
                 key_id: c.key.id,
             }),
+            interop,
         };
         let meta = metadata::build(&info, self.options.ids.as_ref());
         let header_byte_count = header_total - PARTITION_PACK_LEN as u64;
@@ -370,8 +402,9 @@ impl TrackFileWriter {
             header_byte_count,
             0,
             0,
-            0,
+            if interop { BODY_SID } else { 0 },
             &containers,
+            &op,
         );
         header.extend_from_slice(&meta);
         put_klv(&mut header, &ul::FILL, &vec![0u8; fill_len - 16 - BER_LEN]);
@@ -506,32 +539,6 @@ const PRODUCT_UID: Uuid = Uuid::from_u128(0x4b444350_6b64_4370_8b65_74636f6d0001
 
 #[allow(clippy::too_many_arguments)]
 fn partition_pack(
-    key: &Ul,
-    this: u64,
-    previous: u64,
-    footer: u64,
-    header_bytes: u64,
-    index_bytes: u64,
-    index_sid: u32,
-    body_sid: u32,
-    containers: &[Ul; 2],
-) -> Vec<u8> {
-    partition_pack_op(
-        key,
-        this,
-        previous,
-        footer,
-        header_bytes,
-        index_bytes,
-        index_sid,
-        body_sid,
-        containers,
-        &ul::OP_ATOM,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn partition_pack_op(
     key: &Ul,
     this: u64,
     previous: u64,
