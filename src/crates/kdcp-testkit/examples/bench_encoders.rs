@@ -116,6 +116,9 @@ fn main() {
     };
     let converter = XyzConverter::new(&ColourConversion::REC709);
     let mut frames: Vec<Xyz12Image> = Vec::with_capacity(a.frames);
+    // Frames come in three runs of consecutive frames (one per spot). Encoding is done run by
+    // run, like a real encode where parallel workers handle neighbouring frames.
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     for start in starts {
         src.seek(start).expect("seek");
         let mut raw = Vec::new();
@@ -127,11 +130,13 @@ fn main() {
                     .image,
             );
         }
+        let first = frames.len();
         frames.extend(
             raw.par_iter()
                 .map(|f| process_frame(f, &settings, &converter).expect("process"))
                 .collect::<Vec<_>>(),
         );
+        runs.push(first..frames.len());
     }
     eprintln!(
         "prepared {} frames {}×{} in {:.1?} ({})",
@@ -150,10 +155,14 @@ fn main() {
         let t = Instant::now();
         let mut encoded = Vec::new();
         for _ in 0..a.repeat {
-            encoded = frames
-                .par_iter()
-                .map(|f| enc.encode(f, &params).expect("encode"))
-                .collect();
+            encoded = Vec::with_capacity(frames.len());
+            for run in &runs {
+                let part: Vec<Vec<u8>> = frames[run.clone()]
+                    .par_iter()
+                    .map(|f| enc.encode(f, &params).expect("encode"))
+                    .collect();
+                encoded.extend(part);
+            }
         }
         let secs = t.elapsed().as_secs_f64();
         let throughput = (frames.len() * a.repeat) as f64 / secs;

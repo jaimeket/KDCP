@@ -128,12 +128,15 @@ pub(crate) fn encode_frame_with(
             .collect();
         let res = resolutions(w as u32, h as u32, levels, &precincts, (CB_EXP, CB_EXP));
 
+        let profile = std::env::var_os("KDCP_J2K_PROFILE").is_some();
+        let t0 = std::time::Instant::now();
         // DC level shift + irreversible colour transform (G.2), then the DWT per component.
         let mut planes = ict(image);
         for p in &mut planes {
             forward_2d(p, w, h, levels);
         }
 
+        let t_dwt = t0.elapsed();
         // Gather every code-block's quantised coefficients.
         let mut jobs = Vec::new();
         for (c, plane) in planes.iter().enumerate() {
@@ -176,8 +179,10 @@ pub(crate) fn encode_frame_with(
             }
         }
 
+        let t_gather = t0.elapsed();
         // Tier-1 for every code-block.
         let coded = code(&jobs);
+        let t_t1 = t0.elapsed();
         let blocks: Vec<Block> = jobs
             .into_iter()
             .zip(coded)
@@ -241,6 +246,16 @@ pub(crate) fn encode_frame_with(
                 "native encoder: rate control failed ({} > {budget})",
                 stream.len()
             )));
+        }
+        if profile {
+            let t_end = t0.elapsed();
+            eprintln!(
+                "profile: dwt {:.1} gather {:.1} t1 {:.1} rc {:.1} ms",
+                t_dwt.as_secs_f64() * 1e3,
+                (t_gather - t_dwt).as_secs_f64() * 1e3,
+                (t_t1 - t_gather).as_secs_f64() * 1e3,
+                (t_end - t_t1).as_secs_f64() * 1e3
+            );
         }
         if std::env::var_os("KDCP_J2K_STATS").is_some() {
             let choice = choose(&blocks, &hulls, &lambda);

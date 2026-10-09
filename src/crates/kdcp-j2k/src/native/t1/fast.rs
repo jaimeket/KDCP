@@ -155,33 +155,62 @@ fn sc_index(f: u16) -> usize {
         | (((f & S_NEG != 0) as usize) << 7)
 }
 
-struct Block {
-    flags: Vec<u16>,
-    fw: usize,
+/// Flags in stripe-column order: one `u64` per column of a 4-row stripe, lane `r` (16 bits)
+/// holding row `r`. Columns and stripes are padded by one on every side so neighbour updates
+/// need no bounds checks. A whole column can be tested with one load and mask.
+struct Flags {
+    cols: Vec<u64>,
+    /// Columns per stripe including the padding (w + 2).
+    cw: usize,
 }
 
-impl Block {
-    /// Marks coefficient `i` significant and tells its eight neighbours.
+const fn lanes(bits: u16) -> u64 {
+    (bits as u64) * 0x0001_0001_0001_0001
+}
+const SIG4: u64 = lanes(SIG);
+const NEIGHBOURS4: u64 = lanes(NEIGHBOURS);
+const RL_BLOCKERS4: u64 = lanes(SIG | VISITED | NEIGHBOURS);
+const VISITED4: u64 = lanes(VISITED);
+
+impl Flags {
+    /// Column index of stripe `s`, column `x` (unpadded coordinates).
     #[inline(always)]
-    fn set_significant(&mut self, i: usize) {
-        let fw = self.fw;
-        let neg = self.flags[i] & NEG != 0;
-        self.flags[i] |= SIG;
-        self.flags[i - fw - 1] |= S_SE;
-        self.flags[i - fw] |= S_S | if neg { S_NEG } else { 0 };
-        self.flags[i - fw + 1] |= S_SW;
-        self.flags[i - 1] |= S_E | if neg { E_NEG } else { 0 };
-        self.flags[i + 1] |= S_W | if neg { W_NEG } else { 0 };
-        self.flags[i + fw - 1] |= S_NE;
-        self.flags[i + fw] |= S_N | if neg { N_NEG } else { 0 };
-        self.flags[i + fw + 1] |= S_NW;
+    fn ci(&self, s: usize, x: usize) -> usize {
+        (s + 1) * self.cw + x + 1
+    }
+
+    #[inline(always)]
+    fn get(&self, ci: usize, r: usize) -> u16 {
+        (self.cols[ci] >> (16 * r)) as u16
+    }
+
+    #[inline(always)]
+    fn or(&mut self, ci: usize, r: usize, bits: u16) {
+        self.cols[ci] |= (bits as u64) << (16 * r);
+    }
+
+    /// Marks row `r` of column `ci` significant and tells its eight neighbours.
+    #[inline(always)]
+    fn set_significant(&mut self, ci: usize, r: usize) {
+        let neg = self.get(ci, r) & NEG != 0;
+        let (up, down) = (ci - self.cw, ci + self.cw); // same column, stripe above/below
+        self.or(ci, r, SIG);
+        // North neighbour (row r−1) learns its south is significant.
+        let (nci, nr) = if r == 0 { (up, 3) } else { (ci, r - 1) };
+        self.or(nci, nr, S_S | if neg { S_NEG } else { 0 });
+        self.or(nci - 1, nr, S_SE);
+        self.or(nci + 1, nr, S_SW);
+        // South neighbour (row r+1).
+        let (sci, sr) = if r == 3 { (down, 0) } else { (ci, r + 1) };
+        self.or(sci, sr, S_N | if neg { N_NEG } else { 0 });
+        self.or(sci - 1, sr, S_NE);
+        self.or(sci + 1, sr, S_NW);
+        // West and east neighbours (same row).
+        self.or(ci - 1, r, S_E | if neg { E_NEG } else { 0 });
+        self.or(ci + 1, r, S_W | if neg { W_NEG } else { 0 });
     }
 }
 
-/// Codes a block. With `stop_below = Some(s)`, coding stops at a bit-plane boundary once even the
-/// most optimistic slope for the remaining planes (all remaining distortion removed for the
-/// bytes this plane cost) is below `s`, in this block's unweighted units. Rate control would
-/// then discard those planes anyway (see `NativeEncoder`).
 /// Predicted slope decay from one bit-plane to the next, for early stopping. Measured on real
 /// footage (GPUa.md): 0.25 gave the best speed for about 0.1 dB. `KDCP_J2K_DECAY` overrides it
 /// for tuning.
@@ -213,63 +242,79 @@ pub fn encode_block(
         Orient::Hl => 1,
         Orient::Hh => 2,
     }];
-    let fw = w + 2;
-    let mut b = Block {
-        flags: vec![0u16; fw * (h + 2)],
-        fw,
+    let stripes = h.div_ceil(4);
+    let mut fl = Flags {
+        cols: vec![0u64; (stripes + 2) * (w + 2)],
+        cw: w + 2,
     };
     for (i, v) in values.iter().enumerate() {
         if *v < 0.0 {
-            b.flags[(i / w + 1) * fw + i % w + 1] |= NEG;
+            let (y, x) = (i / w, i % w);
+            let ci = fl.ci(y / 4, x);
+            fl.or(ci, y % 4, NEG);
         }
     }
-    let absval: Vec<f64> = values.iter().map(|v| v.abs() as f64).collect();
+    // |v| in f32. Distortion gains are linear in the coefficient's position t inside its
+    // quantisation interval (see `sig_gain`/`ref_gain` in t1.rs):
+    //   significance at plane p:  4^p · (3t − 2.25),          t = |v| / 2^p ∈ [1, 2)
+    //   refinement at plane p:    4^p · (t′ − 1.25) if bit=1,  4^p · (0.75 − t′) if bit=0,
+    //                             t′ = (|v| − known bits above p) / 2^p ∈ [0, 2)
+    // so each pass sums cheap f32 terms and scales by 4^p once.
+    let absval: Vec<f32> = values.iter().map(|v| v.abs()).collect();
     let mut mq = MqEncoder::new();
     let mut passes = Vec::with_capacity(3 * nplanes as usize);
 
     // Distortion still removable by later passes: starts at the block's energy, minus each
     // pass's gain. Used for the early-stop bound below.
-    let mut remaining: f64 = absval.iter().map(|v| v * v).sum();
+    let mut remaining: f64 = absval.iter().map(|&v| (v as f64) * (v as f64)).sum();
     for p in (0..nplanes).rev() {
         let plane_start = (passes.len(), mq.num_bytes());
+        let inv = 1.0 / (1u32 << p) as f32;
+        let scale = 4f64.powi(p as i32);
         if p != nplanes - 1 {
             // Significance propagation.
-            let mut dist = 0.0;
-            for y0 in (0..h).step_by(4) {
-                let y1 = (y0 + 4).min(h);
+            let mut dist = 0.0f32;
+            for st in 0..stripes {
+                let rows = (h - 4 * st).min(4);
                 for x in 0..w {
-                    for y in y0..y1 {
-                        let i = (y + 1) * fw + x + 1;
-                        let f = b.flags[i];
+                    let ci = fl.ci(st, x);
+                    if fl.cols[ci] & NEIGHBOURS4 == 0 {
+                        continue; // nothing in this column has a significant neighbour
+                    }
+                    for r in 0..rows {
+                        let f = fl.get(ci, r);
                         if f & SIG != 0 || f & NEIGHBOURS == 0 {
                             continue;
                         }
-                        let k = y * w + x;
+                        let k = (4 * st + r) * w + x;
                         let bit = ((mags[k] >> p) & 1) as u8;
                         mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
                         if bit == 1 {
                             let (cx, xor) = SC[sc_index(f)];
                             mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                            b.set_significant(i);
-                            dist += super::sig_gain(absval[k], mags[k], p);
+                            fl.set_significant(ci, r);
+                            dist += 3.0 * absval[k] * inv - 2.25;
                         }
-                        b.flags[i] |= VISITED;
+                        fl.or(ci, r, VISITED);
                     }
                 }
             }
             passes.push(Pass {
                 rate: mq.num_bytes() + 3,
-                distortion: dist,
+                distortion: dist as f64 * scale,
             });
 
             // Magnitude refinement.
-            let mut dist = 0.0;
-            for y0 in (0..h).step_by(4) {
-                let y1 = (y0 + 4).min(h);
+            let mut dist = 0.0f32;
+            for st in 0..stripes {
+                let rows = (h - 4 * st).min(4);
                 for x in 0..w {
-                    for y in y0..y1 {
-                        let i = (y + 1) * fw + x + 1;
-                        let f = b.flags[i];
+                    let ci = fl.ci(st, x);
+                    if fl.cols[ci] & SIG4 == 0 {
+                        continue;
+                    }
+                    for r in 0..rows {
+                        let f = fl.get(ci, r);
                         if f & (SIG | VISITED) != SIG {
                             continue;
                         }
@@ -280,83 +325,76 @@ pub fn encode_block(
                         } else {
                             14
                         };
-                        let k = y * w + x;
-                        mq.encode(cx, ((mags[k] >> p) & 1) as u8);
-                        b.flags[i] |= REFINED;
-                        dist += super::ref_gain(absval[k], mags[k], p);
+                        let k = (4 * st + r) * w + x;
+                        let bit = (mags[k] >> p) & 1;
+                        mq.encode(cx, bit as u8);
+                        fl.or(ci, r, REFINED);
+                        let t = (absval[k] - ((mags[k] >> (p + 1)) << (p + 1)) as f32) * inv;
+                        dist += if bit == 1 { t - 1.25 } else { 0.75 - t };
                     }
                 }
             }
             passes.push(Pass {
                 rate: mq.num_bytes() + 3,
-                distortion: dist,
+                distortion: dist as f64 * scale,
             });
         }
 
-        // Cleanup.
-        let mut dist = 0.0;
-        for y0 in (0..h).step_by(4) {
-            let rows = (h - y0).min(4);
+        // Cleanup. Also clears the VISITED marks.
+        let mut dist = 0.0f32;
+        for st in 0..stripes {
+            let rows = (h - 4 * st).min(4);
             for x in 0..w {
-                let i0 = (y0 + 1) * fw + x + 1;
+                let ci = fl.ci(st, x);
+                let col = fl.cols[ci];
                 let mut start = 0;
-                if rows == 4
-                    && (b.flags[i0]
-                        | b.flags[i0 + fw]
-                        | b.flags[i0 + 2 * fw]
-                        | b.flags[i0 + 3 * fw])
-                        & (SIG | VISITED | NEIGHBOURS)
-                        == 0
-                {
-                    let first_one = (0..4).find(|&k| (mags[(y0 + k) * w + x] >> p) & 1 == 1);
+                if rows == 4 && col & RL_BLOCKERS4 == 0 {
+                    let k0 = 4 * st * w + x;
+                    let first_one = (0..4).find(|&r| (mags[k0 + r * w] >> p) & 1 == 1);
                     match first_one {
                         None => {
                             mq.encode(CTX_RL, 0);
                             continue;
                         }
-                        Some(k) => {
+                        Some(r) => {
                             mq.encode(CTX_RL, 1);
-                            mq.encode(CTX_UNI, (k >> 1) as u8);
-                            mq.encode(CTX_UNI, (k & 1) as u8);
-                            let i = i0 + k * fw;
-                            let f = b.flags[i];
+                            mq.encode(CTX_UNI, (r >> 1) as u8);
+                            mq.encode(CTX_UNI, (r & 1) as u8);
+                            let f = fl.get(ci, r);
                             let (cx, xor) = SC[sc_index(f)];
                             mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                            b.set_significant(i);
-                            let kk = (y0 + k) * w + x;
-                            dist += super::sig_gain(absval[kk], mags[kk], p);
-                            start = k + 1;
+                            fl.set_significant(ci, r);
+                            dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
+                            start = r + 1;
                         }
                     }
+                } else if col & VISITED4 != 0 && col & !lanes(SIG | VISITED | NEG | REFINED) == 0 {
+                    // Nothing to code; just clear the marks.
+                    fl.cols[ci] &= !VISITED4;
+                    continue;
                 }
-                for k in start..rows {
-                    let i = i0 + k * fw;
-                    let f = b.flags[i];
+                for r in start..rows {
+                    let f = fl.get(ci, r);
                     if f & (SIG | VISITED) != 0 {
+                        fl.cols[ci] &= !((VISITED as u64) << (16 * r));
                         continue;
                     }
-                    let kk = (y0 + k) * w + x;
-                    let bit = ((mags[kk] >> p) & 1) as u8;
+                    let k = (4 * st + r) * w + x;
+                    let bit = ((mags[k] >> p) & 1) as u8;
                     mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
                     if bit == 1 {
                         let (cx, xor) = SC[sc_index(f)];
                         mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                        b.set_significant(i);
-                        dist += super::sig_gain(absval[kk], mags[kk], p);
+                        fl.set_significant(ci, r);
+                        dist += 3.0 * absval[k] * inv - 2.25;
                     }
                 }
             }
         }
         passes.push(Pass {
             rate: mq.num_bytes() + 3,
-            distortion: dist,
+            distortion: dist as f64 * scale,
         });
-        for f in b.flags.iter_mut() {
-            *f &= !VISITED;
-        }
-        // Early stop (only with a hint): lower planes never cost fewer bytes than this one, and
-        // can remove at most `remaining`, so their best possible slope is remaining / bytes.
-        // If even that is below the threshold, rate control cannot want them.
         if let Some(t) = stop_below {
             let plane_gain = passes[plane_start.0..]
                 .iter()

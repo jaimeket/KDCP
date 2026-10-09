@@ -301,6 +301,7 @@ fn encode_sign(mq: &mut MqEncoder, flags: &mut [u8], i: usize, fw: usize) {
 
 /// Decoder reconstruction for magnitude `m` known down to plane `p` (midpoint of the interval).
 #[inline]
+#[cfg(test)]
 fn recon(m: u32, p: u32) -> f64 {
     let known = (m >> p) << p;
     if known == 0 {
@@ -312,6 +313,7 @@ fn recon(m: u32, p: u32) -> f64 {
 
 /// Distortion removed when a coefficient becomes significant at plane `p`.
 #[inline]
+#[cfg(test)]
 fn sig_gain(v: f64, m: u32, p: u32) -> f64 {
     let r = recon(m, p);
     v * v - (v - r) * (v - r)
@@ -319,6 +321,7 @@ fn sig_gain(v: f64, m: u32, p: u32) -> f64 {
 
 /// Distortion removed by refining a coefficient at plane `p`.
 #[inline]
+#[cfg(test)]
 fn ref_gain(v: f64, m: u32, p: u32) -> f64 {
     let before = v - recon(m, p + 1);
     let after = v - recon(m, p);
@@ -363,7 +366,8 @@ mod tests {
             assert_eq!(a.passes.len(), b.passes.len());
             for (x, y) in a.passes.iter().zip(&b.passes) {
                 assert_eq!(x.rate, y.rate);
-                assert!((x.distortion - y.distortion).abs() <= 1e-6 * (1.0 + y.distortion.abs()));
+                // Distortion is a rate-control estimate (f32 sums in the fast coder).
+                assert!((x.distortion - y.distortion).abs() <= 1e-3 * (1.0 + y.distortion.abs()));
             }
         }
     }

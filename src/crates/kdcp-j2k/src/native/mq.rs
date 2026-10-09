@@ -1,6 +1,8 @@
 //! MQ arithmetic coder (ISO/IEC 15444-1 Annex C). The encoder is used by Tier-1; the decoder
 //! exists to test the encoder (and later the GPU port) without a full codestream.
 
+use std::hint::select_unpredictable;
+
 /// Probability state table: (Qe, NMPS, NLPS, SWITCH), Table C.2.
 pub const QE: [(u32, u8, u8, bool); 47] = [
     (0x5601, 1, 1, true),
@@ -73,13 +75,33 @@ pub fn initial_contexts() -> [Ctx; NUM_CTX] {
     c
 }
 
+/// Combined (probability index, MPS) states: entry `2·index + mps` holds Qe and the next
+/// combined state after coding an MPS or an LPS (the LPS entry already applies SWITCH).
+const fn build_states() -> [(u32, u8, u8); 94] {
+    let mut t = [(0u32, 0u8, 0u8); 94];
+    let mut i = 0;
+    while i < 47 {
+        let (qe, nmps, nlps, switch) = QE[i];
+        let mut mps = 0;
+        while mps < 2 {
+            let lps_mps = if switch { 1 - mps } else { mps };
+            t[2 * i + mps as usize] = (qe, 2 * nmps + mps, 2 * nlps + lps_mps);
+            mps += 1;
+        }
+        i += 1;
+    }
+    t
+}
+static STATES: [(u32, u8, u8); 94] = build_states();
+
 pub struct MqEncoder {
     a: u32,
     c: u32,
     ct: u32,
     /// Output; `buf[0]` is the dummy byte "before the start" the standard's BP points at.
     buf: Vec<u8>,
-    pub ctx: [Ctx; NUM_CTX],
+    /// Combined state per context (see [`STATES`]).
+    state: [u8; NUM_CTX],
 }
 
 impl Default for MqEncoder {
@@ -89,15 +111,20 @@ impl Default for MqEncoder {
 }
 
 impl MqEncoder {
+    #[inline(always)]
     pub fn new() -> Self {
         let mut buf = Vec::with_capacity(4096);
         buf.push(0);
+        let mut state = [0u8; NUM_CTX];
+        for (s, c) in state.iter_mut().zip(initial_contexts()) {
+            *s = 2 * c.index + c.mps;
+        }
         MqEncoder {
             a: 0x8000,
             c: 0,
             ct: 12,
             buf,
-            ctx: initial_contexts(),
+            state,
         }
     }
 
@@ -107,99 +134,99 @@ impl MqEncoder {
         self.buf.len() - 1
     }
 
+    /// ENCODE (C.2.2), table-driven and branch-free: the coded symbol takes the upper
+    /// sub-interval (C += Qe, A − Qe) when it is the MPS, unless the conditional exchange
+    /// (A − Qe < Qe) swaps the two; otherwise the lower one (A = Qe). Real Tier-1 data codes at
+    /// about half a bit per symbol, so MPS/LPS branches would mispredict constantly.
+    ///
+    /// A, C and CT never have their address taken (the byte output path receives and returns
+    /// them by value), so they stay in registers across the Tier-1 loops.
     #[inline(always)]
     pub fn encode(&mut self, cx: usize, d: u8) {
-        let ctx = &mut self.ctx[cx];
-        let (qe, nmps, nlps, switch) = QE[ctx.index as usize];
-        if d == ctx.mps {
-            self.a -= qe;
-            if self.a & 0x8000 == 0 {
-                if self.a < qe {
-                    self.a = qe;
-                } else {
-                    self.c += qe;
-                }
-                ctx.index = nmps;
-                self.renorm();
-            } else {
-                self.c += qe;
-            }
+        let st = self.state[cx];
+        let (qe, next_mps, next_lps) = STATES[st as usize];
+        let a = self.a - qe;
+        let mps = d == st & 1;
+        let upper = (mps ^ (a < qe)) as u32;
+        let mask = upper.wrapping_neg();
+        let c = self.c + (qe & mask);
+        let a = (a & mask) | (qe & !mask);
+        let n = a.leading_zeros() - 16; // renormalisation shifts (0 when A ≥ 0x8000)
+        let next = select_unpredictable(mps, next_mps, next_lps);
+        self.state[cx] = select_unpredictable(n != 0, next, st);
+        if n < self.ct {
+            self.a = a << n;
+            self.c = c << n;
+            self.ct -= n;
         } else {
-            self.a -= qe;
-            if self.a < qe {
-                self.c += qe;
-            } else {
-                self.a = qe;
-            }
-            if switch {
-                ctx.mps ^= 1;
-            }
-            ctx.index = nlps;
-            self.renorm();
-        }
-    }
-
-    /// RENORME, shifting several bits at a time: A needs `lz` shifts to get bit 15 set, done
-    /// in chunks that stop at each byte boundary (CT reaching 0).
-    #[inline(always)]
-    fn renorm(&mut self) {
-        let mut n = self.a.leading_zeros() - 16;
-        while n > 0 {
-            let s = n.min(self.ct);
-            self.a <<= s;
-            self.c <<= s;
-            self.ct -= s;
-            n -= s;
-            if self.ct == 0 {
-                self.byte_out();
-            }
-        }
-    }
-
-    #[inline]
-    fn byte_out(&mut self) {
-        let last = self.buf.len() - 1;
-        if self.buf[last] == 0xFF {
-            self.buf.push((self.c >> 20) as u8);
-            self.c &= 0xFFFFF;
-            self.ct = 7;
-        } else if self.c < 0x8000000 {
-            self.buf.push((self.c >> 19) as u8);
-            self.c &= 0x7FFFF;
-            self.ct = 8;
-        } else {
-            self.buf[last] = self.buf[last].wrapping_add(1);
-            if self.buf[last] == 0xFF {
-                self.c &= 0x7FFFFFF;
-                self.buf.push((self.c >> 20) as u8);
-                self.c &= 0xFFFFF;
-                self.ct = 7;
-            } else {
-                self.buf.push((self.c >> 19) as u8);
-                self.c &= 0x7FFFF;
-                self.ct = 8;
-            }
+            (self.a, self.c, self.ct) = renorm(&mut self.buf, a, c, self.ct, n);
         }
     }
 
     /// Terminates the codeword (FLUSH, C.2.9) and returns the bytes (without the dummy).
-    pub fn flush(mut self) -> Vec<u8> {
-        // SETBITS
-        let temp = self.c + self.a;
-        self.c |= 0xFFFF;
-        if self.c >= temp {
-            self.c -= 0x8000;
+    #[inline(always)]
+    pub fn flush(self) -> Vec<u8> {
+        finish(self.buf, self.a, self.c, self.ct)
+    }
+}
+
+/// FLUSH (C.2.9) for the final register values; returns the bytes without the dummy.
+#[inline(never)]
+fn finish(mut buf: Vec<u8>, a: u32, c: u32, ct: u32) -> Vec<u8> {
+    // SETBITS
+    let temp = c + a;
+    let mut c = c | 0xFFFF;
+    if c >= temp {
+        c -= 0x8000;
+    }
+    let (c, ct) = byte_out(&mut buf, c << ct);
+    byte_out(&mut buf, c << ct);
+    // A trailing 0xFF is not needed (decoders pad with 0xFF).
+    if buf.last() == Some(&0xFF) {
+        buf.pop();
+    }
+    buf.remove(0);
+    buf
+}
+
+/// RENORME for `n` shifts that reach a byte boundary, in chunks that stop each time CT reaches
+/// 0. Returns the new (A, C, CT).
+#[cold]
+#[inline(never)]
+fn renorm(buf: &mut Vec<u8>, mut a: u32, mut c: u32, mut ct: u32, mut n: u32) -> (u32, u32, u32) {
+    while n > 0 {
+        let s = n.min(ct);
+        a <<= s;
+        c <<= s;
+        ct -= s;
+        n -= s;
+        if ct == 0 {
+            (c, ct) = byte_out(buf, c);
         }
-        self.c <<= self.ct;
-        self.byte_out();
-        self.c <<= self.ct;
-        self.byte_out();
-        // A trailing 0xFF is not needed (decoders pad with 0xFF).
-        if self.buf.last() == Some(&0xFF) {
-            self.buf.pop();
+    }
+    (a, c, ct)
+}
+
+/// BYTEOUT (C.2.5) with carry propagation into the previous byte. Returns the new (C, CT).
+#[inline]
+fn byte_out(buf: &mut Vec<u8>, mut c: u32) -> (u32, u32) {
+    let last = buf.len() - 1;
+    if buf[last] == 0xFF {
+        buf.push((c >> 20) as u8);
+        (c & 0xFFFFF, 7)
+    } else if c < 0x8000000 {
+        buf.push((c >> 19) as u8);
+        (c & 0x7FFFF, 8)
+    } else {
+        buf[last] = buf[last].wrapping_add(1);
+        if buf[last] == 0xFF {
+            c &= 0x7FFFFFF;
+            buf.push((c >> 20) as u8);
+            (c & 0xFFFFF, 7)
+        } else {
+            buf.push((c >> 19) as u8);
+            (c & 0x7FFFF, 8)
         }
-        self.buf.remove(0);
-        self.buf
     }
 }
 

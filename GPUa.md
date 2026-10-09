@@ -14,7 +14,7 @@
 |---|---|---|
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
-| 2.5c Native CPU encoder: speed | **parity reached 2026-10-08; rest deferred** | 9.7 → 17.6 fps (OpenJPEG about 18). The ≥2× CPU target is deferred: GPU Tier-1 is the main lever (see Decisions) |
+| 2.5c Native CPU encoder: speed | **in progress (route B)** | 9.7 → 17.6 fps (2026-10-08); route B Tier-1 work 2026-10-09: per-core 1.2× OpenJPEG so far. Target ≥2× (see "Route B log") |
 | 2.5d GPU front end (ICT/DWT/quant) | not started | |
 | 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |
@@ -73,6 +73,8 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-08 | gpu hybrid split, share 0.15 / 0.25 / 0.35 | ToS | 2K Scope | 150 | 11.7 / 10.1 / 8.4 | **slower than CPU-only** |
 | 2026-10-08 | gpu + blocks sorted by plane count/size, share 1.0 | ToS | 2K Scope | 150 | **7.4** | kernel ≈ 175 ms/frame (5424 blocks) |
 | 2026-10-08 | native (same build) | ToS | 2K Scope | 150 | 16.0–17.6 | |
+| 2026-10-09 | native, route B (linear distortion, stripe-column flags, table MQ), benchmark encodes per scene run | ToS | 2K Scope | 150 | 18.2 (OpenJPEG 18.0 same run) | PSNR 65.85 (OpenJPEG 66.11, −0.26) |
+| 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
 
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
@@ -207,7 +209,49 @@ waits):
 - `src/crates/kdcp-testkit/examples/bench_encoders.rs`: **the** real-footage benchmark
   (encoders are selected by name in `encoder()`; add `native`/`gpu` there when they exist).
 
+## Route B log (2026-10-09)
+
+**Tier-1 micro-benchmark:** `cargo run --release -p kdcp-testkit --example bench_t1 -- --media
+~/.local/kdcp-tools/media/tears_of_steel_1080p.mov` (4 frames, one core, 2K Scope). "Full" codes
+every pass; its checksum must stay `5ddcff5332d1faa6` (bit-identical codewords).
+
+| Change | Full ms/frame | Early stop ms/frame |
+|---|---|---|
+| Start (fast T1 from 2.5c) | 501 | 302 |
+| Linear f32 distortion (no per-coefficient f64 recon) | 378 | — |
+| Stripe-column flags (one `u64` per 4-row column; whole-column skips) | 341 | 255 |
+| Table-driven MQ (`STATES[94]`, combined index+MPS) | 322.7 | 248.4 |
+| **Branch-free MQ** (`select_unpredictable`, registers kept off the stack) | **268.6** | **203.1** |
+
+**MQ coder in isolation** (`cargo run --release -p kdcp-j2k --example bench_mq`, mixed skewed
+symbols): 8.6 → **5.5 ns/symbol**. All-MPS floor 4.2–4.5 ns (the serial A-register chain).
+Two interleaved encoders give 5.0 ns, so it isn't worth restructuring for.
+
+**Stage profile** (`KDCP_J2K_PROFILE=1`, one thread, per frame, before branch-free MQ): ICT+DWT
+21 ms, code-block gather 5 ms, Tier-1 160–255 ms, rate control 7–15 ms. `KDCP_J2K_STATS=1`
+shows early stop keeps 83–87% of coded bytes (only about 15% wasted). The big lever is raw
+Tier-1 speed, not skipping.
+
+**Lessons:**
+- Real Tier-1 data codes at about 0.5 bit/symbol, so any branch on the symbol value
+  mispredicts. LLVM turns `if` selects back into branches; use
+  `std::hint::select_unpredictable`.
+- Any `&mut self` call in the MQ hot path (and a non-inlined `new()`) forces A/C/CT onto the
+  stack. The byte-out path takes and returns values.
+
 ## Resume here
+
+**Next (route B), in order:**
+1. Re-measure `bench_encoders` end to end after branch-free MQ, and add a row above.
+2. Tier-1 modelling loop: the same mispredict treatment (branch-free MR context and
+   distortion). Look at SP/cleanup per-coefficient branches. SP is about 42% and MR about 30%
+   of T1 time.
+3. MQ byte-out: the `n ≥ CT` branch mispredicts about once per byte. A 64-bit C with delayed
+   byte output is possible, but its carry/0xFF equivalence needs care; the tests catch errors.
+4. DWT (21 ms): NEON/column blocking; gather + rate control (12–20 ms).
+5. 4K run (`--res 4k`) once 2K improves.
+
+### Older resume notes (route decision)
 
 **Decided 2026-10-09: option B.** (The options as they were presented follow, for the record.) The GPU spike works but is slower than the CPU on the M1.
 Options presented to the user:
