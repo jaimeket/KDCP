@@ -1200,7 +1200,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
   - QCD/quantisation checks.
   Also run dcpverify and our verifier side by side on several real DCPs.
-- [ ] **Native encoder speed, round 2 (deferred from Phase 2.5 on 2026-10-09).**
+- [~] (**2026-10-09: 2K 2.0×, 4K 2.25× OpenJPEG; see GPUa.md "Phase 8 speed round 2 log"**) **Native encoder speed, round 2 (deferred from Phase 2.5 on 2026-10-09).**
   - Goal: ≥2× OpenJPEG (≥38 fps 2K, ≥13 fps 4K on the M1).
   - Start from GPUa.md: "Route B log" and "Resume here".
   - Tier-1 is bound by the MQ coder's serial dependency chain overlapped with context

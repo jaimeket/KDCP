@@ -87,6 +87,10 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-09 | **native + early-stop estimate fix** (`--repeat 3`, 2 runs) | ToS | 2K Scope | 150 | **27.9** (OpenJPEG 17.8–18.0) | **≈1.56×**, **PSNR 66.03–66.04 (−0.08)**, 0 violations |
 | 2026-10-09 | **native + early-stop estimate fix** (`--repeat 2`, 24 frames) | ToS upscaled | **4K Scope** | 250 | **9.6** (OpenJPEG 5.6 same session) | **≈1.7×**, **PSNR 67.67 (−0.10)**; before the fix 9.0 fps, 67.45 (−0.32, out of spec) |
 | 2026-10-09 | thread scaling, 24 frames: native / OpenJPEG | ToS | 2K Scope | 150 | 1T 4.7/3.8, 2T 8.7/7.3, 4T 15.5/12.9, 8T 19.6/17.4 | E-cores add only about 25% over 4 P-cores |
+| 2026-10-09 | **Phase 8 round 2** start (same code as Phase 2.5 close) | ToS | 2K Scope | 150 | 28.9–33.9 (OpenJPEG 18.1) | machine noise ±10%; single thread 7.9 |
+| 2026-10-09 | + lean MQ (context records, 64-bit C, rare-path byte output) | ToS | 2K Scope | 150 | 31.8 (OpenJPEG 18.2) | 1T 7.6 → 8.1–8.2, output identical |
+| 2026-10-09 | + line-based DWT, gather in Tier-1 tasks, streamed ICT, sorted-hull RC | ToS | 2K Scope | 150 | **36.3–37.0** (OpenJPEG 18.2–18.4) | **2.0×**, PSNR 66.03–66.04, 0 violations; 1T 8.4 |
+| 2026-10-09 | same | ToS upscaled | 4K Scope | 250 | **13.7** (OpenJPEG 6.1) | **2.25×**, PSNR 67.67 (−0.10) |
 
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
@@ -321,9 +325,63 @@ Tier-1 speed, not skipping.
 - Any `&mut self` call in the MQ hot path (and a non-inlined `new()`) forces A/C/CT onto the
   stack. The byte-out path takes and returns values.
 
+## Phase 8 speed round 2 log (2026-10-09)
+
+**Where the time went at the start** (one thread, ms/frame, 2K): ICT 2.2, DWT 8.2, gather 3.0,
+Tier-1 101, rate control 8.2. **With 8 threads** the memory-bound stages ballooned: ICT 7.9,
+DWT 31.5, gather 7.2 (4 frames + 4 E-core frames in flight thrash L2/SLC). Fixing that was the
+biggest multi-thread win; Tier-1 itself barely moved.
+
+**Done (all byte-identical output; tests compare against the previous implementation):**
+- **MQ coder:** per-context *records* (Qe, MPS, both successor indices, Qe renormalised and its
+  shift) so a symbol needs one dependent load; 64-bit C so RENORME shifts at once and BYTEOUT
+  catches up on a rare branch (`bytes_out`, using `C >> −CT`); A computed for both
+  sub-intervals in parallel. Also: passing `&mut self.buf` to the slow path forced A/C/CT onto
+  the stack every symbol; the buffer now moves by value. Isolated: 7.1 → 4.0 ns/symbol.
+  In Tier-1 only about 3–7% (Tier-1 isn't MQ-latency-bound; see below).
+- **Resumable Tier-1:** `CodedBlock.resume` keeps the MQ state, raw passes, remaining-energy
+  estimate and the stop estimate; flags are rebuilt from magnitudes at the plane boundary.
+  `resume_block` = coding with the lower threshold from the start (test). Recoding rounds
+  continue blocks instead of restarting them.
+- **Line-based DWT:** one sweep per level runs the 4 lifting steps on rows while in cache
+  (row 2k+1 step 1, 2k step 2, 2k−1 step 3, 2k−2 step 4), scales, transforms horizontally and
+  stores to the subband position. Level 1 streams rows from a source closure through an 8-row
+  ring, so the ICT is computed row by row and the colour-transformed planes never exist.
+- **Gather inside Tier-1 tasks:** `Job` points at its region of the transformed plane;
+  `Job::values()` quantises it in the coding task.
+- **Rate control:** hull points sorted by slope with prefix sums; bisection is a binary search
+  (rc 8.3 → 5.1 ms).
+- 8 threads after: ICT+DWT 16.0 ms (was 39.4), gather 0.2 (was 7.2).
+
+**Tried and rejected:**
+- Splitting the three passes into separate non-inlined functions (to keep MQ registers out of
+  the stack): slightly slower.
+- Branch-free significance (`encode_if` + masked neighbour updates, no `bit == 1` branch):
+  185 → 211 ms. Mispredicts on the significance bit are not the main cost.
+- Branch-free MR context selection: slower (LLVM's own choice was better).
+- Thread-local scratch buffers for Tier-1 (no measurable gain: allocations are cheap).
+- Early-stop margin 0.7/1.0 even with resume: more recoding rounds (rate control reruns),
+  slower. Bytes kept at margin 0.5 is about 85% in steady state.
+
+**Measurements that matter for the next step:**
+- Tier-1 with the MQ replaced by a trivial accumulator: 130 ms of 186 (full, `bench_t1`).
+  Modelling is the larger part; MQ alone is ~4 ns × ~20 M symbols ≈ 80 ms.
+- Symbols per 2K frame (full): SP 5.1 M ZC + 1.9 M sign, MR 5.6 M, cleanup ~6 M column visits.
+- Single thread is 8.4 fps; 8 threads ~36–37: E-cores add about 25%.
+- The benchmark codes its first ~8 frames without a λ hint (frames start in parallel), i.e.
+  fully: ~5% of a 48-frame run. Real makes are long enough for this not to matter.
+
 ## Resume here
 
-**Next (route B), in order.** Status (2026-10-09, end of session):
+**Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
+absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality
+−0.07/−0.10 dB. Next ideas, by expected value:
+1. Tier-1 modelling redesign (the remaining big lever, uncertain): e.g. per-column lookup of
+   all 4 rows' contexts for SP/cleanup, fewer per-coefficient RMWs in `significant_except_own`.
+2. Rate control/T2 remainder (5 ms single-thread): per-block hull allocation, packet copies.
+3. A λ estimate for the first frames in flight (helps short clips and benchmarks).
+
+**Older notes (Phase 2.5 close), in order.** Status (2026-10-09, end of session):
 - 2K: 27.9 fps (1.56×), −0.08 dB. 4K: 9.6 fps (1.7×), −0.10 dB. Quality is well in spec.
 - Targets: ≥38 fps 2K, ≥13 fps 4K.
 - Re-profile first with the samply recipe above. Earlier note: ≈1.4× OpenJPEG at 2K, and the target is 2× (≥38 fps).
