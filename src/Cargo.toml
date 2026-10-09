@@ -82,7 +82,7 @@ pollster = "1"
 
 # ui
 egui = "0.36"
-eframe = "0.36"
+eframe = { version = "0.36", features = ["persistence"] }
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 resvg = "0.48"
 

@@ -1065,38 +1065,48 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   metadata-only change finishes in under 10% of the original time because of the cache.
 
 ### Phase 4 — Engine + app shell + Editor mode (≈6–8 days)
-- [ ] `kdcp-engine`:
+- [x] `kdcp-engine`: (**done 2026-10-09**)
   - `Command` and `JobSpec` enums (serde), a `Job` trait, and a queue with priorities.
   - A scheduler (`max_parallel_jobs`, default 1) and `EngineEvent` broadcast.
   - The persisted queue (`jobs.json`); interrupted jobs come back as paused.
   - `LocalEngine` implements `EngineClient`. (The IPC `RemoteEngine` is Phase 8+.)
-- [ ] `kdcp-ui` theme and brand:
+- [x] `kdcp-ui` theme and brand: (**done 2026-10-09**; the fonts are committed in `assets/fonts` instead of fetched by an xtask)
   - `Tokens` with the brand mapping (§2.5), and fonts (Inter, JetBrains Mono via
     `xtask fetch-fonts`).
   - The logo glyph texture via resvg, and the contrast unit test.
-- [ ] `kdcp-ui` widgets:
+- [x] `kdcp-ui` widgets: (**done 2026-10-09**; the monitor uploads an egui texture, and the dock is egui panels with sizes persisted)
   - Hot-text numeric field (drag to scrub, click to type, units), labelled rows, section
     headers, tab bar, table, timecode field, toggle, colour swatch, and a matrix grid (for
     audio mapping).
   - Dock layout and a monitor panel (a wgpu texture upload from RGB frames).
-- [ ] About dialog (app menu ▸ About KDCP): KDCP icon and version at the top. Below it,
+- [x] About dialog (**done 2026-10-09**; opened from the KDCP wordmark menu) (app menu ▸ About KDCP): KDCP icon and version at the top. Below it,
       "by Ketcom" with the Ketcom `logo.svg`, licence (MIT), and third-party credits from
       `ATTRIBUTION.md`.
-- [ ] `kdcp-ui` shell pieces: the `Mode` trait, `AppContext`, `NavRequest`, the header bar with
+- [x] `kdcp-ui` shell pieces: (**done 2026-10-09**) the `Mode` trait, `AppContext`, `NavRequest`, the header bar with
       mode tabs and ⌘1–⌘4, the jobs mini-indicator, the status bar, a shared Preferences dialog,
       and the log viewer.
-- [ ] `apps/kdcp` shell (§7.0):
+- [~] `apps/kdcp` shell (§7.0). **Partly done 2026-10-09:**
+  - Done: owns the engine, preferences and the four modes; routes `NavRequest`s; drag and drop
+    into the Editor; quitting with running jobs asks first, and they pause and resume next
+    launch.
+  - **Moved to Phase 7 (packaging):**
+    - Native macOS menu bar (in-app wordmark menu for now).
+    - Single instance and Finder "Open With".
+    - "Keep rendering in background" with the window hidden.
+    - Dock badge and notifications.
+  - These need the app bundle (and `muda`/AppKit integration).
+  - Original item:
   - Owns the engine, config and the four modes, and routes `NavRequest`s.
   - Native menu bar, single instance, open-file and drag-and-drop routing.
   - The "keep rendering in background" close behaviour, Dock badge and notifications.
-- [ ] `kdcp-mode-editor`: the layout, menus, dialogs and tabs from §7.1.
+- [x] `kdcp-mode-editor`: (**done 2026-10-09**) the layout, menus, dialogs and tabs from §7.1.
   - Wire it to `kdcp-project` (edit = command → updates the Film → undo stack) and to the
     engine (examine, make, send to batch).
   - Preview uses `kdcp-image` on decoded frames in a background thread.
   - Add the hints and jobs panels.
-- [ ] The **improved fit UI** (§7.3), with live readouts and overlays.
-- [ ] Undo/redo for all edits (a command pattern in `kdcp-project`).
-- [ ] UI smoke tests with `egui_kittest`: launch the shell, switch modes, add content in
+- [x] The **improved fit UI** (**done 2026-10-09**) (§7.3), with live readouts and overlays.
+- [x] Undo/redo (**done 2026-10-09**: snapshot-based, merging edits within 0.5 s) for all edits (a command pattern in `kdcp-project`).
+- [x] UI smoke tests (**done 2026-10-09**: `apps/kdcp/tests/ui.rs`, including a Make DCP from the Editor) with `egui_kittest`: launch the shell, switch modes, add content in
       Editor, change the container, check the readouts.
 - **Acceptance:**
   - In `KDCP` (one window), a user can create a film, add media, set fit, container, name and
@@ -1469,3 +1479,25 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
       one.
     - Without a KDM, dcpverify can't read encrypted subtitles and warns that it can't check
       them (expected).
+- 2026-10-09: **Phase 4 core done.**
+  - **`kdcp-engine`:**
+    - A queue with a scheduler (`max_parallel_jobs`), events, and pause/resume/cancel/move.
+    - The `jobs.json` queue is persisted; unfinished jobs return paused (interrupted).
+    - `PipelineRunner` makes and examines.
+  - **Shell:**
+    - Jobs mini-indicator with popup controls.
+    - Status bar showing engine state, threads and free space.
+    - Preferences (`config.json`), About (KDCP and Ketcom identities, credits), the log viewer
+      and a quit guard.
+    - Inter and JetBrains Mono fonts.
+    - Window and panel sizes persist.
+  - **Editor:**
+    - Content list and Video/Audio/Timed text/Timing tabs.
+    - The improved Fit UI with readouts and presets.
+    - DCP/Video/Audio/Markers/Metadata tabs.
+    - A preview built by `kdcp_pipeline::preview::Previewer`: the same code as the DCP,
+      including burn-in, with overlays.
+    - Timeline, hints, jobs, undo/redo, and native file choosers via `osascript`.
+  - **Tests:** kittest UI tests drive mode switching, the container/fit/undo/save flow, and Make
+    DCP to a verified DCP.
+  - **CI:** our hot crates are now optimised in dev builds, so CI takes about 3 minutes.
