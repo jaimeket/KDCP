@@ -2734,7 +2734,13 @@ dependencies = [
 name = "kdcp-kdm"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "kdcp-core",
+ "kdcp-crypto",
+ "roxmltree 0.21.1",
+ "sha1",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2873,18 +2879,21 @@ name = "kdcp-testkit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "kdcp-audio",
  "kdcp-core",
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-image",
  "kdcp-j2k",
+ "kdcp-kdm",
  "kdcp-media",
  "kdcp-mxf",
  "kdcp-pipeline",
  "kdcp-project",
  "kdcp-subs",
  "rayon",
+ "roxmltree 0.21.1",
  "serde_json",
  "tempfile",
 ]

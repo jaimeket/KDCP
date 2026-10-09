@@ -5,10 +5,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "KDM/DKDM building and parsing, cinemas/screens database."
+description = "KDM building and parsing (SMPTE ST 430-1/430-3), decryption and validation."
 
 [dependencies]
 kdcp-core.workspace = true
+kdcp-crypto.workspace = true
+base64.workspace = true
+roxmltree.workspace = true
+sha1.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

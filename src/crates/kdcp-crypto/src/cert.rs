@@ -259,6 +259,13 @@ impl PrivateKey {
         self.0.to_public_key()
     }
 
+    /// RSA-OAEP (SHA-1, MGF1-SHA-1) decryption, as KDM `CipherValue`s use (ST 430-1).
+    pub fn decrypt_oaep(&self, ciphertext: &[u8]) -> Result<Vec<u8>> {
+        self.0
+            .decrypt(rsa::Oaep::<Sha1>::new(), ciphertext)
+            .map_err(|e| Error::Crypto(format!("OAEP decryption failed: {e}")))
+    }
+
     /// RSA PKCS#1 v1.5 signature with SHA-256.
     pub fn sign_sha256(&self, message: &[u8]) -> Vec<u8> {
         use rsa::signature::{SignatureEncoding, Signer};
@@ -274,6 +281,12 @@ impl PrivateKey {
             .sign(message)
             .to_vec()
     }
+}
+
+/// RSA-OAEP (SHA-1, MGF1-SHA-1) encryption to `key`, for KDM `CipherValue`s.
+pub fn encrypt_oaep(key: &RsaPublicKey, plaintext: &[u8]) -> Result<Vec<u8>> {
+    key.encrypt(&mut rand::rng(), rsa::Oaep::<Sha1>::new(), plaintext)
+        .map_err(|e| Error::Crypto(format!("OAEP encryption failed: {e}")))
 }
 
 /// A chain plus the leaf's private key: everything needed to sign CPLs, PKLs and KDMs.

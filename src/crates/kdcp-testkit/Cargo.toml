@@ -17,6 +17,9 @@ anyhow.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+kdcp-kdm.workspace = true
+base64.workspace = true
+roxmltree.workspace = true
 kdcp-project.workspace = true
 kdcp-pipeline.workspace = true
 kdcp-subs.workspace = true

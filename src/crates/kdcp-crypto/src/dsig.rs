@@ -100,8 +100,67 @@ pub fn sign_enveloped(xml: &str, signer: &Signer, algorithm: Algorithm) -> Resul
     Ok(doc.replacen(SIGNATURE_MARK, &wrap64(&B64.encode(value)), 1))
 }
 
+/// Signs the elements whose `Id` attribute is in `ids` (KDM style: `Reference URI="#Id"`, one
+/// per element, no enveloped transform). The signature is the last child of the root.
+pub fn sign_ids(xml: &str, signer: &Signer, ids: &[&str]) -> Result<String> {
+    let close = xml
+        .rfind("</")
+        .ok_or_else(|| Error::Xml("no root end tag".into()))?;
+    let mut key_info = String::new();
+    for cert in &signer.chain.0 {
+        key_info.push_str(&format!(
+            "      <dsig:X509Data>\n        <dsig:X509IssuerSerial>\n          <dsig:X509IssuerName>{}</dsig:X509IssuerName>\n          <dsig:X509SerialNumber>{}</dsig:X509SerialNumber>\n        </dsig:X509IssuerSerial>\n        <dsig:X509Certificate>{}</dsig:X509Certificate>\n      </dsig:X509Data>\n",
+            escape(&cert.issuer()),
+            cert.serial_decimal(),
+            wrap64(&cert.to_base64()),
+        ));
+    }
+    let mut references = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        references.push_str(&format!(
+            "      <dsig:Reference URI=\"#{id}\">\n        <dsig:DigestMethod Algorithm=\"{DIGEST_SHA1}\"/>\n        <dsig:DigestValue>@@KDCP_DIGEST{i}@@</dsig:DigestValue>\n      </dsig:Reference>\n"
+        ));
+    }
+    let signature = format!(
+        "  <dsig:Signature xmlns:dsig=\"{DSIG_NS}\">\n    <dsig:SignedInfo>\n      <dsig:CanonicalizationMethod Algorithm=\"{C14N}\"/>\n      <dsig:SignatureMethod Algorithm=\"{}\"/>\n{references}    </dsig:SignedInfo>\n    <dsig:SignatureValue>{SIGNATURE_MARK}</dsig:SignatureValue>\n    <dsig:KeyInfo>\n{key_info}    </dsig:KeyInfo>\n  </dsig:Signature>\n",
+        Algorithm::Sha256.signature_uri(),
+    );
+    let mut doc = String::with_capacity(xml.len() + signature.len());
+    doc.push_str(xml[..close].trim_end());
+    doc.push('\n');
+    doc.push_str(&signature);
+    doc.push_str(&xml[close..]);
+
+    for (i, id) in ids.iter().enumerate() {
+        let start = {
+            let parsed = roxmltree::Document::parse(&doc).map_err(|e| Error::Xml(e.to_string()))?;
+            element_by_id(&parsed, id)
+                .ok_or_else(|| Error::Xml(format!("no element with Id {id}")))?
+                .range()
+                .start
+        };
+        let digest = Algorithm::Sha1.digest(&canonicalize_without_comments(
+            &doc,
+            Some(&move |n: Node| n.is_element() && n.range().start == start),
+            None,
+        )?);
+        doc = doc.replacen(&format!("@@KDCP_DIGEST{i}@@"), &B64.encode(digest), 1);
+    }
+    let signed_info = canonicalize_without_comments(&doc, Some(&is_signed_info), None)?;
+    let value = signer.key.sign_sha256(&signed_info);
+    Ok(doc.replacen(SIGNATURE_MARK, &wrap64(&B64.encode(value)), 1))
+}
+
+fn element_by_id<'a, 'i>(doc: &'a roxmltree::Document<'i>, id: &str) -> Option<Node<'a, 'i>> {
+    doc.descendants()
+        .find(|n| n.is_element() && n.attribute("Id") == Some(id))
+}
+
 /// Verifies an enveloped signature and the certificate chain in its `KeyInfo`.
 /// Returns the chain (leaf first) on success.
+///
+/// Accepts the CPL/PKL form (`Reference URI=""`) and the KDM form (one `URI="#Id"` reference
+/// per signed element).
 pub fn verify_enveloped(xml: &str) -> Result<CertificateChain> {
     let bad = |m: &str| Error::BadSignature(m.to_string());
     let doc = roxmltree::Document::parse(xml).map_err(|e| Error::Xml(e.to_string()))?;
@@ -134,33 +193,54 @@ pub fn verify_enveloped(xml: &str) -> Result<CertificateChain> {
         m if m == Algorithm::Sha1.signature_uri() => Algorithm::Sha1,
         other => return Err(bad(&format!("unsupported signature method {other}"))),
     };
-    let reference = find(sig, "Reference").ok_or_else(|| bad("no Reference"))?;
-    if reference.attribute("URI") != Some("") {
-        return Err(bad("only URI=\"\" references are supported"));
+    let signed_info_node = find(sig, "SignedInfo").ok_or_else(|| bad("no SignedInfo"))?;
+    let references: Vec<Node> = signed_info_node
+        .children()
+        .filter(|n| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(DSIG_NS)
+                && n.tag_name().name() == "Reference"
+        })
+        .collect();
+    if references.is_empty() {
+        return Err(bad("no Reference"));
     }
-    let digest_alg = match algorithm_of(find(reference, "DigestMethod")).as_str() {
-        m if m == Algorithm::Sha256.digest_uri() => Algorithm::Sha256,
-        m if m == Algorithm::Sha1.digest_uri() => Algorithm::Sha1,
-        other => return Err(bad(&format!("unsupported digest method {other}"))),
-    };
-    let stated = decode_b64(
-        find(reference, "DigestValue")
-            .and_then(|n| n.text())
-            .unwrap_or_default(),
-    )?;
-    // Exclude exactly this Signature element (by position) from the digest.
     let sig_pos = sig.range().start;
-    let this_signature = move |n: Node| is_signature(n) && n.range().start == sig_pos;
-    // The reference itself always excludes comments (a same-document URI="" reference).
-    let actual = digest_alg.digest(&canonicalize_without_comments(
-        xml,
-        None,
-        Some(&this_signature),
-    )?);
-    if actual != stated {
-        return Err(bad(
-            "digest mismatch: the document was changed after signing",
-        ));
+    for reference in references {
+        let digest_alg = match algorithm_of(find(reference, "DigestMethod")).as_str() {
+            m if m == Algorithm::Sha256.digest_uri() => Algorithm::Sha256,
+            m if m == Algorithm::Sha1.digest_uri() => Algorithm::Sha1,
+            other => return Err(bad(&format!("unsupported digest method {other}"))),
+        };
+        let stated = decode_b64(
+            find(reference, "DigestValue")
+                .and_then(|n| n.text())
+                .unwrap_or_default(),
+        )?;
+        let uri = reference.attribute("URI").unwrap_or_default();
+        let actual = if uri.is_empty() {
+            // Exclude exactly this Signature element (by position) from the digest. The
+            // reference itself always excludes comments (a same-document URI="" reference).
+            let this_signature = move |n: Node| is_signature(n) && n.range().start == sig_pos;
+            canonicalize_without_comments(xml, None, Some(&this_signature))?
+        } else if let Some(id) = uri.strip_prefix('#') {
+            let start = element_by_id(&doc, id)
+                .ok_or_else(|| bad(&format!("reference to missing element #{id}")))?
+                .range()
+                .start;
+            canonicalize_without_comments(
+                xml,
+                Some(&move |n: Node| n.is_element() && n.range().start == start),
+                None,
+            )?
+        } else {
+            return Err(bad(&format!("unsupported reference {uri}")));
+        };
+        if digest_alg.digest(&actual) != stated {
+            return Err(bad(
+                "digest mismatch: the document was changed after signing",
+            ));
+        }
     }
 
     let certs = sig
@@ -274,5 +354,33 @@ mod tests {
                 Err(Error::BadSignature(_))
             ));
         }
+    }
+
+    #[test]
+    fn sign_by_id_then_verify_and_detect_tampering() {
+        let signer = generate_chain(&ChainSpec::kdcp_signer(Timestamp::from_utc(
+            2026, 1, 1, 0, 0, 0,
+        )))
+        .unwrap();
+        let doc = r#"<?xml version="1.0"?>
+<Msg xmlns="urn:x" xmlns:dsig="http://www.w3.org/2000/09/xmldsig#">
+  <Public Id="ID_Public"><A>one</A></Public>
+  <Private Id="ID_Private"><B>two</B></Private>
+</Msg>
+"#;
+        let signed = sign_ids(doc, &signer, &["ID_Public", "ID_Private"]).unwrap();
+        assert_eq!(verify_enveloped(&signed).unwrap().leaf(), signer.chain.leaf());
+        for (from, to) in [("<A>one</A>", "<A>uno</A>"), ("<B>two</B>", "<B>dos</B>")] {
+            assert!(verify_enveloped(&signed.replace(from, to)).is_err(), "{from}");
+        }
+    }
+
+    #[test]
+    fn oaep_round_trip() {
+        let key = crate::cert::PrivateKey::generate().unwrap();
+        let ct = crate::cert::encrypt_oaep(&key.public_key(), b"secret payload").unwrap();
+        assert_eq!(key.decrypt_oaep(&ct).unwrap(), b"secret payload");
+        let other = crate::cert::PrivateKey::generate().unwrap();
+        assert!(other.decrypt_oaep(&ct).is_err());
     }
 }

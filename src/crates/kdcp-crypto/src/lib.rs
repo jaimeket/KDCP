@@ -7,9 +7,10 @@ mod dsig;
 
 pub use c14n::{canonicalize, canonicalize_without_comments};
 pub use cert::{
-    Certificate, CertificateChain, ChainSpec, PrivateKey, Signer, dn_qualifier, generate_chain,
+    Certificate, CertificateChain, ChainSpec, PrivateKey, Signer, dn_qualifier, encrypt_oaep,
+    generate_chain,
 };
-pub use dsig::{Algorithm, DSIG_NS, sign_enveloped, verify_enveloped};
+pub use dsig::{Algorithm, DSIG_NS, sign_enveloped, sign_ids, verify_enveloped};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
