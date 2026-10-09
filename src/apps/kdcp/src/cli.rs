@@ -946,3 +946,97 @@ table{{border-collapse:collapse}}td,th{{padding:2px 12px 2px 0;text-align:left}}
     h += "</ul>";
     h
 }
+
+pub struct EditArgs {
+    pub dcp: PathBuf,
+    pub output: PathBuf,
+    pub cpl: usize,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub rating: Vec<String>,
+    pub marker: Vec<String>,
+    pub remove_marker: Vec<String>,
+    pub unsigned: bool,
+    pub copy: bool,
+}
+
+/// `kdcp edit <dcp> -o <out> [--title …] [--kind …] [--rating A=L] [--marker L=N] …`
+pub fn edit(a: EditArgs) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let content_kind = a
+        .kind
+        .as_deref()
+        .map(|k| {
+            serde_json::from_str::<kdcp_dcp::cpl::ContentKind>(&format!("\"{k}\""))
+                .with_context(|| format!("unknown content kind {k:?}"))
+        })
+        .transpose()?;
+    let ratings = if a.rating.is_empty() {
+        None
+    } else if a.rating == ["none"] {
+        Some(Vec::new())
+    } else {
+        Some(
+            a.rating
+                .iter()
+                .map(|r| {
+                    let (agency, label) = r
+                        .split_once('=')
+                        .with_context(|| format!("rating {r:?}: use AGENCY=LABEL"))?;
+                    Ok(kdcp_dcp::cpl::Rating {
+                        agency: agency.into(),
+                        label: label.into(),
+                    })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
+        )
+    };
+    let markers = a
+        .marker
+        .iter()
+        .map(|m| {
+            let (label, frame) = m
+                .split_once('=')
+                .with_context(|| format!("marker {m:?}: use LABEL=FRAME"))?;
+            Ok((label.to_ascii_uppercase(), frame.parse::<u64>()?))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let signer = if a.unsigned {
+        None
+    } else {
+        Some(kdcp_pipeline::certs::load_or_create_signer(
+            &kdcp_pipeline::certs::config_dir(),
+        )?)
+    };
+    let done = kdcp_pipeline::edit::edit_dcp(
+        &a.dcp,
+        a.cpl,
+        &a.output,
+        &kdcp_pipeline::edit::EditOptions {
+            title: a.title,
+            content_kind,
+            ratings,
+            markers,
+            remove_markers: a
+                .remove_marker
+                .iter()
+                .map(|m| m.to_ascii_uppercase())
+                .collect(),
+            copy: a.copy,
+        },
+        signer.as_ref(),
+    )?;
+    println!("wrote {} (composition {})", done.dir.display(), done.cpl_id);
+    let report = kdcp_dcp::verify::verify(
+        &done.dir,
+        &kdcp_dcp::verify::Options {
+            check_hashes: false,
+            ..Default::default()
+        },
+    );
+    print_findings(&report);
+    if !report.is_ok() {
+        std::process::exit(1);
+    }
+    Ok(())
+}

@@ -1232,7 +1232,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   - **Audio:** clipping/true peak, LUFS per reel, channel silence/phase checks, and A/V
     duration match.
   - Export as HTML/PDF (and JSON for batch).
-- [ ] **Re-encode / edit an existing DCP without the source** (idea from EasyDCP's JPEG2000
+- [~] (**metadata edit done 2026-10-10**: `kdcp edit`; re-encode, 2K↔4K, re-key, trim/join, subtitles open) **Re-encode / edit an existing DCP without the source** (idea from EasyDCP's JPEG2000
       transcoder and DCP editing):
   - Change bitrate or resolution (2K↔4K), re-wrap or encrypt/decrypt (with a KDM), and
     edit CPL metadata, markers, ratings and ISDCF name.
@@ -1659,3 +1659,13 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   **Open:** waveform on the timeline, a separate list of several subtitle tracks, custom output
   colour conversion (the Player has Rec.709 and Display P3), DeckLink/SDI output. Meters not
   looked at on screen from here.
+- 2026-10-10 — **Phase 8: edit a DCP without its source, first slice.** `kdcp edit <dcp> -o
+  <new folder> [--title] [--kind] [--rating A=L|none] [--marker LABEL=FRAME] [--remove-marker]
+  [--unsigned] [--copy]` (`kdcp_pipeline::edit::edit_dcp`): a new composition (new id, issue date,
+  Bv2.1 title/annotation kept equal) over the same track files, hard-linked (copied across
+  volumes or with `--copy`), re-hashed and re-signed. Works for encrypted DCPs (keys and key ids
+  untouched), Interop (fonts travel with the subtitle XML) and VFs (the OV's assets stay
+  referenced). Test `edits_a_dcp_without_its_source`: our verifier, ClairMeta and dcpverify
+  accept an encrypted edit (dcpverify rightly flagged my first test edit that moved LFOC off the
+  last frame). **Open:** re-encoding (bitrate, 2K↔4K), encrypt/decrypt with a KDM, trim/join
+  reels, adding or replacing subtitles.

@@ -98,6 +98,38 @@ enum Command {
         #[arg(long)]
         no_hash: bool,
     },
+    /// Edit a finished DCP without its source: a new composition over the same track files
+    /// (hard-linked), re-hashed and re-signed.
+    Edit {
+        dcp: PathBuf,
+        /// Where to write the edited DCP (a new folder).
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Which composition (index) when the DCP has several.
+        #[arg(long, default_value_t = 0)]
+        cpl: usize,
+        /// New title (ContentTitleText and AnnotationText).
+        #[arg(long)]
+        title: Option<String>,
+        /// New content kind (feature, trailer, test, …).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Replace the ratings: AGENCY=LABEL (repeatable; `--rating none` clears them).
+        #[arg(long)]
+        rating: Vec<String>,
+        /// Set a marker: LABEL=FRAME from the start of the composition (repeatable).
+        #[arg(long)]
+        marker: Vec<String>,
+        /// Remove a marker by label (repeatable).
+        #[arg(long)]
+        remove_marker: Vec<String>,
+        /// Leave the CPL and PKL unsigned.
+        #[arg(long)]
+        unsigned: bool,
+        /// Copy the track files instead of hard-linking them.
+        #[arg(long)]
+        copy: bool,
+    },
     /// Describe a project, DCP folder or MXF file.
     Info { path: PathBuf },
     /// Export a DCP to an MP4 (H.264 + AAC) or ProRes MOV screener.
@@ -259,6 +291,29 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Some(Command::Edit {
+            dcp,
+            output,
+            cpl,
+            title,
+            kind,
+            rating,
+            marker,
+            remove_marker,
+            unsigned,
+            copy,
+        }) => cli::edit(cli::EditArgs {
+            dcp,
+            output,
+            cpl,
+            title,
+            kind,
+            rating,
+            marker,
+            remove_marker,
+            unsigned,
+            copy,
+        }),
         Some(Command::Info { path }) => cli::info(&path),
         Some(Command::Export {
             dcp,

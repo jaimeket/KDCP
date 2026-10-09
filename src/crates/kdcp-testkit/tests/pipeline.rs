@@ -127,6 +127,74 @@ fn makes_a_valid_dcp_from_media_and_reuses_the_cache() {
 }
 
 #[test]
+fn edits_a_dcp_without_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_clip(dir.path(), 4.0) else {
+        return;
+    };
+    film.dcp.encrypted = true;
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let out = dir.path().join("edited");
+    let edited = kdcp_pipeline::edit::edit_dcp(
+        &made.dir,
+        0,
+        &out,
+        &kdcp_pipeline::edit::EditOptions {
+            title: Some("RENAMED_TST-1_F_EN-XX_US-NR_51_2K_KET_20261010_KET_SMPTE_OV".into()),
+            content_kind: Some(kdcp_dcp::cpl::ContentKind::Trailer),
+            ratings: Some(vec![kdcp_dcp::cpl::Rating {
+                agency: "http://rcq.qc.ca/2003/rating".into(),
+                label: "G".into(),
+            }]),
+            markers: vec![("FFEC".into(), 50), ("LFEC".into(), 90)],
+            remove_markers: vec![],
+            copy: false,
+        },
+        Some(&s),
+    )
+    .unwrap();
+    let before = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
+    let after = kdcp_dcp::reader::Dcp::open(&edited.dir).unwrap();
+    let (b, a) = (&before.cpls[0].cpl, &after.cpls[0].cpl);
+    assert_ne!(a.id, b.id);
+    assert!(a.content_title.starts_with("RENAMED_"));
+    assert_eq!(a.annotation.as_deref(), Some(a.content_title.as_str()));
+    assert_eq!(a.content_kind, kdcp_dcp::cpl::ContentKind::Trailer);
+    assert_eq!(a.ratings.len(), 1);
+    let labels: Vec<_> = a.reels[0]
+        .markers
+        .as_ref()
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| (m.label.as_str(), m.offset))
+        .collect();
+    assert!(labels.contains(&("FFEC", 50)) && labels.contains(&("LFEC", 90)));
+    assert_eq!(labels.iter().filter(|l| l.0 == "LFOC").count(), 1);
+    assert!(labels.iter().any(|l| l.0 == "FFOC"));
+    // Same picture and keys, and the files are links, not copies.
+    let (pb, pa) = (
+        b.reels[0].picture.as_ref().unwrap(),
+        a.reels[0].picture.as_ref().unwrap(),
+    );
+    assert_eq!(pb.asset.id, pa.asset.id);
+    assert_eq!(pb.asset.key_id, pa.asset.key_id);
+    assert_eq!(pb.asset.hash, pa.asset.hash);
+    let report = kdcp_dcp::verify::verify(&edited.dir, &Default::default());
+    assert!(report.is_ok(), "{:#?}", report.findings);
+    oracles(&edited.dir);
+}
+
+#[test]
 fn qc_measures_picture_and_sound() {
     let dir = tempfile::tempdir().unwrap();
     let Some(mut film) = film_with_clip(dir.path(), 6.0) else {
