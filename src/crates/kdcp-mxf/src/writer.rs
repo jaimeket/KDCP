@@ -98,6 +98,9 @@ pub struct WriterOptions {
     pub ids: Arc<dyn IdGen>,
     /// Write MXF Interop labels and layout (no body partition) instead of SMPTE.
     pub interop: bool,
+    /// ST 429-10: pictures alternate left, right; `write_frame` takes the eyes in turn and
+    /// the file holds one edit unit per pair.
+    pub stereo: bool,
 }
 
 impl Default for WriterOptions {
@@ -111,6 +114,7 @@ impl Default for WriterOptions {
             version: env!("CARGO_PKG_VERSION").into(),
             ids: Arc::new(RandomIds),
             interop: false,
+            stereo: false,
         }
     }
 }
@@ -139,6 +143,8 @@ pub struct TrackFileWriter {
     crypt: Option<Crypt>,
     /// Offset of each frame's KLV within the essence stream (after the body partition pack).
     offsets: Vec<u64>,
+    /// Frames written (both eyes of a stereoscopic file).
+    eye_frames: u64,
     stream_pos: u64,
     j2k: Option<J2kHeader>,
     /// Sound: every edit unit must be the same size for the constant-bytes index.
@@ -168,6 +174,7 @@ impl TrackFileWriter {
             options,
             crypt,
             offsets: Vec::new(),
+            eye_frames: 0,
             stream_pos: 0,
             j2k: None,
             sound_unit: None,
@@ -214,7 +221,14 @@ impl TrackFileWriter {
                 ul::ESSENCE_TIMED_TEXT
             }
         };
-        let sequence = self.offsets.len() as u64 + 1;
+        // Stereoscopic: eye frames alternate; MIC sequence numbers count eye frames, the index
+        // has one entry per pair.
+        let stereo = self.options.stereo && matches!(self.essence, Essence::Picture(_));
+        let sequence = if stereo {
+            self.eye_frames + 1
+        } else {
+            self.offsets.len() as u64 + 1
+        };
         let packet = self.packet(&essence_key, data, sequence);
         if matches!(self.essence, Essence::Sound(_)) {
             let unit = packet.len() as u64;
@@ -225,7 +239,10 @@ impl TrackFileWriter {
             }
         }
         self.file.write_all(&packet)?;
-        self.offsets.push(self.stream_pos);
+        if !stereo || self.eye_frames.is_multiple_of(2) {
+            self.offsets.push(self.stream_pos);
+        }
+        self.eye_frames += 1;
         self.stream_pos += packet.len() as u64;
         Ok(())
     }
@@ -310,6 +327,11 @@ impl TrackFileWriter {
         if self.offsets.is_empty() {
             return Err(Error::Invalid("no frames were written".into()));
         }
+        if self.options.stereo && !self.eye_frames.is_multiple_of(2) {
+            return Err(Error::Invalid(
+                "a stereoscopic file needs a right frame for every left frame".into(),
+            ));
+        }
         let duration = match &self.essence {
             Essence::TimedText(t) => t.duration,
             _ => self.offsets.len() as u64,
@@ -387,6 +409,7 @@ impl TrackFileWriter {
                 key_id: c.key.id,
             }),
             interop,
+            stereo: self.options.stereo,
         };
         let meta = metadata::build(&info, self.options.ids.as_ref());
         let header_byte_count = header_total - PARTITION_PACK_LEN as u64;

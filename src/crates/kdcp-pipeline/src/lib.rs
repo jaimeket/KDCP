@@ -20,6 +20,7 @@ pub mod examine;
 pub mod kdm;
 mod make;
 pub mod preview;
+mod stereo;
 mod text;
 mod vf;
 mod video;

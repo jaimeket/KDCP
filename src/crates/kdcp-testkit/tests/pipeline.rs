@@ -422,3 +422,151 @@ fn version_file_references_the_ov() {
         "OV untouched"
     );
 }
+
+/// Mean absolute difference between the two eyes of frame 3 (12-bit code values).
+fn eye_difference(dcp: &Path) -> f64 {
+    use kdcp_j2k::J2kDecoder;
+    let d = kdcp_dcp::reader::Dcp::open(dcp).unwrap();
+    let pic = d.cpls[0].cpl.reels[0].picture.as_ref().unwrap();
+    let mut tf = kdcp_mxf::TrackFile::open(&d.assets[&pic.asset.id]).unwrap();
+    assert!(tf.is_stereo());
+    let eye = |tf: &mut kdcp_mxf::TrackFile, right| {
+        let cs = tf.read_eye(3, right, None).unwrap();
+        kdcp_j2k::OpenJpeg.decode(&cs, 0).unwrap()
+    };
+    let (l, r) = (eye(&mut tf, false), eye(&mut tf, true));
+    l.data()
+        .iter()
+        .zip(r.data())
+        .map(|(a, b)| (*a as f64 - *b as f64).abs())
+        .sum::<f64>()
+        / l.data().len() as f64
+}
+
+fn clip_with(
+    dir: &Path,
+    name: &str,
+    filter: Option<&str>,
+    width: u32,
+) -> Option<std::path::PathBuf> {
+    require(Tool::Ffmpeg)?;
+    Some(
+        generate_clip(
+            dir,
+            name,
+            &ClipSpec {
+                seconds: 1.0,
+                width,
+                video_filter: filter.map(str::to_string),
+                ..ClipSpec::default()
+            },
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn makes_a_3d_dcp_from_left_and_right_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (Some(l), Some(r)) = (
+        clip_with(dir.path(), "l.mov", None, 1920),
+        clip_with(dir.path(), "r.mov", Some("negate"), 1920),
+    ) else {
+        return;
+    };
+    let mut film = Film::new("Three D");
+    film.dcp.content_kind = ContentKind::Test;
+    film.dcp.three_d = true;
+    film.dcp.frame_rate = Some(kdcp_core::FrameRate::FPS_24);
+    for (path, eye) in [(l, kdcp_project::Eye::Left), (r, kdcp_project::Eye::Right)] {
+        let mut c = Content::new(path);
+        examine_content(&mut c, film.audio.channels).unwrap();
+        c.video.eye = eye;
+        film.content.push(c);
+    }
+    let s = signer();
+    for encrypted in [false, true] {
+        film.dcp.encrypted = encrypted;
+        let project = dir.path().join("project");
+        film.save(&project).unwrap();
+        let made = make_dcp(
+            &film,
+            &MakeOptions {
+                project_dir: Some(project),
+                signer: Some(&s),
+                overwrite: true,
+                ..MakeOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(made.name.contains("-3D"), "{}", made.name);
+        assert_eq!(made.frames, 25);
+        let report = made.report.as_ref().unwrap();
+        assert!(report.is_ok(), "{:#?}", report.findings);
+        let files: Vec<_> = std::fs::read_dir(&made.dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("j2c_")
+            })
+            .collect();
+        assert_eq!(files.len(), 1, "per-eye files are removed");
+        let cpl = std::fs::read_to_string(
+            std::fs::read_dir(&made.dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("cpl_"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            cpl.contains("MainStereoscopicPicture") && cpl.contains("<FrameRate>48 1</FrameRate>")
+        );
+        if !encrypted {
+            // The eyes differ (the right is a negative).
+            let diff = eye_difference(&made.dir);
+            assert!(diff > 300.0, "eyes differ by {diff}");
+            oracles(&made.dir);
+            // The Player shows the left eye at the DCP rate.
+            let dcp = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
+            let comp = kdcp_playback::Composition::open(&dcp, 0).unwrap();
+            assert_eq!((comp.fps, comp.frames), (24, 25));
+            assert!(!comp.picture_frame(24).unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn side_by_side_content_is_split_into_eyes() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(sbs) = clip_with(
+        dir.path(),
+        "sbs.mov",
+        Some("split[a][b];[a]negate[c];[b][c]hstack"),
+        960,
+    ) else {
+        return;
+    };
+    let mut film = Film::new("Three D");
+    film.dcp.content_kind = ContentKind::Test;
+    film.dcp.three_d = true;
+    film.dcp.frame_rate = Some(kdcp_core::FrameRate::FPS_24);
+    let mut c = Content::new(sbs);
+    examine_content(&mut c, film.audio.channels).unwrap();
+    c.video.eye = kdcp_project::Eye::SideBySide;
+    film.content.push(c);
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            project_dir: Some(dir.path().join("project")),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(made.report.as_ref().unwrap().is_ok());
+    let diff = eye_difference(&made.dir);
+    assert!(diff > 300.0, "eyes differ by {diff}");
+}

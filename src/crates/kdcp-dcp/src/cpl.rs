@@ -9,6 +9,10 @@ use crate::{Result, Standard};
 
 pub const CPL_NS_SMPTE: &str = "http://www.smpte-ra.org/schemas/429-7/2006/CPL";
 pub const CPL_NS_INTEROP: &str = "http://www.digicine.com/PROTO-ASDCP-CPL-20040511#";
+pub const MSP_NS_SMPTE: &str =
+    "http://www.smpte-ra.org/schemas/429-10/2008/Main-Stereo-Picture-CPL";
+pub const MSP_NS_INTEROP: &str =
+    "http://www.digicine.com/schemas/437-Y/2007/Main-Stereo-Picture-CPL";
 pub const META_NS: &str = "http://www.smpte-ra.org/schemas/429-16/2014/CPL-Metadata";
 const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 
@@ -70,6 +74,10 @@ pub struct PictureAsset {
     pub asset: ReelAsset,
     pub frame_rate: (u32, u32),
     pub screen_aspect: (u32, u32),
+    /// ST 429-10 stereoscopic picture (`MainStereoscopicPicture`); `frame_rate` is still the
+    /// per-eye rate here and written doubled.
+    #[serde(default)]
+    pub stereo: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -215,10 +223,27 @@ impl Cpl {
                 }
                 w.close("MarkerList").close("MainMarkers");
             }
+            let stereo = reel.picture.as_ref().is_some_and(|p| p.stereo);
+            // The 3D schema lists the sound before the stereoscopic picture.
+            if stereo {
+                write_sound(&mut w, reel);
+            }
             if let Some(p) = &reel.picture {
-                w.open("MainPicture", &[]);
+                match (p.stereo, interop) {
+                    (false, _) => w.open("MainPicture", &[]),
+                    (true, false) => w.open(
+                        "msp-cpl:MainStereoscopicPicture",
+                        &[("xmlns:msp-cpl", MSP_NS_SMPTE)],
+                    ),
+                    (true, true) => w.open("MainStereoscopicPicture", &[("xmlns", MSP_NS_INTEROP)]),
+                };
                 asset_fields(&mut w, &p.asset);
-                w.leaf("FrameRate", &rate(p.frame_rate))
+                let frame_rate = if p.stereo {
+                    (p.frame_rate.0 * 2, p.frame_rate.1)
+                } else {
+                    p.frame_rate
+                };
+                w.leaf("FrameRate", &rate(frame_rate))
                     .leaf(
                         "ScreenAspectRatio",
                         &if interop {
@@ -228,12 +253,16 @@ impl Cpl {
                             rate(p.screen_aspect)
                         },
                     )
-                    .close("MainPicture");
+                    .close(if p.stereo && !interop {
+                        "msp-cpl:MainStereoscopicPicture"
+                    } else if p.stereo {
+                        "MainStereoscopicPicture"
+                    } else {
+                        "MainPicture"
+                    });
             }
-            if let Some(s) = &reel.sound {
-                w.open("MainSound", &[]);
-                asset_fields(&mut w, s);
-                w.close("MainSound");
+            if !stereo {
+                write_sound(&mut w, reel);
             }
             if let Some(s) = &reel.subtitle {
                 w.open("MainSubtitle", &[]);
@@ -319,6 +348,14 @@ impl Cpl {
             .close("meta:ExtensionMetadata")
             .close("meta:ExtensionMetadataList")
             .close("meta:CompositionMetadataAsset");
+    }
+}
+
+fn write_sound(w: &mut XmlWriter, reel: &Reel) {
+    if let Some(s) = &reel.sound {
+        w.open("MainSound", &[]);
+        asset_fields(w, s);
+        w.close("MainSound");
     }
 }
 

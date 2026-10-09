@@ -67,6 +67,7 @@ pub struct TrackFile {
     asset_id: Uuid,
     edit_rate: (u32, u32),
     duration: u64,
+    stereo: bool,
     key_id: Option<Uuid>,
     essence_start: u64,
     index: Index,
@@ -212,11 +213,18 @@ impl TrackFile {
                 ))
             })
             .collect();
+        let stereo = find(&ul::STEREO_SUBDESCRIPTOR).is_some();
         let edit_rate = desc_set
             .get(&prop_ul(klv::props::SAMPLE_RATE))
             .filter(|b| b.len() == 8)
             .map(|b| (be_u32(b, 0), be_u32(b, 4)))
             .unwrap_or((24, 1));
+        // A stereoscopic file's descriptor rate counts eye frames: twice the edit rate.
+        let edit_rate = if stereo {
+            (edit_rate.0 / 2, edit_rate.1)
+        } else {
+            edit_rate
+        };
         let duration = desc_set
             .get(&prop_ul(klv::props::CONTAINER_DURATION))
             .filter(|b| b.len() == 8)
@@ -235,6 +243,7 @@ impl TrackFile {
             asset_id,
             edit_rate,
             duration,
+            stereo,
             key_id,
             essence_start,
             index,
@@ -309,8 +318,19 @@ impl TrackFile {
         &self.product
     }
 
-    /// Reads edit unit `n` (0-based). Encrypted files need `key`; the MIC is verified.
+    /// True for an ST 429-10 stereoscopic file (each edit unit is a left/right pair).
+    pub fn is_stereo(&self) -> bool {
+        self.stereo
+    }
+
+    /// Reads edit unit `n` (0-based; the left eye of a stereoscopic file). Encrypted files
+    /// need `key`; the MIC is verified.
     pub fn read_frame(&mut self, n: u64, key: Option<&[u8; 16]>) -> Result<Vec<u8>> {
+        self.read_eye(n, false, key)
+    }
+
+    /// Reads one eye of edit unit `n`; `right` is ignored for 2D files.
+    pub fn read_eye(&mut self, n: u64, right: bool, key: Option<&[u8; 16]>) -> Result<Vec<u8>> {
         if n >= self.duration {
             return Err(Error::FrameOutOfRange(n));
         }
@@ -320,12 +340,23 @@ impl TrackFile {
                 *offsets.get(n as usize).ok_or(Error::FrameOutOfRange(n))?
             }
         };
-        let (k, value) = read_klv_at(&mut self.file, self.essence_start + offset)?;
+        let mut at = self.essence_start + offset;
+        let right = right && self.stereo;
+        if right {
+            // The right eye's KLV follows the left eye's.
+            at += klv_size_at(&mut self.file, at)?;
+        }
+        let (k, value) = read_klv_at(&mut self.file, at)?;
         if k != ul::ENCRYPTED_TRIPLET {
             return Ok(value);
         }
         let key = key.ok_or(Error::NeedsKey)?;
-        decrypt_triplet(&value, key, self.asset_id, n + 1).ok_or(Error::Integrity { frame: n })
+        let sequence = if self.stereo {
+            n * 2 + 1 + u64::from(right)
+        } else {
+            n + 1
+        };
+        decrypt_triplet(&value, key, self.asset_id, sequence).ok_or(Error::Integrity { frame: n })
     }
 }
 
@@ -353,6 +384,18 @@ fn decrypt_triplet(v: &[u8], key: &[u8; 16], asset_id: Uuid, sequence: u64) -> O
         return None;
     }
     crypto::decrypt_frame(esv, key, pto, source_len)
+}
+
+/// Total size (key + length + value) of the KLV at `pos`.
+fn klv_size_at(file: &mut File, pos: u64) -> Result<u64> {
+    file.seek(SeekFrom::Start(pos))?;
+    let mut head = [0u8; 25];
+    let got = file.read(&mut head)?;
+    let (len, n) = head
+        .get(16..got)
+        .and_then(read_ber)
+        .ok_or_else(|| Error::Invalid(format!("bad BER at {pos}")))?;
+    Ok(16 + n as u64 + len)
 }
 
 fn read_klv_at(file: &mut File, pos: u64) -> Result<(Ul, Vec<u8>)> {

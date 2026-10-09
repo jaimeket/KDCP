@@ -167,6 +167,9 @@ pub struct DcpSettings {
     pub signed: bool,
     /// JPEG2000 encoder name (`native` or `openjpeg`; see `kdcp_j2k::EncoderKind`).
     pub encoder: String,
+    /// Stereoscopic (3D) DCP: picture assets hold a left and a right eye. Content says which
+    /// eye it is for ([`VideoSettings::eye`]); 2D content is shown to both eyes.
+    pub three_d: bool,
 }
 
 impl Default for DcpSettings {
@@ -183,6 +186,7 @@ impl Default for DcpSettings {
             reels: ReelMode::Single,
             signed: true,
             encoder: "native".into(),
+            three_d: false,
         }
     }
 }
@@ -486,6 +490,23 @@ pub struct VideoSettings {
     pub fade_out: u64,
     /// Fixes a mis-detected source frame rate.
     pub frame_rate_override: Option<Rational>,
+    /// Which eye this is for in a 3D DCP.
+    pub eye: Eye,
+}
+
+/// The eye(s) a video content item is for in a 3D DCP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eye {
+    /// 2D content: both eyes see it.
+    #[default]
+    Both,
+    Left,
+    Right,
+    /// One frame holding both eyes, left half | right half (each squeezed to half width).
+    SideBySide,
+    /// One frame holding both eyes, left on top (each squeezed to half height).
+    TopBottom,
 }
 
 impl Default for VideoSettings {
@@ -501,6 +522,7 @@ impl Default for VideoSettings {
             fade_in: 0,
             fade_out: 0,
             frame_rate_override: None,
+            eye: Eye::Both,
         }
     }
 }
@@ -626,6 +648,9 @@ impl Film {
         if i.two_d_version_of_three_d {
             modifiers.push("2D".into());
         }
+        if self.dcp.three_d {
+            modifiers.push("3D".into());
+        }
         let fps = self.frame_rate().fps();
         if fps != 24 {
             modifiers.push(fps.to_string());
@@ -657,10 +682,14 @@ impl Film {
             studio: i.studio.clone(),
             date: date.into(),
             facility: i.facility.clone(),
-            standard: match self.dcp.standard {
-                Standard::Smpte => "SMPTE".into(),
-                Standard::Interop => "IOP".into(),
-            },
+            standard: format!(
+                "{}{}",
+                match self.dcp.standard {
+                    Standard::Smpte => "SMPTE",
+                    Standard::Interop => "IOP",
+                },
+                if self.dcp.three_d { "-3D" } else { "" }
+            ),
             package: i.package.clone(),
         }
     }

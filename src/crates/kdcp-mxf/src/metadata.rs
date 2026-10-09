@@ -22,6 +22,8 @@ pub struct HeaderInfo<'a> {
     pub encryption: Option<EncryptionInfo>,
     /// MXF Interop labels (asdcplib's non-SMPTE mode).
     pub interop: bool,
+    /// ST 429-10 stereoscopic picture: left and right frames alternate.
+    pub stereo: bool,
 }
 
 pub struct EncryptionInfo {
@@ -139,8 +141,15 @@ pub fn track_number(essence_key: &Ul) -> u32 {
 }
 
 /// `(essence container UL, data definition, essence key, package name, track name)`.
-fn essence_kind(d: &DescriptorInfo) -> (Ul, Ul, Ul, &'static str, &'static str) {
+fn essence_kind(d: &DescriptorInfo, stereo: bool) -> (Ul, Ul, Ul, &'static str, &'static str) {
     match d {
+        DescriptorInfo::Picture(_) if stereo => (
+            ul::GC_JPEG2000,
+            ul::DATA_DEF_PICTURE,
+            ul::ESSENCE_J2K,
+            "File Package: SMPTE 429-10 frame wrapping of stereoscopic JPEG 2000 codestreams",
+            "Picture Track",
+        ),
         DescriptorInfo::Picture(_) => (
             ul::GC_JPEG2000,
             ul::DATA_DEF_PICTURE,
@@ -167,7 +176,7 @@ fn essence_kind(d: &DescriptorInfo) -> (Ul, Ul, Ul, &'static str, &'static str) 
 
 /// Essence container labels listed in partition packs and the preface.
 pub fn partition_containers(info: &HeaderInfo) -> [Ul; 2] {
-    let (container, ..) = essence_kind(&info.descriptor);
+    let (container, ..) = essence_kind(&info.descriptor, info.stereo);
     let specific = if info.encryption.is_some() {
         ul::GC_ENCRYPTED
     } else {
@@ -191,9 +200,20 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
     let refs = |ids: &[Uuid]| batch(&ids.iter().map(|u| *u.as_bytes()).collect::<Vec<_>>(), 16);
     let ts = klv::timestamp(info.created);
     let edit_rate = rational(info.edit_rate.0, info.edit_rate.1);
+    // Stereoscopic files count eye frames in the timecode base and the descriptor's rate.
+    let eye_rate = if info.stereo {
+        rational(info.edit_rate.0 * 2, info.edit_rate.1)
+    } else {
+        edit_rate.clone()
+    };
+    let tc_rate = if info.stereo {
+        (info.edit_rate.0 * 2, info.edit_rate.1)
+    } else {
+        info.edit_rate
+    };
     let duration = u64v(info.duration);
     let (container, data_def, essence_key, package_name, track_name) =
-        essence_kind(&info.descriptor);
+        essence_kind(&info.descriptor, info.stereo);
 
     let sub_descriptors_ul = if info.interop {
         dynamic::SUB_DESCRIPTORS_INTEROP
@@ -285,7 +305,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
         mp_tc,
         &edit_rate,
         &duration,
-        info.edit_rate,
+        tc_rate,
         &id,
     );
     essence_track(
@@ -326,7 +346,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
         fp_tc,
         &edit_rate,
         &duration,
-        info.edit_rate,
+        tc_rate,
         &id,
     );
     essence_track(
@@ -437,13 +457,15 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             }
         }
         DescriptorInfo::Picture(j2k) => {
+            let stereo_sub = if info.stereo { id() } else { Uuid::nil() };
+            let subs: Vec<Uuid> = if info.stereo {
+                vec![subdescriptor_id, stereo_sub]
+            } else {
+                vec![subdescriptor_id]
+            };
             let mut s = LocalSet::new(ul::RGBA_DESCRIPTOR, descriptor_id, &mut primer);
-            s.prop(
-                &mut primer,
-                Prop::Dynamic(sub_descriptors_ul),
-                &refs(&[subdescriptor_id]),
-            );
-            file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
+            s.prop(&mut primer, Prop::Dynamic(sub_descriptors_ul), &refs(&subs));
+            file_descriptor(&mut s, &mut primer, &eye_rate, &duration, container);
             let coding = if j2k.rsiz == 4 {
                 ul::J2K_4K_PROFILE
             } else {
@@ -495,6 +517,9 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
                 .prop(&mut primer, d(dynamic::J2K_CODING_STYLE), &j2k.coding_style)
                 .prop(&mut primer, d(dynamic::J2K_QUANTIZATION), &j2k.quantization);
             s.finish(&mut sets);
+            if info.stereo {
+                LocalSet::new(ul::STEREO_SUBDESCRIPTOR, stereo_sub, &mut primer).finish(&mut sets);
+            }
         }
         DescriptorInfo::Sound {
             sample_rate,

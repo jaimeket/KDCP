@@ -250,6 +250,32 @@ fn video(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, container: (u32, u32)) 
                 }
             });
     });
+    section(ui, t, "3D");
+    row(ui, t, "Eye", |ui| {
+        use kdcp_project::Eye;
+        let name = |e: Eye| match e {
+            Eye::Both => "Both (2D)",
+            Eye::Left => "Left",
+            Eye::Right => "Right",
+            Eye::SideBySide => "Side by side",
+            Eye::TopBottom => "Top / bottom",
+        };
+        egui::ComboBox::from_id_salt("eye")
+            .selected_text(name(c.video.eye))
+            .show_ui(ui, |ui| {
+                for e in [
+                    Eye::Both,
+                    Eye::Left,
+                    Eye::Right,
+                    Eye::SideBySide,
+                    Eye::TopBottom,
+                ] {
+                    ui.selectable_value(&mut c.video.eye, e, name(e));
+                }
+            })
+            .response
+            .on_hover_text("Only used when the DCP is 3D (DCP tab → Package → 3D)");
+    });
     section(ui, t, "Fades");
     row(ui, t, "In / out", |ui| {
         let (mut a, mut b) = (c.video.fade_in as i64, c.video.fade_out as i64);

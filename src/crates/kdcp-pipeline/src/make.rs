@@ -89,7 +89,25 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             kdcp_j2k::MAX_BITRATE_MBPS
         );
     }
-    let playlist = Playlist::new(film);
+    // 3D: the timeline, sound and subtitles come from the left eye's view of the film.
+    let eyes = film.dcp.three_d.then(|| {
+        (
+            crate::stereo::eye_film(film, false),
+            crate::stereo::eye_film(film, true),
+        )
+    });
+    let pfilm: &Film = eyes.as_ref().map_or(film, |e| &e.0);
+    let playlist = Playlist::new(pfilm);
+    if let Some((_, r)) = &eyes {
+        let right = Playlist::new(r);
+        if right.length != playlist.length {
+            bail!(
+                "the left eye is {} frames and the right eye {}: they must match",
+                playlist.length,
+                right.length
+            );
+        }
+    }
     if playlist.length == 0 {
         bail!("nothing to make: add content with video or audio");
     }
@@ -130,7 +148,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     prepare_output(&dir, opts.overwrite)?;
 
     // 3. Subtitles: burn-in for the picture, tracks written after the sound.
-    let texts = crate::text::load(film, &playlist)?;
+    let texts = crate::text::load(pfilm, &playlist)?;
     let burn = crate::text::BurnIn::new(&texts, fps);
     let has_tracks = texts.iter().any(|t| !t.burn_in);
     if has_tracks && film.dcp.standard == Standard::Interop {
@@ -158,8 +176,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let threads = opts.threads.unwrap_or_else(|| {
         std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
     });
-    let video = write_picture(&VideoJob {
-        film,
+    let picture_job = VideoJob {
+        film: pfilm,
         playlist: &playlist,
         reels: &reels,
         dir: &dir,
@@ -172,11 +190,23 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         cancel: &opts.cancel,
         progress,
         burn: burn.as_ref(),
-    })?;
+    };
+    let video = match &eyes {
+        None => write_picture(&picture_job)?,
+        Some((l, r)) => {
+            let (pl, pr) = (Playlist::new(l), Playlist::new(r));
+            crate::stereo::write_picture_3d(&crate::stereo::EyeJob {
+                left: (l, &pl),
+                right: (r, &pr),
+                base: picture_job,
+                key: pic_key.clone(),
+            })?
+        }
+    };
 
     // 5. Sound.
     let sound = write_sound(
-        film,
+        pfilm,
         &playlist,
         &reels,
         &dir,
@@ -185,8 +215,16 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         progress,
     )?;
 
-    let text =
-        crate::text::write_tracks(film, &texts, &reels, fps, &dir, sub_key.clone(), &name, now)?;
+    let text = crate::text::write_tracks(
+        pfilm,
+        &texts,
+        &reels,
+        fps,
+        &dir,
+        sub_key.clone(),
+        &name,
+        now,
+    )?;
     let subtitle_language = text
         .as_ref()
         .and_then(|t| t.first())
@@ -238,6 +276,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
                     asset: asset(pic.id, pic.frames, &pic_key),
                     frame_rate: edit_rate,
                     screen_aspect: container,
+                    stereo: film.dcp.three_d,
                 }),
                 sound: Some(asset(snd.id, n, &snd_key)),
                 subtitle: text.as_ref().map(|t| asset(t[ri].id, n, &sub_key)),

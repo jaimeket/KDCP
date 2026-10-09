@@ -136,6 +136,8 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                 "Legacy format for old servers; no Bv2.1 metadata, MCA or SMPTE subtitles",
             );
     });
+    row(ui, t, "3D", |ui| toggle(ui, t, &mut film.dcp.three_d))
+        .on_hover_text("Stereoscopic DCP: set each content item's eye in its Video tab");
     row(ui, t, "Version of", |ui| {
         match &film.reference {
             Some(r) => {

@@ -148,6 +148,7 @@ pub fn build_test_dcp_as(
                 asset: asset(pic_id, &pic_key),
                 frame_rate: (24, 1),
                 screen_aspect: (1998, 1080),
+                stereo: false,
             }),
             sound: Some(asset(snd_id, &snd_key)),
             subtitle: None,

@@ -158,10 +158,17 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
                     child(l, "MainPicture").or_else(|| child(l, "MainStereoscopicPicture"))
                 })
                 .map(|p| -> Result<PictureAsset> {
+                    let stereo = p.tag_name().name() == "MainStereoscopicPicture";
+                    let mut frame_rate = pair(text(p, "FrameRate")).unwrap_or((24, 1));
+                    if stereo {
+                        // Stated per eye frame (twice the edit rate).
+                        frame_rate.0 /= 2;
+                    }
                     Ok(PictureAsset {
                         asset: reel_asset(p)?,
-                        frame_rate: pair(text(p, "FrameRate")).unwrap_or((24, 1)),
+                        frame_rate,
                         screen_aspect: aspect(text(p, "ScreenAspectRatio")),
+                        stereo,
                     })
                 })
                 .transpose()?;
@@ -380,6 +387,7 @@ mod tests {
                     asset: asset(3, Some(Uuid::from_u128(5))),
                     frame_rate: (24, 1),
                     screen_aspect: (1998, 1080),
+                    stereo: false,
                 }),
                 sound: Some(asset(4, None)),
                 subtitle: None,

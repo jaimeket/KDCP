@@ -451,3 +451,76 @@ fn encrypted_timed_text_decrypts_in_asdcplib() {
     assert_eq!(std::fs::read_to_string(out.join("tt")).unwrap(), tt_xml());
     assert_eq!(std::fs::read(out.join(TT_FONT_ID)).unwrap(), tt_font());
 }
+
+/// ST 429-10 stereoscopic picture: structurally identical to `asdcp-wrap -3`, and our own
+/// reader returns each eye.
+#[test]
+fn stereoscopic_picture_matches_asdcplib() {
+    if require(Tool::AsdcpWrap).is_none() || require(Tool::Klvwalk).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let all = j2c_frames(8);
+    let (left, right) = all.split_at(4);
+    let asset = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+    let ours = dir.path().join("ours.mxf");
+    let mut w = TrackFileWriter::create(
+        &ours,
+        Essence::Picture(PictureInfo {
+            edit_rate: FrameRate::FPS_24,
+        }),
+        WriterOptions {
+            asset_id: asset,
+            stereo: true,
+            ..WriterOptions::default()
+        },
+    )
+    .unwrap();
+    for (l, r) in left.iter().zip(right) {
+        w.write_frame(l).unwrap();
+        w.write_frame(r).unwrap();
+    }
+    let summary = w.finish().unwrap();
+    assert_eq!(summary.duration, 4);
+
+    let (ld, rd) = (dir.path().join("l"), dir.path().join("r"));
+    for (d, frames) in [(&ld, left), (&rd, right)] {
+        std::fs::create_dir(d).unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            std::fs::write(d.join(format!("{i:06}.j2c")), f).unwrap();
+        }
+    }
+    let reference = dir.path().join("ref.mxf");
+    run_tool(
+        Tool::AsdcpWrap,
+        &[
+            "-L",
+            "-3",
+            "-p",
+            "24",
+            "-a",
+            &asset.to_string(),
+            s(&ld),
+            s(&rd),
+            s(&reference),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&ours).unwrap().len(),
+        std::fs::metadata(&reference).unwrap().len()
+    );
+    let a = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&reference)]).unwrap());
+    let b = normalise(&run_tool(Tool::Klvwalk, &["-r", s(&ours)]).unwrap());
+    assert_eq!(a, b);
+
+    // Our reader: duration in pairs, 24 fps, both eyes.
+    let mut tf = kdcp_mxf::TrackFile::open(&ours).unwrap();
+    assert!(tf.is_stereo());
+    assert_eq!(tf.duration(), 4);
+    assert_eq!(tf.edit_rate(), (24, 1));
+    for i in 0..4 {
+        assert_eq!(tf.read_eye(i as u64, false, None).unwrap(), left[i]);
+        assert_eq!(tf.read_eye(i as u64, true, None).unwrap(), right[i]);
+    }
+}
