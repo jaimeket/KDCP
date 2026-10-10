@@ -646,5 +646,5 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - **Not done, and why:** **EXR** needs half-float pixel formats (`RgbaF16` exists but isn't
     wired through `ketkino-scale`); **H.264 High 10 / 4:2:2 / 4:4:4** needs a wider FilmCraft
     decoder (VideoToolbox covers 4:2:0 10-bit but declines 4:2:2 on this chip); **E-AC-3, DTS,
-    APV, MP2 and MPEG-1 layer I audio** decode; **Opus in MP4** (`dOps`) isn't read; **MKV Opus end
+    APV, MP2 and MPEG-1 layer I audio** are not decoded; **Opus in MP4** (`dOps`) isn't read; **MKV Opus end
     trimming** (`DiscardPadding`) isn't applied, so it runs up to one packet long.
