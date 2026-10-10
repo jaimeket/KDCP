@@ -65,6 +65,20 @@ impl VideoFrame {
         }
     }
 
+    /// Appends the pixels as tightly packed planes, the layout of ffmpeg's `rawvideo`. Returns
+    /// false for frames that live on the GPU.
+    pub fn write_raw(&self, out: &mut Vec<u8>) -> bool {
+        let Some(planes) = self.cpu_planes() else { return false };
+        for (i, p) in planes.0.iter().enumerate() {
+            let (w, h) = self.format.plane_size(i, self.width, self.height);
+            let row = w as usize * self.format.bytes_per_sample() * self.format.channels_in_plane(i);
+            for y in 0..h as usize {
+                out.extend_from_slice(&p.data[y * p.stride..y * p.stride + row]);
+            }
+        }
+        true
+    }
+
     pub fn cpu_planes(&self) -> Option<&Planes> {
         match &self.data {
             FrameData::Cpu(p) => Some(p),

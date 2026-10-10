@@ -2,10 +2,7 @@
 
 use crate::{AudioInfo, ContainerKind, Demuxer, MediaInfo, SeekMode, StreamInfo, VideoInfo};
 use filmcraft_isobmff as iso;
-use ketkino_core::{
-    ByteSource, CodecId, ColourInfo, ColourMatrix, ColourPrimaries, ColourRange, Error, MasteringDisplay, Packet, Rational, Result, StreamKind, Timestamp,
-    TransferFunction,
-};
+use ketkino_core::{ByteSource, CodecId, ColourInfo, Error, MasteringDisplay, Packet, Rational, Result, StreamKind, Timestamp};
 use std::io;
 use std::sync::Arc;
 
@@ -261,46 +258,10 @@ fn audio_info(t: &iso::Track) -> Option<AudioInfo> {
     Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits })
 }
 
-/// ITU-T H.273 code points.
 fn colour_info(c: &iso::ColorInfo) -> ColourInfo {
-    let (p, t, m, full) = match c {
-        iso::ColorInfo::Nclx { primaries, transfer, matrix, full_range } => (*primaries, *transfer, *matrix, Some(*full_range)),
-        iso::ColorInfo::Nclc { primaries, transfer, matrix } => (*primaries, *transfer, *matrix, None),
-        iso::ColorInfo::Icc { .. } => return ColourInfo::default(),
-    };
-    ColourInfo {
-        primaries: match p {
-            1 => ColourPrimaries::Bt709,
-            5 => ColourPrimaries::Bt470bg,
-            6 => ColourPrimaries::Smpte170m,
-            9 => ColourPrimaries::Bt2020,
-            11 => ColourPrimaries::DciP3,
-            12 => ColourPrimaries::DisplayP3,
-            _ => ColourPrimaries::Unspecified,
-        },
-        transfer: match t {
-            1 | 6 | 14 | 15 => TransferFunction::Bt709,
-            4 => TransferFunction::Gamma22,
-            5 => TransferFunction::Gamma28,
-            8 => TransferFunction::Linear,
-            13 => TransferFunction::Srgb,
-            16 => TransferFunction::Pq,
-            18 => TransferFunction::Hlg,
-            _ => TransferFunction::Unspecified,
-        },
-        matrix: match m {
-            0 => ColourMatrix::Identity,
-            1 => ColourMatrix::Bt709,
-            5 | 6 => ColourMatrix::Bt601,
-            9 => ColourMatrix::Bt2020Ncl,
-            _ => ColourMatrix::Unspecified,
-        },
-        range: match full {
-            Some(true) => ColourRange::Full,
-            Some(false) => ColourRange::Limited,
-            None => ColourRange::Unspecified,
-        },
-        mastering: None,
-        max_cll: None,
+    match c {
+        iso::ColorInfo::Nclx { primaries, transfer, matrix, full_range } => ColourInfo::from_h273(*primaries, *transfer, *matrix, Some(*full_range)),
+        iso::ColorInfo::Nclc { primaries, transfer, matrix } => ColourInfo::from_h273(*primaries, *transfer, *matrix, None),
+        iso::ColorInfo::Icc { .. } => ColourInfo::default(),
     }
 }

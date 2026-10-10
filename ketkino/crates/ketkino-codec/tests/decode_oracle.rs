@@ -1,0 +1,80 @@
+//! Our demux + decode against ffmpeg's rawvideo output on the corpus.
+
+use ketkino_codec::{Frame, open_decoder};
+use ketkino_core::{FileSource, StreamKind};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawvideo, psnr_u16, require_tool};
+use std::sync::Arc;
+
+/// Decodes the first video stream to rawvideo bytes (frames in display order) and counts them.
+fn decode_video(name: &str) -> Option<(Vec<u8>, usize)> {
+    let path = corpus_dir().join(name);
+    if !path.exists() {
+        eprintln!("SKIPPED: {name} not in the corpus (cargo xtask fetch-corpus)");
+        return None;
+    }
+    let mut demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
+    let stream = demux.info().streams.iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();
+    let mut dec = open_decoder(&stream).unwrap();
+    let (mut raw, mut frames, mut last_pts) = (Vec::new(), 0, i64::MIN);
+    let mut take = |dec: &mut Box<dyn ketkino_codec::Decoder>| {
+        while let Some(Frame::Video(f)) = dec.receive().unwrap() {
+            let pts = f.pts.unwrap().value;
+            assert!(pts > last_pts, "{name}: frames out of display order");
+            last_pts = pts;
+            assert!(f.write_raw(&mut raw));
+            frames += 1;
+        }
+    };
+    while let Some(p) = demux.read_packet().unwrap() {
+        if p.stream == stream.index {
+            dec.send(Some(&p)).unwrap();
+            take(&mut dec);
+        }
+    }
+    dec.send(None).unwrap();
+    take(&mut dec);
+    Some((raw, frames))
+}
+
+fn expect_bit_exact(name: &str, pix_fmt: &str) {
+    require_tool!(Tool::Ffmpeg);
+    let Some((ours, frames)) = decode_video(name) else { return };
+    let theirs = ffmpeg_rawvideo(&corpus_dir().join(name), pix_fmt, None).unwrap();
+    assert_eq!(ours.len(), theirs.len(), "{name}: {frames} frames, byte count differs from ffmpeg");
+    let diff = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+    assert!(diff.is_none(), "{name}: first differing byte at {:?} of {}", diff, ours.len());
+}
+
+#[test]
+fn h264_1080p_is_bit_exact() {
+    expect_bit_exact("gen/h264_1080p.mp4", "yuv420p");
+}
+
+#[test]
+fn vfr_h264_is_bit_exact() {
+    expect_bit_exact("gen/vfr_phone.mp4", "yuv420p");
+}
+
+#[test]
+fn hevc_1080p_is_bit_exact() {
+    expect_bit_exact("gen/hevc_1080p.mp4", "yuv420p");
+}
+
+#[test]
+fn hevc_main10_2160p_is_bit_exact() {
+    expect_bit_exact("gen/hevc_2160p_main10.mp4", "yuv420p10le");
+}
+
+/// ProRes IDCT precision differs between decoders, so the bar is PSNR, not equality (§7.2).
+#[test]
+fn prores_hq_matches_within_50_db() {
+    require_tool!(Tool::Ffmpeg);
+    let name = "gen/prores_hq_1080p.mov";
+    let Some((ours, _)) = decode_video(name) else { return };
+    let theirs = ffmpeg_rawvideo(&corpus_dir().join(name), "yuv422p10le", None).unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    let to16 = |b: &[u8]| b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>();
+    let db = psnr_u16(&to16(&ours), &to16(&theirs), 1023);
+    eprintln!("prores_hq PSNR vs ffmpeg: {db:.1} dB");
+    assert!(db >= 50.0, "PSNR {db:.1} dB");
+}

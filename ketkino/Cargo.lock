@@ -423,6 +423,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ketkino-codec"
+version = "0.1.0"
+dependencies = [
+ "filmcraft-h264",
+ "filmcraft-hevc",
+ "filmcraft-prores",
+ "ketkino-core",
+ "ketkino-format",
+ "ketkino-testkit",
+]
+
+[[package]]
 name = "ketkino-core"
 version = "0.1.0"
 dependencies = [

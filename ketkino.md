@@ -338,17 +338,17 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   tests pass in our tree.
 
 ### Phase K1 — Demux and software decode (≈1–2 weeks)
-- [ ] `ketkino-format`:
+- [~] `ketkino-format`: *(MP4/MOV done; the rest below not started)*
   - `Demuxer` adapters for MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, Ogg, WAV/AIFF/BWF and image
     sequences;
   - probing by content, not extension;
   - timecode tracks;
   - edit lists;
   - VFR timestamps.
-- [ ] `ketkino-codec`: `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
+- [~] `ketkino-codec`: *(H.264, HEVC, ProRes, PCM done)* `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
       MIT/Apache crates (e.g. `symphonia` parts) or clean-room code.
-- [ ] Seeking: exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
-- [ ] `ketkino probe [--json]`, with output comparable field by field with ffprobe.
+- [~] Seeking: *(demuxer seek to the key frame done and tested; decode-forward exact seek not yet)* exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
+- [~] `ketkino probe [--json]` *(MP4/MOV only)*, with output comparable field by field with ffprobe.
 - [ ] `ketkino-scale`: the SIMD CPU conversion from any decoded format to RGB48/RGBA-F16/YUV,
       with correct matrices and ranges (BT.601/709/2020, full/limited).
 - **Acceptance:**
@@ -496,3 +496,20 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   HEVC aren't met yet; they're unchanged, as the two sets aren't measured the same way. Not yet done: a
   like-for-like FilmCraft column in `cargo xtask bench` (needs the K1 demuxers), more corpus
   entries (HEVC/AV1/VP9 conformance, ProRes samples, Blender clips) and a longer 4K clip.
+- 2026-10-10 — **K1 first slice.** New crates: `ketkino-format` (content sniffing for 12 container
+  kinds; MP4/MOV demuxer over `filmcraft-isobmff` with interleaving, edit-list-aware durations,
+  timecode start, rotation, colour and HDR metadata, and key-frame seek), `ketkino-codec` (the
+  send/receive `Decoder` trait; adapters for H.264, HEVC 8/10-bit, ProRes 422/4444 and PCM) and
+  `ketkino-cli` (`ketkino probe [--json]`). Results on the corpus:
+  - `probe` matches ffprobe on all 10 MP4/MOV files (codec, size, frame rate, frame count,
+    duration, SAR, colour, sample rate, channels, time base). The first run found one real
+    difference: AAC stream durations include encoder delay unless the edit list is applied; fixed.
+  - Decoding is **bit-exact against ffmpeg** for H.264 1080p, a VFR H.264 phone clip, HEVC 1080p and
+    HEVC 2160p Main10. ProRes HQ is within the 50 dB bar (§7.2); the dB figure is printed by the test.
+  - Damaged files: truncated MP4/MOV end cleanly (no panic, no error beyond the lost samples).
+  **Known gaps.** FilmCraft's H.264 decoder is 8-bit 4:2:0 only (`unsupported: chroma_format_idc 2`
+  on our 4:2:2 10-bit file; 9 of the §4 H.264 cases are therefore hardware-only until K2 or a
+  decoder extension), the ProRes adapter drops alpha (no YUVA `PixelFormat`), and nothing yet reads
+  MKV, MXF, TS, WAV, Ogg, FLAC, MP3 or raw Annex B (the JVT conformance files), or decodes MPEG-2,
+  DNxHR, VP9, AV1, AAC, MJPEG. Frame `duration` isn't set on H.264/HEVC output. Next: WAV, Annex B
+  and MKV demuxers, then the remaining decoders, then `ketkino decode`, `ketkino-scale`.

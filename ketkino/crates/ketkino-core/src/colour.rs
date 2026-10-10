@@ -71,6 +71,46 @@ pub struct ColourInfo {
 }
 
 impl ColourInfo {
+    /// From ITU-T H.273 code points as carried in H.264/HEVC VUI, `colr` and MKV. `full_range` is
+    /// `None` when the source doesn't say.
+    pub fn from_h273(primaries: u16, transfer: u16, matrix: u16, full_range: Option<bool>) -> ColourInfo {
+        ColourInfo {
+            primaries: match primaries {
+                1 => ColourPrimaries::Bt709,
+                5 => ColourPrimaries::Bt470bg,
+                6 => ColourPrimaries::Smpte170m,
+                9 => ColourPrimaries::Bt2020,
+                11 => ColourPrimaries::DciP3,
+                12 => ColourPrimaries::DisplayP3,
+                _ => ColourPrimaries::Unspecified,
+            },
+            transfer: match transfer {
+                1 | 6 | 14 | 15 => TransferFunction::Bt709,
+                4 => TransferFunction::Gamma22,
+                5 => TransferFunction::Gamma28,
+                8 => TransferFunction::Linear,
+                13 => TransferFunction::Srgb,
+                16 => TransferFunction::Pq,
+                18 => TransferFunction::Hlg,
+                _ => TransferFunction::Unspecified,
+            },
+            matrix: match matrix {
+                0 => ColourMatrix::Identity,
+                1 => ColourMatrix::Bt709,
+                5 | 6 => ColourMatrix::Bt601,
+                9 => ColourMatrix::Bt2020Ncl,
+                _ => ColourMatrix::Unspecified,
+            },
+            range: match full_range {
+                Some(true) => ColourRange::Full,
+                Some(false) => ColourRange::Limited,
+                None => ColourRange::Unspecified,
+            },
+            mastering: None,
+            max_cll: None,
+        }
+    }
+
     pub const BT709_LIMITED: ColourInfo = ColourInfo {
         primaries: ColourPrimaries::Bt709,
         transfer: TransferFunction::Bt709,

@@ -84,7 +84,7 @@ pub fn ffprobe_json(file: &Path) -> Result<serde_json::Value, String> {
 pub fn ffmpeg_rawvideo(file: &Path, pix_fmt: &str, frames: Option<u32>) -> Result<Vec<u8>, String> {
     let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found")?;
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-v", "error", "-i"]).arg(file).args(["-map", "0:v:0", "-an"]);
+    cmd.args(["-v", "error", "-i"]).arg(file).args(["-map", "0:v:0", "-an", "-fps_mode", "passthrough"]);
     if let Some(n) = frames {
         cmd.args(["-frames:v", &n.to_string()]);
     }
