@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 ketkino-core = { path = "../ketkino-core" }
 ketkino-format = { path = "../ketkino-format" }
+ketkino-hw = { path = "../ketkino-hw" }
+log = { workspace = true }
 filmcraft-h264 = { workspace = true }
 filmcraft-hevc = { workspace = true }
 filmcraft-prores = { workspace = true }

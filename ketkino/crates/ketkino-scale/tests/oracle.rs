@@ -14,7 +14,7 @@ fn first_frame(name: &str) -> Option<ketkino_core::VideoFrame> {
     }
     let demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
     let v = demux.info().streams.iter().position(|s| s.kind == StreamKind::Video).unwrap();
-    match StreamReader::new(demux, v).unwrap().next_frame().unwrap() {
+    match StreamReader::with_policy(demux, v, ketkino_codec::HwPolicy::Off).unwrap().next_frame().unwrap() {
         Some(Frame::Video(f)) => Some(f),
         _ => None,
     }

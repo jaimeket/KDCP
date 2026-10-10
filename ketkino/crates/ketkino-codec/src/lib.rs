@@ -10,6 +10,7 @@ mod av1;
 mod dnx;
 mod h264;
 mod hevc;
+mod hw;
 mod mpeg2;
 mod opus;
 mod pcm;
@@ -31,6 +32,11 @@ pub enum Frame {
 /// FFmpeg's send/receive model: it handles B-frame reordering and draining the same way for every
 /// codec.
 pub trait Decoder: Send {
+    /// Which implementation is running ("software", "VideoToolbox"), for logs and the CLI.
+    fn name(&self) -> &'static str {
+        "software"
+    }
+
     /// Feeds one packet; `None` signals the end of the stream and drains the decoder.
     fn send(&mut self, packet: Option<&Packet>) -> Result<()>;
 
@@ -42,8 +48,38 @@ pub trait Decoder: Send {
     fn flush(&mut self);
 }
 
-/// Opens a software decoder for `stream`.
+/// Whether to use the hardware decoder when there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HwPolicy {
+    /// Hardware where the chip takes the stream, software otherwise. `KETKINO_HW=0` forces software.
+    #[default]
+    Auto,
+    /// Software only.
+    Off,
+    /// Hardware only: an error if it can't be used.
+    Required,
+}
+
+/// Opens a decoder for `stream`: hardware first where it applies, else software (see [`HwPolicy`]).
 pub fn open_decoder(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
+    open_decoder_with(stream, HwPolicy::Auto)
+}
+
+pub fn open_decoder_with(stream: &StreamInfo, policy: HwPolicy) -> Result<Box<dyn Decoder>> {
+    let env_off = std::env::var("KETKINO_HW").is_ok_and(|v| v.trim() == "0");
+    if policy != HwPolicy::Off && !(env_off && policy == HwPolicy::Auto) && hw::hw_stream(stream).is_some() {
+        match hw::HwDecoder::open(stream) {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) if policy == HwPolicy::Required => return Err(e),
+            Err(e) => log::info!("no hardware decoder for {} ({e}); using software", stream.codec.name()),
+        }
+    } else if policy == HwPolicy::Required {
+        return Err(Error::unsupported("hardware decoding isn't available for this stream"));
+    }
+    open_software(stream)
+}
+
+pub(crate) fn open_software(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
     match &stream.codec {
         CodecId::H264 => Ok(Box::new(h264::H264Decoder::new(stream)?)),
         CodecId::Hevc => Ok(Box::new(hevc::HevcDecoder::new(stream)?)),

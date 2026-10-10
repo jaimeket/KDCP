@@ -1,6 +1,6 @@
 //! Our demux + decode against ffmpeg's rawvideo output on the corpus.
 
-use ketkino_codec::{Frame, open_decoder};
+use ketkino_codec::{Frame, HwPolicy, open_decoder_with};
 use ketkino_core::{FileSource, StreamKind};
 use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawaudio_nth, ffmpeg_rawvideo, psnr_u8, psnr_u16, require_tool, snr_f32le};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ fn decode_video(name: &str) -> Option<(Vec<u8>, usize)> {
     }
     let mut demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
     let stream = demux.info().streams.iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();
-    let mut dec = open_decoder(&stream).unwrap();
+    let mut dec = open_decoder_with(&stream, HwPolicy::Off).unwrap();
     let (mut raw, mut frames, mut last_pts) = (Vec::new(), 0, i64::MIN);
     let mut take = |dec: &mut Box<dyn ketkino_codec::Decoder>| {
         while let Some(Frame::Video(f)) = dec.receive().unwrap() {
@@ -119,7 +119,7 @@ fn wav_pcm24_5_1_is_bit_exact() {
     }
     let mut demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
     let stream = demux.info().streams[0].clone();
-    let mut dec = open_decoder(&stream).unwrap();
+    let mut dec = open_decoder_with(&stream, HwPolicy::Off).unwrap();
     let mut ours = Vec::new();
     while let Some(p) = demux.read_packet().unwrap() {
         dec.send(Some(&p)).unwrap();
@@ -176,7 +176,7 @@ fn decode_audio(name: &str, n: usize) -> Option<(Vec<u8>, usize)> {
     }
     let mut demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
     let stream = demux.info().streams.iter().filter(|s| s.kind == StreamKind::Audio).nth(n).unwrap().clone();
-    let mut dec = open_decoder(&stream).unwrap();
+    let mut dec = open_decoder_with(&stream, HwPolicy::Off).unwrap();
     let (mut raw, mut channels) = (Vec::new(), 0);
     let mut take = |dec: &mut Box<dyn ketkino_codec::Decoder>| {
         while let Some(Frame::Audio(a)) = dec.receive().unwrap() {
@@ -252,7 +252,7 @@ fn exact_seek_returns_the_frame_shown_at_the_target() {
         let open_reader = || {
             let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
             let v = demux.info().streams.iter().position(|s| s.kind == StreamKind::Video).unwrap();
-            ketkino_codec::StreamReader::new(demux, v).unwrap()
+            ketkino_codec::StreamReader::with_policy(demux, v, HwPolicy::Off).unwrap()
         };
         // Reference: every frame from the start.
         let mut all = Vec::new();

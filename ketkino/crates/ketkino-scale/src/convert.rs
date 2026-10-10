@@ -217,7 +217,15 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     let fmt = src.format;
     let wide = fmt.bytes_per_sample() == 2;
     let view = |i: usize, vw: usize, step: usize, offset: usize| -> PlaneView {
-        PlaneView { data: &planes.0[i].data, stride: planes.0[i].stride, w: vw, wide, step, offset, shift: if fmt == PixelFormat::P010 { 6 } else { 0 } }
+        PlaneView {
+            data: &planes.0[i].data,
+            stride: planes.0[i].stride,
+            w: vw,
+            wide,
+            step,
+            offset,
+            shift: if matches!(fmt, PixelFormat::P010 | PixelFormat::P210) { 6 } else { 0 },
+        }
     };
 
     // Channels in the order the mode wants: Y,U,V (with chroma at its own size) or R,G,B(,A).
@@ -247,7 +255,7 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
             let (cw, ch) = if fmt.is_yuv() { fmt.plane_size(1, src.width, src.height) } else { (0, 0) };
             let (cw, ch) = (cw as usize, ch as usize);
             let chans = match fmt {
-                PixelFormat::Nv12 | PixelFormat::P010 => {
+                PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::Nv16 | PixelFormat::P210 => {
                     vec![
                         Chan { w, h, raw: Some(view(0, w, 1, 0)), scaled: Vec::new() },
                         Chan { w: cw, h: ch, raw: Some(view(1, cw, 2, 0)), scaled: Vec::new() },

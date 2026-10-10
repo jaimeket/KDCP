@@ -1,6 +1,6 @@
 //! A demuxer and a decoder joined for one stream, with exact-frame seeking.
 
-use crate::{Decoder, Frame, open_decoder};
+use crate::{Decoder, Frame, HwPolicy, open_decoder_with};
 use ketkino_core::{Error, Result, Timestamp};
 use ketkino_format::{Demuxer, SeekMode, StreamInfo};
 use std::collections::VecDeque;
@@ -26,9 +26,18 @@ fn frame_pts(f: &Frame) -> Option<Timestamp> {
 impl StreamReader {
     /// Reads `stream` (an index into the demuxer's streams), consuming the demuxer.
     pub fn new(demux: Box<dyn Demuxer>, stream: usize) -> Result<Self> {
+        Self::with_policy(demux, stream, HwPolicy::Auto)
+    }
+
+    pub fn with_policy(demux: Box<dyn Demuxer>, stream: usize, policy: HwPolicy) -> Result<Self> {
         let info = demux.info().streams.get(stream).cloned().ok_or_else(|| Error::invalid("no such stream"))?;
-        let dec = open_decoder(&info)?;
+        let dec = open_decoder_with(&info, policy)?;
         Ok(StreamReader { demux, dec, stream: info, ready: VecDeque::new(), drained: false, last_seek_discarded: 0 })
+    }
+
+    /// Which decoder implementation is running.
+    pub fn decoder_name(&self) -> &'static str {
+        self.dec.name()
     }
 
     pub fn stream(&self) -> &StreamInfo {

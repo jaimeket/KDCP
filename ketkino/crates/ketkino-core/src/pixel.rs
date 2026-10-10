@@ -18,6 +18,10 @@ pub enum PixelFormat {
     /// Biplanar 4:2:0 as VideoToolbox emits it.
     Nv12,
     P010,
+    /// Biplanar 4:2:2 (VideoToolbox's `422v`).
+    Nv16,
+    /// Biplanar 4:2:2, 10-bit in the high bits (`x422`).
+    P210,
     Rgb8,
     Rgba8,
     Rgb48,
@@ -31,8 +35,8 @@ impl PixelFormat {
     pub fn bit_depth(self) -> u8 {
         use PixelFormat::*;
         match self {
-            Gray8 | Yuv420p8 | Yuv422p8 | Yuv444p8 | Nv12 | Rgb8 | Rgba8 => 8,
-            Yuv420p10 | Yuv422p10 | Yuv444p10 | P010 => 10,
+            Gray8 | Yuv420p8 | Yuv422p8 | Yuv444p8 | Nv12 | Nv16 | Rgb8 | Rgba8 => 8,
+            Yuv420p10 | Yuv422p10 | Yuv444p10 | P010 | P210 => 10,
             Yuv420p12 | Yuv422p12 | Yuv444p12 => 12,
             Gray16 | Rgb48 | Rgba64 | RgbaF16 => 16,
         }
@@ -52,7 +56,7 @@ impl PixelFormat {
         use PixelFormat::*;
         match self {
             Gray8 | Gray16 | Rgb8 | Rgba8 | Rgb48 | Rgba64 | RgbaF16 => 1,
-            Nv12 | P010 => 2,
+            Nv12 | P010 | Nv16 | P210 => 2,
             _ => 3,
         }
     }
@@ -62,7 +66,7 @@ impl PixelFormat {
         use PixelFormat::*;
         match self {
             Yuv420p8 | Yuv420p10 | Yuv420p12 | Nv12 | P010 => (1, 1),
-            Yuv422p8 | Yuv422p10 | Yuv422p12 => (1, 0),
+            Yuv422p8 | Yuv422p10 | Yuv422p12 | Nv16 | P210 => (1, 0),
             _ => (0, 0),
         }
     }
@@ -78,7 +82,7 @@ impl PixelFormat {
         match (self, i) {
             (Rgb8 | Rgb48, _) => 3,
             (Rgba8 | Rgba64 | RgbaF16, _) => 4,
-            (Nv12 | P010, 1) => 2,
+            (Nv12 | P010 | Nv16 | P210, 1) => 2,
             _ => 1,
         }
     }
