@@ -18,7 +18,7 @@ mod probe;
 mod wav;
 
 pub use image::{open_sequence, sequence_files};
-pub use mux::{MkvMuxer, Mp4Muxer, MuxOptions, Muxer, StreamParams, WavMuxer, container_for_extension, create as create_muxer};
+pub use mux::{ImageSequenceMuxer, MkvMuxer, Mp4Muxer, MuxOptions, Muxer, MxfMuxer, StreamParams, WavMuxer, container_for_extension, create as create_muxer};
 pub use ogg::xiph_lace;
 pub use probe::{ContainerKind, sniff};
 

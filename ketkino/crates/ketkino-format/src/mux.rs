@@ -1,4 +1,4 @@
-//! Muxers: the writing side of the containers (MP4, MOV, Matroska, WAV).
+//! Muxers: the writing side of the containers (MP4, MOV, Matroska, WAV, MXF OP1a).
 //!
 //! A muxer is told its streams first ([`Muxer::add_stream`]), then handed packets in decode-time
 //! order across streams (the caller interleaves), then finished. The file is only started at the
@@ -67,6 +67,8 @@ pub fn create(path: &Path, kind: ContainerKind, opts: MuxOptions) -> Result<Box<
         ContainerKind::Mp4 | ContainerKind::Mov => Ok(Box::new(Mp4Muxer::create(path, kind, opts)?)),
         ContainerKind::Matroska | ContainerKind::WebM => Ok(Box::new(MkvMuxer::create(path, kind, opts)?)),
         ContainerKind::Wav => Ok(Box::new(WavMuxer::create(path, opts)?)),
+        ContainerKind::Mxf => Ok(Box::new(MxfMuxer::create(path)?)),
+        ContainerKind::Png | ContainerKind::Tiff | ContainerKind::Dpx => Ok(Box::new(ImageSequenceMuxer::create(path, &opts)?)),
         other => Err(Error::unsupported(format!("writing {} files", other.name()))),
     }
 }
@@ -79,6 +81,10 @@ pub fn container_for_extension(path: &Path) -> Option<ContainerKind> {
         "mkv" | "mka" => Some(ContainerKind::Matroska),
         "webm" => Some(ContainerKind::WebM),
         "wav" | "bwf" => Some(ContainerKind::Wav),
+        "mxf" => Some(ContainerKind::Mxf),
+        "png" => Some(ContainerKind::Png),
+        "tif" | "tiff" => Some(ContainerKind::Tiff),
+        "dpx" => Some(ContainerKind::Dpx),
         _ => None,
     }
 }
@@ -516,5 +522,214 @@ impl Muxer for WavMuxer {
         self.file.write_all(&data.to_le_bytes())?;
         self.file.flush()?;
         Ok(())
+    }
+}
+
+// -------------------------------------------------------------------- MXF OP1a
+
+/// MXF OP1a with one picture track (ProRes or DNxHR, frame wrapped) and any number of PCM sound
+/// tracks (BWF mapping). The writer interleaves picture and sound per edit unit itself, so packets
+/// may arrive in any order across streams.
+pub struct MxfMuxer {
+    path: std::path::PathBuf,
+    streams: Vec<StreamParams>,
+    writer: Option<filmcraft_mxf::MxfWriter<BufWriter<File>>>,
+    /// Stream index -> the writer's sound track number.
+    sound: Vec<Option<usize>>,
+    /// Sound packets that arrived before the first picture (the picture's header names the DNx
+    /// compression id the file needs up front).
+    held: Vec<Packet>,
+}
+
+fn map_mxf(e: std::io::Error) -> Error {
+    Error::Io(e)
+}
+
+impl MxfMuxer {
+    pub fn create(path: &Path) -> Result<Self> {
+        File::create(path)?;
+        Ok(MxfMuxer { path: path.to_path_buf(), streams: Vec::new(), writer: None, sound: Vec::new(), held: Vec::new() })
+    }
+
+    fn start(&mut self, first: &Packet) -> Result<()> {
+        use filmcraft_mxf as mxf;
+        let video = self.streams.iter().find(|s| s.info.kind == StreamKind::Video).ok_or_else(|| Error::invalid("an MXF file needs a video stream"))?;
+        let v = video.info.video.as_ref().ok_or_else(|| Error::invalid("video stream without video info"))?;
+        let rate = Rational::new(v.avg_frame_rate.num, v.avg_frame_rate.den);
+        if rate.num <= 0 || rate.den <= 0 {
+            return Err(Error::invalid("an MXF file needs the video frame rate"));
+        }
+        let edit_rate = mxf::Rational::new(rate.num as i32, rate.den as i32);
+        let coding = match &video.info.codec {
+            CodecId::ProRes => {
+                let tag = video.info.codec_tag.as_deref().unwrap_or("apch");
+                let profile = match tag {
+                    "apco" => 1,
+                    "apcs" => 2,
+                    "apcn" => 3,
+                    "apch" => 4,
+                    "ap4h" => 5,
+                    "ap4x" => 6,
+                    t => return Err(Error::unsupported(format!("ProRes flavour {t} in MXF"))),
+                };
+                mxf::PictureCoding::ProRes { profile }
+            }
+            CodecId::Dnxhd => {
+                // the compression id is in the frame header, after the 0x28 byte prefix
+                let cid = Some(first)
+                    .and_then(|p| p.data.get(0x28..0x2C))
+                    .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+                    .ok_or_else(|| Error::invalid("the first packet must be a DNx frame"))?;
+                mxf::PictureCoding::Vc3 { cid }
+            }
+            other => return Err(Error::unsupported(format!("{} in MXF", other.name()))),
+        };
+        let name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("ketkino").to_string();
+        let seed = format!("{}:{}", self.path.display(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        let mut cfg = mxf::WriterConfig::new(mxf::Pattern::Op1a, edit_rate, mxf::PackageIds::from_seed(&seed, &name));
+        let mut pic = mxf::PictureDesc::new(coding, v.width, v.height);
+        pic.color = match v.colour.transfer {
+            ketkino_core::TransferFunction::Pq => mxf::ColorSpace::Rec2020Pq,
+            ketkino_core::TransferFunction::Hlg => mxf::ColorSpace::Rec2020Hlg,
+            _ => mxf::ColorSpace::Rec709,
+        };
+        cfg.picture = Some(pic);
+        cfg.modified = mxf::Timestamp::from_unix(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+        if let Some((tc, frames)) = video.info.start_timecode.as_deref().and_then(|t| timecode_track(t, Some(rate))) {
+            cfg.timecode = Some(mxf::StartTimecode { frames: i64::from(frames), rate: edit_rate, drop_frame: tc.flags & 1 != 0 });
+        }
+        self.sound = vec![None; self.streams.len()];
+        for (i, s) in self.streams.iter().enumerate() {
+            if s.info.kind != StreamKind::Audio {
+                continue;
+            }
+            let a = s.info.audio.as_ref().ok_or_else(|| Error::invalid("audio stream without audio info"))?;
+            let CodecId::Pcm { bits, float: false, big_endian: false, .. } = s.info.codec else {
+                return Err(Error::unsupported("MXF holds little-endian integer PCM sound only"));
+            };
+            self.sound[i] = Some(cfg.sound.len());
+            cfg.sound.push(mxf::SoundDesc { sample_rate: a.sample_rate, channels: u32::from(a.channels), bits: u32::from(bits) });
+        }
+        let file = BufWriter::new(OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&self.path)?);
+        self.writer = Some(mxf::MxfWriter::new(file, cfg).map_err(map_mxf)?);
+        Ok(())
+    }
+}
+
+impl Muxer for MxfMuxer {
+    fn add_stream(&mut self, params: &StreamParams) -> Result<usize> {
+        if self.writer.is_some() {
+            return Err(Error::invalid("streams must be added before the first packet"));
+        }
+        if params.info.kind == StreamKind::Video && self.streams.iter().any(|s| s.info.kind == StreamKind::Video) {
+            return Err(Error::unsupported("an MXF OP1a file holds one picture track here"));
+        }
+        self.streams.push(params.clone());
+        Ok(self.streams.len() - 1)
+    }
+
+    fn write_packet(&mut self, p: &Packet) -> Result<()> {
+        if self.writer.is_none() {
+            if self.streams.get(p.stream).map(|s| s.info.kind) != Some(StreamKind::Video) {
+                self.held.push(p.clone());
+                return Ok(());
+            }
+            self.start(p)?;
+            for h in std::mem::take(&mut self.held) {
+                self.put(&h)?;
+            }
+        }
+        self.put(p)
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        let Some(w) = self.writer.take() else { return Err(Error::invalid("an MXF file needs a video packet")) };
+        let mut file = w.finish().map_err(map_mxf)?;
+        file.flush()?;
+        Ok(())
+    }
+}
+
+impl MxfMuxer {
+    fn put(&mut self, p: &Packet) -> Result<()> {
+        let w = self.writer.as_mut().ok_or_else(|| Error::invalid("MXF writer not started"))?;
+        match (self.streams.get(p.stream).map(|s| s.info.kind), self.sound.get(p.stream).copied().flatten()) {
+            (Some(StreamKind::Video), _) => w.push_picture(&p.data, filmcraft_mxf::FrameInfo::intra()).map_err(map_mxf),
+            (Some(StreamKind::Audio), Some(track)) => w.push_sound(track, &p.data).map_err(map_mxf),
+            _ => Err(Error::invalid("packet for an unknown stream")),
+        }
+    }
+}
+
+// -------------------------------------------------------- still-image sequences
+
+/// A numbered sequence of image files, one packet each. The output name carries a printf-style
+/// counter (`frame_%06d.png`); a name without one holds a single image.
+pub struct ImageSequenceMuxer {
+    pattern: String,
+    next: u64,
+    started: bool,
+}
+
+impl ImageSequenceMuxer {
+    pub fn create(path: &Path, opts: &MuxOptions) -> Result<Self> {
+        let pattern = path.to_str().ok_or_else(|| Error::invalid("the output name is not valid UTF-8"))?.to_string();
+        let start = opts.metadata.iter().find(|(k, _)| k == "start_number").and_then(|(_, v)| v.parse().ok()).unwrap_or(1);
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(ImageSequenceMuxer { pattern, next: start, started: false })
+    }
+
+    /// `pattern` with its `%d` / `%0Nd` replaced by `n`; `None` when it has no counter.
+    fn name(pattern: &str, n: u64) -> Option<String> {
+        let at = pattern.find('%')?;
+        let rest = &pattern[at + 1..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !rest[digits.len()..].starts_with('d') {
+            return None;
+        }
+        let width = digits.trim_start_matches('0').parse::<usize>().unwrap_or(0).max(if digits.starts_with('0') { digits.len() } else { 0 });
+        let num = if digits.starts_with('0') { format!("{n:0width$}") } else { format!("{n}") };
+        Some(format!("{}{}{}", &pattern[..at], num, &rest[digits.len() + 1..]))
+    }
+}
+
+impl Muxer for ImageSequenceMuxer {
+    fn add_stream(&mut self, params: &StreamParams) -> Result<usize> {
+        if self.started || params.info.kind != StreamKind::Video {
+            return Err(Error::invalid("an image sequence has one video stream"));
+        }
+        self.started = true;
+        Ok(0)
+    }
+
+    fn write_packet(&mut self, p: &Packet) -> Result<()> {
+        let name = match Self::name(&self.pattern, self.next) {
+            Some(n) => n,
+            None if self.next == 1 || self.next == 0 => self.pattern.clone(),
+            None => return Err(Error::invalid("more than one image needs a counter in the name, like frame_%06d.png")),
+        };
+        std::fs::write(name, &p.data)?;
+        self.next += 1;
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sequence_tests {
+    use super::ImageSequenceMuxer as M;
+
+    #[test]
+    fn counter_names() {
+        assert_eq!(M::name("a/f_%06d.png", 12).as_deref(), Some("a/f_000012.png"));
+        assert_eq!(M::name("f%d.dpx", 7).as_deref(), Some("f7.dpx"));
+        assert_eq!(M::name("f%03d_x.tif", 1234).as_deref(), Some("f1234_x.tif"));
+        assert_eq!(M::name("f.png", 1), None);
+        assert_eq!(M::name("100%.png", 1), None);
     }
 }

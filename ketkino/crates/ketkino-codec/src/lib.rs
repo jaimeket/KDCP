@@ -28,8 +28,8 @@ use ketkino_core::{AudioFrame, CodecId, Error, Packet, Result, Timestamp, VideoF
 use ketkino_format::StreamInfo;
 
 pub use encode::{
-    AacEncoder, AudioSpec, DnxEncoder, Encoder, EncoderSettings, H264Encoder, InputFormat, PcmEncoder, ProResEncoder, RateControl, StreamSpec, VideoSpec,
-    convert_samples, open_encoder,
+    AacEncoder, AudioSpec, DnxEncoder, Encoder, EncoderSettings, H264Encoder, ImageEncoder, InputFormat, PcmEncoder, ProResEncoder, RateControl, StreamSpec,
+    VideoSpec, convert_samples, open_encoder,
 };
 pub use media_reader::MediaReader;
 pub use reader::StreamReader;

@@ -25,6 +25,9 @@ pub struct TranscodeJob {
     /// Stop after this many video frames.
     pub max_frames: Option<u64>,
     pub hw: HwPolicy,
+    /// Colour tags (and HDR static metadata) to write instead of the source's. Only the tags and
+    /// the YUV matrix and range change; no tone mapping is done.
+    pub colour: Option<ColourInfo>,
 }
 
 impl Default for TranscodeJob {
@@ -39,6 +42,7 @@ impl Default for TranscodeJob {
             mux: MuxOptions::default(),
             max_frames: None,
             hw: HwPolicy::Auto,
+            colour: None,
         }
     }
 }
@@ -90,7 +94,13 @@ pub fn transcode(input: &Path, output: &Path, job: &TranscodeJob) -> Result<Tran
         let v = s.video.as_ref().ok_or_else(|| Error::invalid("video stream without video info"))?;
         let (w, h) = job.size.unwrap_or((v.width, v.height));
         let rate = job.frame_rate.or(Some(v.avg_frame_rate).filter(|r| r.num > 0)).unwrap_or(Rational::new(24, 1));
-        let spec = VideoSpec { width: w & !1, height: h & !1, frame_rate: rate, sar: v.sar, colour: encoded_colour(&v.colour, v.height) };
+        let spec = VideoSpec {
+            width: w & !1,
+            height: h & !1,
+            frame_rate: rate,
+            sar: v.sar,
+            colour: job.colour.unwrap_or_else(|| encoded_colour(&v.colour, v.height)),
+        };
         let enc = open_encoder(codec, &StreamSpec::Video(spec.clone()), settings)?;
         let InputFormat::Video(fmt) = enc.input() else { return Err(Error::invalid("video encoder without a pixel format")) };
         vconv = Some(ConvertOptions {
@@ -98,7 +108,9 @@ pub fn transcode(input: &Path, output: &Path, job: &TranscodeJob) -> Result<Tran
             size: Some((spec.width, spec.height)),
             filter: job.filter,
             matrix: Some(spec.colour.matrix),
-            siting: ChromaSiting::Left,
+            // RGB outputs upsample the source's chroma the way swscale does (centred); YUV outputs
+            // keep the left siting H.264 and ProRes pictures are written with
+            siting: if fmt.is_yuv() { ChromaSiting::Left } else { ChromaSiting::Centre },
             out_range: Some(spec.colour.range),
             ..Default::default()
         });

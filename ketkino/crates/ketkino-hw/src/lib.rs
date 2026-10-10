@@ -6,8 +6,12 @@ mod annexb;
 #[cfg(all(target_os = "macos", feature = "wgpu"))]
 pub mod metal;
 #[cfg(target_os = "macos")]
+mod venc;
+#[cfg(target_os = "macos")]
 mod vt;
 
+#[cfg(target_os = "macos")]
+pub use venc::{EncodedPacket, HwRate, ParamSets, VtEncodeConfig, VtEncoder};
 #[cfg(target_os = "macos")]
 pub use vt::VtSurface;
 

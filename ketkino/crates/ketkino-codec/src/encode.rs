@@ -41,6 +41,9 @@ pub struct EncoderSettings {
     pub threads: usize,
     /// H.264 level times ten (41 = 4.1); `None`: the lowest that fits.
     pub level: Option<u8>,
+    /// Use the hardware encoder (VideoToolbox) where the codec has a software one too (H.264).
+    /// HEVC only has the hardware encoder.
+    pub hardware: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,7 +89,12 @@ pub trait Encoder: Send {
 /// Opens an encoder for `codec`.
 pub fn open_encoder(codec: &CodecId, spec: &StreamSpec, settings: &EncoderSettings) -> Result<Box<dyn Encoder>> {
     match (codec, spec) {
+        #[cfg(target_os = "macos")]
+        (CodecId::H264, StreamSpec::Video(v)) if settings.hardware => Ok(Box::new(HwVideoEncoder::new(ketkino_hw::HwCodec::H264, v, settings)?)),
+        #[cfg(target_os = "macos")]
+        (CodecId::Hevc, StreamSpec::Video(v)) => Ok(Box::new(HwVideoEncoder::new(ketkino_hw::HwCodec::Hevc, v, settings)?)),
         (CodecId::H264, StreamSpec::Video(v)) => Ok(Box::new(H264Encoder::new(v, settings)?)),
+        (CodecId::Png | CodecId::Tiff | CodecId::Dpx, StreamSpec::Video(v)) => Ok(Box::new(ImageEncoder::new(codec, v, settings)?)),
         (CodecId::ProRes, StreamSpec::Video(v)) => Ok(Box::new(ProResEncoder::new(v, settings)?)),
         (CodecId::Dnxhd, StreamSpec::Video(v)) => Ok(Box::new(DnxEncoder::new(v, settings)?)),
         (CodecId::Aac, StreamSpec::Audio(a)) => Ok(Box::new(AacEncoder::new(a, settings)?)),
@@ -654,6 +662,252 @@ impl Encoder for PcmEncoder {
         p.duration = Some(Timestamp::new(a.samples as i64, tb));
         p.keyframe = true;
         self.total += a.samples as u64;
+        self.out.push_back(p);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ------------------------------------------------------- VideoToolbox (hardware)
+
+/// H.264 and HEVC on the VideoToolbox hardware encoder. HEVC profile `main` (8 bit) or `main10`
+/// (10 bit, the default when the stream's transfer is PQ or HLG); `bframes > 0` allows frame
+/// reordering (VideoToolbox picks the structure). `RateControl::Quality(q)` is read on the H.264
+/// CRF scale (0 to 51, lower is better) and mapped to VideoToolbox's 0 to 1 quality.
+#[cfg(target_os = "macos")]
+pub struct HwVideoEncoder {
+    enc: ketkino_hw::VtEncoder,
+    codec: CodecId,
+    spec: VideoSpec,
+    format: PixelFormat,
+    next: i64,
+    out: VecDeque<Packet>,
+    first_dts: Option<i64>,
+    first_pts: Option<i64>,
+}
+
+#[cfg(target_os = "macos")]
+impl HwVideoEncoder {
+    pub fn new(codec: ketkino_hw::HwCodec, v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        use ketkino_hw::{HwCodec, HwRate, VtEncodeConfig};
+        if v.frame_rate.num <= 0 || v.frame_rate.den <= 0 {
+            return Err(Error::invalid("frame rate needed"));
+        }
+        let ten = match (codec, s.profile.as_deref()) {
+            (HwCodec::Hevc, Some("main10")) => true,
+            (HwCodec::Hevc, Some("main")) => false,
+            (HwCodec::Hevc, None) => matches!(v.colour.transfer, ketkino_core::TransferFunction::Pq | ketkino_core::TransferFunction::Hlg),
+            (HwCodec::Hevc, Some(p)) => return Err(Error::invalid(format!("unknown HEVC profile {p}"))),
+            (HwCodec::H264, _) => false,
+        };
+        let rate = match s.rate {
+            RateControl::Default => HwRate::Quality(0.6),
+            RateControl::Quality(q) => HwRate::Quality(1.0 - q / 51.0),
+            RateControl::Cbr { kbps } => HwRate::Cbr { kbps },
+            RateControl::Vbr { target_kbps, max_kbps } => HwRate::Vbr { target_kbps, max_kbps },
+        };
+        let enc = ketkino_hw::VtEncoder::new(VtEncodeConfig {
+            codec,
+            width: v.width,
+            height: v.height,
+            frame_rate: (v.frame_rate.num as u32, v.frame_rate.den as u32),
+            gop: s.gop,
+            bit_depth: if ten { 10 } else { 8 },
+            bframes: s.bframes > 0,
+            profile: if codec == HwCodec::H264 { s.profile.clone() } else { None },
+            rate,
+            colour: v.colour,
+        })?;
+        let codec_id = if codec == HwCodec::H264 { CodecId::H264 } else { CodecId::Hevc };
+        let format = if ten { PixelFormat::Yuv420p10 } else { PixelFormat::Yuv420p8 };
+        Ok(HwVideoEncoder { enc, codec: codec_id, spec: v.clone(), format, next: 0, out: VecDeque::new(), first_dts: None, first_pts: None })
+    }
+
+    fn queue(&mut self, packets: Vec<ketkino_hw::EncodedPacket>) {
+        let tb = frame_tb(&self.spec);
+        let den = self.spec.frame_rate.den.max(1);
+        for p in packets {
+            // the packet times are in 1/num s; the stream's time base is one frame (den/num s)
+            let (pts, dts) = (p.pts / den, p.dts / den);
+            self.first_dts.get_or_insert(dts);
+            self.first_pts.get_or_insert(pts);
+            let mut o = Packet::new(0, p.data);
+            o.pts = Some(Timestamp::new(pts, tb));
+            o.dts = Some(Timestamp::new(dts, tb));
+            o.duration = Some(Timestamp::new(1, tb));
+            o.keyframe = p.key;
+            self.out.push_back(o);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Encoder for HwVideoEncoder {
+    fn params(&self) -> StreamParams {
+        let tag = if self.codec == CodecId::H264 { "avc1" } else { "hvc1" };
+        let mut info = video_info(&self.spec, self.codec.clone(), Some(tag.into()), self.enc.extradata().unwrap_or_default());
+        info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
+        let start_offset = match (self.first_dts, self.first_pts) {
+            (Some(d), Some(p)) => (p - d).max(-d).max(0),
+            _ => 0,
+        };
+        StreamParams { info, start_offset }
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Video(self.format)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        let packets = match want_video(frame, self.format, (self.spec.width, self.spec.height))? {
+            Some(v) => {
+                self.next += 1;
+                self.enc.encode(v)?
+            }
+            None => self.enc.flush()?,
+        };
+        self.queue(packets);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ---------------------------------------------------------- stills (PNG, TIFF, DPX)
+
+/// One still-image file per frame (for numbered sequences). `profile` is the bit depth: `8` or
+/// `16` for PNG and TIFF (default 8), `10` or `16` for DPX (default 10). Input is full-range RGB.
+pub struct ImageEncoder {
+    codec: CodecId,
+    spec: VideoSpec,
+    bits: u8,
+    next: i64,
+    out: VecDeque<Packet>,
+}
+
+impl ImageEncoder {
+    pub fn new(codec: &CodecId, v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        let bits = match (codec, s.profile.as_deref()) {
+            (CodecId::Png | CodecId::Tiff, None | Some("8")) => 8,
+            (CodecId::Png | CodecId::Tiff, Some("16")) => 16,
+            (CodecId::Dpx, None | Some("10")) => 10,
+            (CodecId::Dpx, Some("16")) => 16,
+            (_, Some(p)) => return Err(Error::invalid(format!("unsupported bit depth {p} for {}", codec.name()))),
+            _ => return Err(Error::unsupported(format!("no still-image encoder for {}", codec.name()))),
+        };
+        Ok(ImageEncoder { codec: codec.clone(), spec: v.clone(), bits, next: 0, out: VecDeque::new() })
+    }
+
+    fn format(&self) -> PixelFormat {
+        if self.bits == 8 { PixelFormat::Rgb8 } else { PixelFormat::Rgb48 }
+    }
+}
+
+/// An uncompressed DPX file (SMPTE 268M v2.0, big endian, RGB, packed "method A" at 10 bits) from
+/// full-range 16-bit RGB samples.
+fn write_dpx(rgb16: &[u16], width: u32, height: u32, bits: u8, transfer: ketkino_core::TransferFunction, frame: i64, rate: Rational) -> Vec<u8> {
+    const HEADER: usize = 2048;
+    let words = if bits == 10 { (width as usize * height as usize).max(1) } else { 0 };
+    let data_len = if bits == 10 { words * 4 } else { rgb16.len() * 2 };
+    let mut f = vec![0u8; HEADER];
+    let put32 = |f: &mut Vec<u8>, o: usize, v: u32| f[o..o + 4].copy_from_slice(&v.to_be_bytes());
+    f[0..4].copy_from_slice(b"SDPX");
+    put32(&mut f, 4, HEADER as u32);
+    f[8..11].copy_from_slice(b"V2.");
+    f[11] = b'0';
+    put32(&mut f, 16, (HEADER + data_len) as u32);
+    put32(&mut f, 20, 1); // ditto key: new frame
+    put32(&mut f, 24, 1664);
+    put32(&mut f, 28, 384);
+    f[160..160 + 7].copy_from_slice(b"Ketkino");
+    put32(&mut f, 660, u32::MAX); // encryption key: not encrypted
+    f[768 + 2..768 + 4].copy_from_slice(&1u16.to_be_bytes()); // one image element
+    put32(&mut f, 772, width);
+    put32(&mut f, 776, height);
+    put32(&mut f, 780, 0); // unsigned data
+    put32(&mut f, 784, 0);
+    f[788..792].copy_from_slice(&0f32.to_be_bytes());
+    put32(&mut f, 792, if bits == 10 { 1023 } else { 65535 });
+    f[796..800].copy_from_slice(&(if bits == 10 { 1023f32 } else { 65535f32 }).to_be_bytes());
+    f[800] = 50; // RGB
+    let t = match transfer {
+        ketkino_core::TransferFunction::Linear => 2,
+        ketkino_core::TransferFunction::Unspecified => 4,
+        _ => 6,
+    };
+    f[801] = t;
+    f[802] = t;
+    f[803] = bits;
+    f[804..806].copy_from_slice(&(if bits == 10 { 1u16 } else { 0 }).to_be_bytes()); // packing: filled method A
+    put32(&mut f, 808, HEADER as u32);
+    // film header (at 1664): frame position and frame rate; TV header (at 1920): temporal sampling rate
+    put32(&mut f, 1664 + 48, frame.max(0) as u32);
+    let fps = if rate.den > 0 { rate.num as f32 / rate.den as f32 } else { 0.0 };
+    f[1664 + 60..1664 + 64].copy_from_slice(&fps.to_be_bytes());
+    f[1920 + 16..1920 + 20].copy_from_slice(&fps.to_be_bytes());
+    if bits == 10 {
+        f.reserve(data_len);
+        for px in rgb16.as_chunks::<3>().0 {
+            let q = |v: u16| ((u32::from(v) * 1023 + 32767) / 65535).min(1023);
+            f.extend_from_slice(&((q(px[0]) << 22) | (q(px[1]) << 12) | (q(px[2]) << 2)).to_be_bytes());
+        }
+    } else {
+        f.extend(rgb16.iter().flat_map(|v| v.to_be_bytes()));
+    }
+    f
+}
+
+impl Encoder for ImageEncoder {
+    fn params(&self) -> StreamParams {
+        let mut info = video_info(&self.spec, self.codec.clone(), None, Vec::new());
+        info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
+        StreamParams::new(info)
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Video(self.format())
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        let Some(v) = want_video(frame, self.format(), (self.spec.width, self.spec.height))? else { return Ok(()) };
+        let planes = v.cpu_planes().ok_or_else(|| Error::invalid("the encoder needs a CPU frame"))?;
+        let (w, h) = (v.width as usize, v.height as usize);
+        let bytes = if self.bits == 8 { 3 } else { 6 };
+        let plane = &planes.0[0];
+        let mut raw = Vec::with_capacity(w * h * bytes);
+        for y in 0..h {
+            raw.extend_from_slice(&plane.data[y * plane.stride..y * plane.stride + w * bytes]);
+        }
+        let data = match (&self.codec, self.bits) {
+            (CodecId::Dpx, bits) => {
+                let samples: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+                write_dpx(&samples, v.width, v.height, bits, self.spec.colour.transfer, self.next, self.spec.frame_rate)
+            }
+            (codec, bits) => {
+                let format = if matches!(codec, CodecId::Png) { image::ImageFormat::Png } else { image::ImageFormat::Tiff };
+                let img = if bits == 8 {
+                    image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(v.width, v.height, raw).ok_or_else(|| Error::invalid("bad RGB8 frame"))?)
+                } else {
+                    let samples: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+                    image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(v.width, v.height, samples).ok_or_else(|| Error::invalid("bad RGB16 frame"))?)
+                };
+                let mut out = std::io::Cursor::new(Vec::new());
+                img.write_to(&mut out, format).map_err(|e| Error::Invalid(format!("{} encode: {e}", codec.name())))?;
+                out.into_inner()
+            }
+        };
+        let tb = frame_tb(&self.spec);
+        let mut p = Packet::new(0, data);
+        p.pts = Some(Timestamp::new(self.next, tb));
+        p.dts = p.pts;
+        p.duration = Some(Timestamp::new(1, tb));
+        p.keyframe = true;
+        self.next += 1;
         self.out.push_back(p);
         Ok(())
     }

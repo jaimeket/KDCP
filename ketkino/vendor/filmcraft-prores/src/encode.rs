@@ -207,15 +207,18 @@ const AC_ROUND: f32 = 0.45;
 
 fn quantise(coeffs: &[[f32; 64]], qmat_inv: &[f32; 64], out: &mut Vec<[i32; 64]>) {
     out.clear();
+    out.reserve(coeffs.len());
     for c in coeffs {
         let mut l = [0i32; 64];
-        let dc = c[0] * qmat_inv[0];
-        l[0] = dc.round() as i32;
-        for i in 1..64 {
+        // branch-free so the loop vectorises: magnitude, then the sign back by two's complement
+        for i in 0..64 {
             let v = c[i] * qmat_inv[i];
             let a = (v.abs() + AC_ROUND) as i32;
-            l[i] = if v < 0.0 { -a } else { a };
+            let neg = (v < 0.0) as i32;
+            l[i] = (a ^ -neg) + neg;
         }
+        // DC rounds to nearest
+        l[0] = (c[0] * qmat_inv[0]).round() as i32;
         out.push(l);
     }
 }
@@ -295,7 +298,7 @@ fn par_map<T: Sync, R: Send>(threads: bool, items: &[T], f: impl Fn(&T) -> R + S
     #[cfg(feature = "threads")]
     if threads {
         use rayon::prelude::*;
-        return items.par_iter().map(f).collect();
+        return items.par_iter().with_min_len(4).map(f).collect();
     }
     let _ = threads;
     items.iter().map(f).collect()
@@ -356,29 +359,47 @@ fn choose_quantisers(slices: &[SliceData], src: &Source, total_mbs: usize, threa
     let bits_at = |q: u8| -> Vec<u64> { par_map(threads, slices, |sd| slice_bits(sd, q)) };
     let sum = |v: &[u64]| v.iter().sum::<u64>();
 
-    let mut best = bits_at(Q_MIN);
-    let mut qg = Q_MIN;
-    if sum(&best) > budget {
-        let (mut lo, mut hi) = (Q_MIN + 1, Q_MAX);
-        let mut hi_bits = None;
+    // Find the quantiser on every 7th slice first (a probe costs a seventh), then confirm on the
+    // whole frame. Slice sizes fall with the quantiser, so the confirmation walks from the
+    // estimate to the smallest quantiser that fits: the same answer as a search over all slices.
+    const PROBE_STEP: usize = 7;
+    let mut qg = if n >= 8 * PROBE_STEP {
+        let probe: Vec<&SliceData> = slices.iter().step_by(PROBE_STEP).collect();
+        let scaled_budget = (budget as u128 * probe.len() as u128 / n as u128) as u64;
+        let probe_fits = |q: u8| par_map(threads, &probe, |sd| slice_bits(sd, q)).iter().sum::<u64>() <= scaled_budget;
+        let (mut lo, mut hi) = (Q_MIN, Q_MAX);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let v = bits_at(mid);
-            if sum(&v) <= budget {
+            if probe_fits(mid) {
                 hi = mid;
-                hi_bits = Some(v);
             } else {
                 lo = mid + 1;
             }
         }
-        qg = lo;
-        best = hi_bits.unwrap_or_else(|| bits_at(qg));
+        lo
+    } else {
+        Q_MIN
+    };
+    let mut best = bits_at(qg);
+    while sum(&best) > budget && qg < Q_MAX {
+        qg += 1;
+        best = bits_at(qg);
+    }
+    let mut finer = None;
+    while qg > Q_MIN {
+        let f = bits_at(qg - 1);
+        if sum(&f) <= budget {
+            qg -= 1;
+            best = f;
+        } else {
+            finer = Some(f);
+            break;
+        }
     }
     let mut qs = vec![qg; n];
     let mut cur = best;
     let total = sum(&cur);
-    if qg > Q_MIN && total < budget {
-        let finer = bits_at(qg - 1);
+    if let Some(finer) = finer.filter(|_| total < budget) {
         let mut left = budget - total;
         for i in 0..n {
             let d = finer[i].saturating_sub(cur[i]);

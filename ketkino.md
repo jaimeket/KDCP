@@ -380,24 +380,25 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - DCPs from both backends pass all three oracles;
   - the Editor preview of a 4K H.264 source runs at ≥ 48 fps.
 
-### Phase K4 — Encode and mux (≈2–3 weeks)
-- [ ] `Encoder` adapters:
-  - H.264 (`h264enc` and VideoToolbox);
-  - HEVC 8/10-bit with HDR10/HLG metadata (VideoToolbox);
-  - ProRes (software, plus VideoToolbox where available) and DNxHR;
-  - AAC-LC and PCM;
-  - image sequences;
-  - JPEG2000 (via `kdcp-j2k`, behind a feature).
-- [ ] `Muxer`s for MP4, MOV, MKV, MXF OP1a and WAV/BWF:
-  - correct `colr`/`mdcv`/`clli`, timecode tracks, `edts` for encoder delay;
-  - fast start (moov first);
-  - interleaving by time.
-- [ ] Rate control presets (CRF/quality, CBR, VBR 2-pass where supported) and the encoder
-      settings the encoder app needs (profile/level, GOP, B-frames, colour tags).
-- **Acceptance:**
-  - every output plays in QuickTime Player and is read identically by ffprobe and MediaInfo;
-  - round-trip PSNR meets per-preset floors;
-  - the §6 encode targets are met.
+### Phase K4 — Encode and mux (≈2–3 weeks) — closed 2026-10-10 with the exceptions below
+- [x] `Encoder` adapters:
+  - [x] H.264 (`h264enc` software, VideoToolbox hardware, 8-bit, optional B-frames);
+  - [x] HEVC 8/10-bit with HDR10/HLG metadata (VideoToolbox; `mdcv`/`clli` verified by ffprobe,
+        MediaInfo and AVFoundation);
+  - [x] ProRes (software) and DNxHR; [ ] ProRes on the hardware engine (not on this M1);
+  - [x] AAC-LC and PCM;
+  - [x] image sequences (PNG 8/16, TIFF 8/16, DPX 10/16 bit);
+  - **JPEG2000: out of Ketkino's scope.** It stays in the KDCP engine (`kdcp-j2k`), which is
+    faster and is where it will be improved (§11).
+- [x] `Muxer`s for MP4, MOV, MKV, MXF OP1a (ProRes/DNxHR + PCM) and WAV/BWF, plus image sequences:
+  - [x] `colr`/`mdcv`/`clli`, timecode tracks, `edts` for encoder delay, fast start, interleaving
+        by time; [ ] MKV colour metadata (the vendored writer has none).
+- [~] Rate control and settings: CRF/quality, CBR and VBR (hardware and software where the
+      encoder has them), profile/level, GOP, B-frames, colour tags. **Not done:** 2-pass (neither
+      encoder supports it), named presets (they are K5's TOML presets).
+- **Acceptance:** every output plays in AVFoundation (QuickTime's engine) except DNxHR, which
+  macOS cannot decode; ffprobe and MediaInfo read them identically; round-trip PSNR floors are
+  tests. **§6 encode targets are not all met** (log 2026-10-10, K4).
 
 ### Phase K5 — Pipeline, filters, presets, CLI (≈2 weeks)
 - [ ] `ketkino-filter`: crop, scale, pad, fps conversion (drop/duplicate, and blend later),
@@ -462,6 +463,9 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 | 2026-10-10 | FilmCraft codec/container crates are **vendored**, with adapters around them | Unpublished upstream; we need to change threading/SIMD; keeps a sync path |
 | 2026-10-10 | No Symphonia (MPL-2.0); MP3/FLAC from MIT/Apache crates or clean-room code | §3 allows only MIT/Apache/BSD/ISC/Zlib third-party crates |
 | 2026-10-10 | Hardware first, software always available | Base M1 lacks ProRes/AV1 engines; correctness must not depend on the chip |
+| 2026-10-10 | **JPEG2000 stays in KDCP** (`kdcp-j2k`), not in Ketkino | It is faster there and will be improved there; Ketkino covers every other format, and no Ketkino crate depends on KDCP |
+| 2026-10-10 | Muxer protocol: `StreamParams.start_offset` and `Muxer::set_duration` carry encoder delay into edit lists; vendored `filmcraft-isobmff` gets `set_edits`, `filmcraft-matroska` negative block times, `filmcraft-prores` a cheaper rate-control search | AAC priming and B-frame delay must not show in players; ProRes encode was 14 fps |
+| 2026-10-10 | HEVC is hardware-only; H.264 uses VideoToolbox only with `EncoderSettings.hardware` | No software HEVC encoder exists; a predictable choice beats a silent switch between two quality scales |
 
 ---
 
@@ -696,3 +700,23 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
     those stages to the GPU is the remaining step if the Editor's frame time ever needs it (it is
     now 5.5 ms of decode and conversion at 4K). The Player and Batch modes use the same decode path
     and weren't measured separately.
+- 2026-10-10 — **K4 done, with exceptions.** Muxers (MP4, MOV, MKV, WAV, MXF OP1a, image sequences),
+  encoders (H.264 software and VideoToolbox, HEVC 8/10-bit VideoToolbox with HDR10, ProRes, DNxHR,
+  AAC, PCM, PNG/TIFF/DPX) and `ketkino transcode`. JPEG2000 is left to KDCP by decision (§11).
+  - **Checks:** ffprobe, ffmpeg decode and MediaInfo for every codec/container; AVFoundation
+    (`crates/ketkino-cli/tests/quicktime.rs`) plays all outputs, with duration exact and colour tags
+    and `mdcv`/`clli` present; DNxHR is unplayable there because macOS has no decoder. PSNR vs source:
+    ProRes HQ luma 81.9 dB, DNxHR HQ luma 64.6 dB, H.264 CRF 18 41.7 dB, VideoToolbox H.264 12 Mbit/s
+    41.1 dB, AAC 192 kbit/s 37.1 dB; PNG 83 dB, TIFF16 52 dB, DPX10 53 dB (as 8-bit RGB).
+  - **Encode speed on this M1 (encoder alone, `tests/encode_bench.rs`):**
+    - H.264 1080p VideoToolbox **180 fps** (target 200): not reachable here. 1, 2 and 4 parallel
+      sessions give 159/177/179 fps in total, so the single media engine is the limit.
+    - HEVC 10-bit 4K VideoToolbox **50–60 fps** (target 60; noisy between runs).
+    - ProRes 422 HQ 1080p software **14 → 48–50 fps** (target 60), after cutting the rate-control
+      search (probe on every 7th slice, confirm on the whole frame: same result, ~3 full passes
+      instead of ~9). Frame batching gave nothing.
+    - H.264 1080p software **37 fps "speed"**, 23 "balanced", 17 "quality" (target 60): not done.
+    - DNxHR HQ 1080p 43 fps (no target).
+  - **Open:** software H.264 and ProRes speed, MKV colour metadata, 2-pass, ProRes on hardware
+    (Pro/Max chips). The 200 fps hardware target should be restated per chip (§6) once measured on
+    one with more media engines.

@@ -5,9 +5,10 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: ketkino probe [--json] <file>
        ketkino decode <file> [--stream N] [--hw auto|off|required] [-o out.raw]
-       ketkino transcode <in> <out> [--vcodec h264|prores|dnxhr|none] [--acodec aac|pcm16|pcm24|pcm32|none]
+       ketkino transcode <in> <out> [--vcodec h264|hevc|prores|dnxhr|png|tiff|dpx|none] [--acodec aac|pcm16|pcm24|pcm32|none]
                          [--profile P] [--crf Q | --bitrate KBPS] [--size WxH] [--gop N] [--bframes N] [--fps N/D]
-                         [--frames N] [--faststart]";
+                         [--frames N] [--faststart] [--hardware] [--vbr TARGET_KBPS:MAX_KBPS]
+                         [--hdr pq|hlg]   (tags BT.2020 and the transfer; no tone mapping)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -100,6 +101,25 @@ fn transcode(args: &[String]) -> ExitCode {
             "--bframes" => settings.bframes = val().parse().unwrap_or(2),
             "--frames" => job.max_frames = val().parse().ok(),
             "--faststart" => job.mux.faststart = true,
+            "--hardware" => settings.hardware = true,
+            "--vbr" => {
+                let v = val();
+                if let Some((t, m)) = v.split_once(':').and_then(|(t, m)| Some((t.parse().ok()?, m.parse().ok()?))) {
+                    settings.rate = RateControl::Vbr { target_kbps: t, max_kbps: m };
+                }
+            }
+            "--hdr" => {
+                use ketkino_core::{ColourInfo, ColourMatrix, ColourPrimaries, ColourRange, TransferFunction};
+                let transfer = if val() == "hlg" { TransferFunction::Hlg } else { TransferFunction::Pq };
+                job.colour = Some(ColourInfo {
+                    primaries: ColourPrimaries::Bt2020,
+                    transfer,
+                    matrix: ColourMatrix::Bt2020Ncl,
+                    range: ColourRange::Limited,
+                    mastering: None,
+                    max_cll: None,
+                });
+            }
             "--size" => {
                 let v = val();
                 job.size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
@@ -127,6 +147,10 @@ fn transcode(args: &[String]) -> ExitCode {
         .map(|v| match v {
             "prores" => CodecId::ProRes,
             "dnxhr" | "dnxhd" => CodecId::Dnxhd,
+            "hevc" | "h265" => CodecId::Hevc,
+            "png" => CodecId::Png,
+            "tiff" => CodecId::Tiff,
+            "dpx" => CodecId::Dpx,
             _ => CodecId::H264,
         })
         .map(|c| (c, settings.clone()));

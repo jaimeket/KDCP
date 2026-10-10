@@ -166,6 +166,28 @@ pub fn psnr_u16(a: &[u16], b: &[u16], peak: u32) -> f64 {
 }
 
 /// The corpus directory (`KETKINO_CORPUS`, else `~/.local/kdcp-tools/ketkino-corpus`).
+/// What AVFoundation (the engine of QuickTime Player) says about each file: one line per file,
+/// `name: playable=true duration=2.000 tracks=[vide:avc1 prim=... trc=..., soun:aac ]`. macOS only:
+/// `None` elsewhere or without `swiftc`. The helper is compiled once into the temp directory.
+pub fn avfoundation_probe(files: &[&Path]) -> Option<Vec<String>> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let bin = std::env::temp_dir().join("ketkino-avprobe");
+    if !bin.exists() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/avprobe.swift");
+        let tmp = bin.with_extension(format!("{}", std::process::id()));
+        let ok = Command::new("swiftc").arg("-O").arg(&src).arg("-o").arg(&tmp).status().ok()?.success();
+        if !ok {
+            return None;
+        }
+        // another test process may have won the race; either binary is the same
+        std::fs::rename(&tmp, &bin).ok()?;
+    }
+    let out = Command::new(&bin).args(files).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
 pub fn corpus_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("KETKINO_CORPUS") {
         return PathBuf::from(p);
