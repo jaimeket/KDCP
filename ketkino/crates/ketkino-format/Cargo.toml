@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 ketkino-core = { path = "../ketkino-core" }
 filmcraft-isobmff = { workspace = true }
+filmcraft-matroska = { workspace = true }
 filmcraft-h264 = { workspace = true }
 filmcraft-hevc = { workspace = true }
 

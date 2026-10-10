@@ -449,6 +449,7 @@ dependencies = [
  "filmcraft-h264",
  "filmcraft-hevc",
  "filmcraft-isobmff",
+ "filmcraft-matroska",
  "ketkino-core",
  "ketkino-testkit",
  "serde_json",

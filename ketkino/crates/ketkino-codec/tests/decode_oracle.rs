@@ -131,3 +131,8 @@ fn wav_pcm24_5_1_is_bit_exact() {
     assert_eq!(ours.len(), theirs.len());
     assert!(ours == theirs, "{name}: samples differ");
 }
+
+#[test]
+fn mkv_h264_with_b_frames_is_bit_exact() {
+    expect_bit_exact("gen/h264_aac.mkv", "yuv420p");
+}

@@ -3,6 +3,7 @@
 //! [`open`] sniffs the bytes (never the extension) and returns a [`Demuxer`].
 
 mod annexb;
+mod mkv;
 mod mp4;
 mod probe;
 mod wav;
@@ -89,6 +90,7 @@ pub trait Demuxer: Send {
 pub fn open(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
     match sniff(source.as_ref())? {
         ContainerKind::Mp4 | ContainerKind::Mov => Ok(Box::new(mp4::Mp4Demuxer::open(source)?)),
+        ContainerKind::Matroska | ContainerKind::WebM => Ok(Box::new(mkv::MkvDemuxer::open(source)?)),
         ContainerKind::Wav => Ok(Box::new(wav::WavDemuxer::open(source)?)),
         ContainerKind::AnnexB => Ok(Box::new(annexb::AnnexBDemuxer::open(source)?)),
         other => Err(ketkino_core::Error::unsupported(format!("{} demuxing isn't implemented yet", other.name()))),

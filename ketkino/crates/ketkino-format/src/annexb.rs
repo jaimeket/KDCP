@@ -93,8 +93,7 @@ impl Splitter {
         }
         let mut au: Vec<u8> = Vec::new();
         let mut has_vcl = false;
-        loop {
-            let Some(nal) = self.held.take().map_or_else(|| self.next_nal(), |n| Ok(Some(n)))? else { break };
+        while let Some(nal) = self.held.take().map_or_else(|| self.next_nal(), |n| Ok(Some(n)))? {
             let (starts_au, is_vcl) = classify(self.codec, &nal);
             if starts_au && has_vcl {
                 self.held = Some(nal);
