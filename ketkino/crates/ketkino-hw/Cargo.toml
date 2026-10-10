@@ -20,6 +20,7 @@ type_complexity = "allow"
 undocumented_unsafe_blocks = "deny"
 
 [dependencies]
+libc = "0.2"
 ketkino-core = { path = "../ketkino-core" }
 filmcraft-isobmff = { workspace = true }
 log = { workspace = true }

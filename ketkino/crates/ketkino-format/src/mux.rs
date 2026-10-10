@@ -12,7 +12,7 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// A stream to write: what the demuxers and encoders already describe, plus what only a muxer needs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StreamParams {
     pub info: StreamInfo,
     /// Time before the first presented sample that the container must skip, in `info.time_base`
@@ -138,7 +138,7 @@ impl Mp4Muxer {
         let mut wo = iso::WriterOptions::new(brand);
         wo.metadata = self.opts.metadata.iter().map(|(k, v)| (tag_key(k), v.clone())).collect();
         let mut w = iso::Mp4Writer::new(file, wo).map_err(map_iso)?;
-        for (i, sp) in self.streams.iter().enumerate() {
+        for sp in self.streams.iter() {
             let tb = sp.info.time_base;
             let timescale = match sp.info.kind {
                 // PCM must have one tick per sample frame.
@@ -160,7 +160,7 @@ impl Mp4Muxer {
             {
                 w.add_timecode_track(track, cfgtc, start).map_err(map_iso)?;
             }
-            self.tracks.push(Mp4Track { index: i, timescale, time_base: tb, kind: sp.info.kind, pcm });
+            self.tracks.push(Mp4Track { index: track, timescale, time_base: tb, kind: sp.info.kind, pcm });
         }
         self.writer = Some(w);
         Ok(())

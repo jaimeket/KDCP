@@ -400,23 +400,34 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   macOS cannot decode; ffprobe and MediaInfo read them identically; round-trip PSNR floors are
   tests. **§6 encode targets are not all met** (log 2026-10-10, K4).
 
-### Phase K5 — Pipeline, filters, presets, CLI (≈2 weeks)
-- [ ] `ketkino-filter`: crop, scale, pad, fps conversion (drop/duplicate, and blend later),
-      deinterlace (yadif-class, written clean-room), colour transform and tone map (PQ/HLG → SDR),
-      overlay/burn-in, and audio resample/remix/loudnorm.
-- [ ] `ketkino-pipeline`:
-  - a job graph with bounded queues;
-  - frames move CPU↔GPU only when a stage needs it;
-  - parallel jobs under a CPU/GPU/memory budget;
-  - progress (fps, ETA), cancel, and resumable segment encodes for long files.
-- [ ] Presets as TOML (H.264 1080p web, HEVC 4K HDR, ProRes 422 HQ master, DNxHR HQX, …) and
-      `ketkino transcode`.
-- [ ] A batch queue API (add many inputs × presets, watch folder hooks), which is the engine half
-      of the future encoder app.
+### Phase K5 — Pipeline, filters, presets, CLI (≈2 weeks) — closed 2026-10-10 with the exceptions below
+- [~] `ketkino-filter`: *(see `ketkino/docs/pipeline.md`)*
+  - [x] crop, scale, pad, and fit to a box (letterbox or fill, pixel aspect ratio respected);
+  - [x] fps conversion (drop/duplicate; [ ] blend), snapping a hair-off rate (24.0000002) to the standard one;
+  - [x] deinterlace (yadif-class, clean-room), frame and field modes;
+  - [x] tone map PQ/HLG → BT.709 SDR; [ ] the general colour transform (other primaries and
+        transfers: only the tags, `--hdr`, and the YUV matrix and range change);
+  - [x] burn-in of text ([ ] image overlay);
+  - [x] audio resample, remix (mono to 7.1) and loudness (BS.1770-4 + R128 gating, true peak) as a
+        two-pass constant gain; [ ] dynamic loudnorm.
+- [~] `ketkino-pipeline`:
+  - [x] a job as a value, run by a decode thread, a thread per stream and a writer, joined by
+        bounded queues (memory measured flat); several outputs from one decode;
+  - [ ] frames move CPU↔GPU only when a stage needs it: **not done**. The pipeline decodes to CPU
+        and filters and converts there; `ketkino-gpu` isn't in it yet (§11);
+  - [x] parallel jobs under a CPU / hardware-session / memory budget (`Batch`);
+  - [x] progress (frames, fps, fraction, ETA), cancel (also Ctrl-C), resumable segment encodes.
+- [x] Presets as TOML (10 built in, any folder of `.toml` files, typos are errors) and
+      `ketkino transcode --preset`.
+- [x] A batch queue API (`Batch`: inputs × presets, events, pause, cancel) and `WatchFolder`
+      (files that stopped growing become jobs) with `ketkino batch` and `ketkino watch`.
 - **Acceptance:**
-  - a 2-hour 4K HEVC source transcodes to ProRes 422 HQ and H.264 1080p at once, with bounded
-    memory, correct A/V sync and correct timecode;
-  - cancel and resume work.
+  - [~] a 2-hour 4K HEVC source to ProRes 422 HQ and H.264 1080p at once, bounded memory, A/V sync,
+        timecode: **run on 10, 20 and 40 s synthetic sources, not 2 hours.** From one decode:
+        16 fps (the software ProRes 4K encoder is the limit; 2 hours would take about 3), memory
+        flat (1140 MB at 10 s, 1237 MB at 40 s), picture/sound within 10/30 ms, timecode kept;
+  - [x] cancel and resume work: tested on ProRes (the resumed file is byte-identical to a
+        one-pass file) and H.264 (joins at key frames), small and 4K.
 
 ### Phase K6 — Remove FFmpeg from KDCP (≈3 days)
 - [ ] `kdcp-export` on Ketkino.
@@ -466,6 +477,15 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 | 2026-10-10 | **JPEG2000 stays in KDCP** (`kdcp-j2k`), not in Ketkino | It is faster there and will be improved there; Ketkino covers every other format, and no Ketkino crate depends on KDCP |
 | 2026-10-10 | Muxer protocol: `StreamParams.start_offset` and `Muxer::set_duration` carry encoder delay into edit lists; vendored `filmcraft-isobmff` gets `set_edits`, `filmcraft-matroska` negative block times, `filmcraft-prores` a cheaper rate-control search | AAC priming and B-frame delay must not show in players; ProRes encode was 14 fps |
 | 2026-10-10 | HEVC is hardware-only; H.264 uses VideoToolbox only with `EncoderSettings.hardware` | No software HEVC encoder exists; a predictable choice beats a silent switch between two quality scales |
+| 2026-10-10 | The pipeline is a fixed shape (decode thread → stage thread per stream → writer thread) with `sync_channel` queues, not a general graph | Bounded memory and plain code first; a graph is worth it when a second topology is needed. One decode can feed several outputs |
+| 2026-10-10 | The writer releases a packet when no running lane can still produce an earlier one (the least recent decode time among live lanes) | Interleaving by time is right whatever the encoders' delays; the old fixed 2 s window was a guess |
+| 2026-10-10 | Resume = independent video segments kept as part files in `OUT.ketkino-parts/`, joined without re-encoding; audio encoded first in one piece | Encoders can't checkpoint. Segments start on key frames and a fresh encoder, so rate control restarts (a small seam; none for ProRes). One audio piece avoids AAC priming at every seam |
+| 2026-10-10 | Part files use our own packet format (`KKPT1`, trailer with the stream parameters), written to a temporary name and renamed | Exact timestamps and extradata survive; a half-written part is never taken for a finished one |
+| 2026-10-10 | The deinterlacer is written from the idea of yadif, not from its code | yadif is GPL; Ketkino is MIT and no GPL code was read or translated |
+| 2026-10-10 | Loudness normalisation is a constant gain from a first measuring pass, limited by the true peak | Predictable and transparent; the dynamic filters of other tools alter the sound. Dynamic loudnorm can come later |
+| 2026-10-10 | Tone mapping: luminance shoulder in linear light with 203 cd/m² as white, not a per-channel curve | Colours keep their ratios; simple and stable. No gamut mapping beyond the primaries matrix and a clip |
+| 2026-10-10 | Pipeline on the CPU path; GPU stages left out of K5 | Software ProRes and the media engines are the limits (16 fps for 4K ProRes HQ); the GPU path matters once a GPU-side encoder input exists. Decide with K7 data |
+| 2026-10-10 | The Ctrl-C handler lives in `ketkino-hw` (the only crate with `unsafe`) | Keeps the "unsafe only here" rule; the CLI just reads a flag |
 
 ---
 
@@ -720,3 +740,39 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - **Open:** software H.264 and ProRes speed, MKV colour metadata, 2-pass, ProRes on hardware
     (Pro/Max chips). The 200 fps hardware target should be restated per chip (§6) once measured on
     one with more media engines.
+- 2026-10-10 — **K5 done, with exceptions.** New crates `ketkino-filter` and `ketkino-pipeline`;
+  `ketkino transcode` now runs on the pipeline, and `ketkino presets`, `batch` and `watch` exist.
+  Details and measurements: `ketkino/docs/pipeline.md`.
+  - **Filters:** crop, pad, scale, fit (letterbox/fill), frame rate (drop/duplicate), deinterlace,
+    PQ/HLG → SDR tone map, text burn-in; audio resample, remix, gain, loudness measurement and
+    normalisation. 39 unit tests, among them: the resampler keeps a tone to 2e-3 and rejects what
+    is above the new Nyquist; loudness reads a 997 Hz full-scale stereo sine as 0 LUFS and agrees
+    at 22.05 to 96 kHz; the deinterlacer cuts the error against the true picture to a third; a
+    segment of the frame-rate conversion equals the same frames of the whole.
+  - **Pipeline:** decode thread, one thread per encoded stream and a writer, bounded queues;
+    several outputs from one decode (`transcode_multi`); progress (frames, fps, fraction, ETA),
+    cancel and Ctrl-C; sound lined up with the first picture; timecode kept and re-expressed in the
+    output frame rate (drop-frame included); output deleted on failure or cancel.
+  - **Resume:** video in segments kept as part files, sound in one piece, joined without
+    encoding. ProRes resumed is byte-identical to one pass; H.264 segments start on key frames.
+  - **Presets:** 10 built in (H.264 web 1080p/720p, SDR from HDR, HEVC 4K HDR, ProRes HQ master and
+    proxy, DNxHR HQX, broadcast R128, burn-in review, PNG sequence), TOML from any folder.
+  - **Batch:** `Batch` (inputs × presets, a cost budget of cores, hardware sessions and memory,
+    events, pause, cancel) and `WatchFolder`.
+  - **Bugs found on the way:** (1) K4's MP4 muxer wrote audio into the timecode track whenever a
+    video with a start timecode came before audio (track index was the stream index; fixed);
+    (2) a Matroska source's rate of 24.0000002 fps became a 1/500000000 time base in the output
+    (rates within 0.05% of a standard one now snap to it); (3) `--frames` let the sound run past the
+    last picture by the queue's length (now cut exactly at the picture's end).
+  - **Measured (4K 24 fps HEVC with sound and timecode, ProRes 422 HQ 4K and H.264 1080p from one
+    decode):** 16.1 fps at 10 s and 16.5 fps at 40 s; memory 1140 → 1131 MB (halves of the 10 s run)
+    and 1237 → 1181 MB (40 s): flat. Picture/sound durations within 10/30 ms of the source.
+    Cancel at 50% and resume on the 20 s source: 2 segments reused, 3 encoded, same frames,
+    duration and timecode.
+  - **Not done:** the 2-hour run (done on 10 to 40 s; it would take about 3 hours at 16 fps);
+    GPU stages in the pipeline (§11); frame blending; image overlay; the general colour transform;
+    dynamic loudnorm; segments for several outputs at once; MKV colour metadata, 2-pass and
+    hardware ProRes from K4 are still open.
+  - **Checks:** `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and
+    `cargo test --workspace` (761 passed, 33 ignored, among them the long acceptance runs, which
+    are run with `--ignored`). KDCP's code was not touched; its `Cargo.lock` gained `serde` and `libc` (new Ketkino dependencies), and `kdcp-media` builds and passes its tests.

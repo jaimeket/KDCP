@@ -36,7 +36,7 @@ pub enum SeekMode {
     Exact,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
@@ -51,14 +51,14 @@ pub struct VideoInfo {
     pub rotation: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioInfo {
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: Option<u16>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamInfo {
     pub index: usize,
     pub kind: StreamKind,

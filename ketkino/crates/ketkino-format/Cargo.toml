@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+serde = { workspace = true }
 ketkino-core = { path = "../ketkino-core" }
 filmcraft-isobmff = { workspace = true }
 filmcraft-bitstream = { workspace = true }

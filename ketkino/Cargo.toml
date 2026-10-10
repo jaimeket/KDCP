@@ -53,6 +53,7 @@ log = "0.4"
 rayon = "1"
 proptest = "1"
 roxmltree = "0.21"
+toml = "1"
 
 [workspace.lints.rust]
 # Only ketkino-hw may allow unsafe, per module (FFI to VideoToolbox / IOSurface).

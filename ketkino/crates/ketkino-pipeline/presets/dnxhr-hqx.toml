@@ -1,0 +1,11 @@
+name = "dnxhr-hqx"
+description = "DNxHR HQX (10-bit 4:2:2) in MXF OP1a, PCM 24-bit: broadcast and Avid workflows"
+extension = "mxf"
+
+[video]
+codec = "dnxhr"
+profile = "hqx"
+
+[audio]
+codec = "pcm24"
+sample_rate = 48000

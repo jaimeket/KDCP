@@ -3241,6 +3241,7 @@ dependencies = [
  "filmcraft-opus",
  "image",
  "ketkino-core",
+ "serde",
 ]
 
 [[package]]
@@ -3263,6 +3264,7 @@ version = "0.1.0"
 dependencies = [
  "filmcraft-isobmff",
  "ketkino-core",
+ "libc",
  "log",
  "objc2 0.6.5",
  "objc2-core-foundation",

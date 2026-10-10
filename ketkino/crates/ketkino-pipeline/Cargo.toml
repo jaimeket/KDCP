@@ -1,0 +1,24 @@
+[package]
+name = "ketkino-pipeline"
+description = "Ketkino pipeline: transcode jobs, presets, bounded-queue stages, progress and cancel, resumable encodes, batch queue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ketkino-core = { path = "../ketkino-core" }
+ketkino-format = { path = "../ketkino-format" }
+ketkino-codec = { path = "../ketkino-codec" }
+ketkino-scale = { path = "../ketkino-scale" }
+ketkino-filter = { path = "../ketkino-filter" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+ketkino-testkit = { path = "../ketkino-testkit" }

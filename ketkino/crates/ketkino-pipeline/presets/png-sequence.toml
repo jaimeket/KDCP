@@ -1,0 +1,6 @@
+name = "png-sequence"
+description = "A numbered PNG sequence (name_00001.png, ...), 8-bit; no audio"
+extension = "png"
+
+[video]
+codec = "png"

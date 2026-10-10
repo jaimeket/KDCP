@@ -1,0 +1,29 @@
+name = "broadcast-r128"
+description = "H.264 1080p at 25 fps, deinterlaced, loudness set to -23 LUFS (EBU R128), AAC in MP4"
+extension = "mp4"
+faststart = true
+
+[video]
+codec = "h264"
+profile = "high"
+crf = 18.0
+gop = 50
+bframes = 2
+size = [1920, 1080]
+fit = "letterbox"
+fps = "25"
+
+[[video.filter]]
+type = "deinterlace"
+mode = "frame"
+
+[audio]
+codec = "aac"
+bitrate_kbps = 256
+channels = 2
+sample_rate = 48000
+
+[[audio.filter]]
+type = "loudnorm"
+target_lufs = -23.0
+true_peak_db = -1.0

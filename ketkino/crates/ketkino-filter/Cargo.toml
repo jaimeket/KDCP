@@ -1,0 +1,17 @@
+[package]
+name = "ketkino-filter"
+description = "Ketkino filters: crop, pad, scale, frame rate, deinterlace, tone mapping, burn-in; audio resample, remix, loudness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ketkino-core = { path = "../ketkino-core" }
+ketkino-scale = { path = "../ketkino-scale" }
+rayon = { workspace = true }
+
+[dev-dependencies]

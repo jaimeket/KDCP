@@ -21,6 +21,9 @@ ketkino-core = { path = "../ketkino-core" }
 ketkino-format = { path = "../ketkino-format" }
 ketkino-codec = { path = "../ketkino-codec" }
 ketkino-scale = { path = "../ketkino-scale" }
+ketkino-filter = { path = "../ketkino-filter" }
+ketkino-pipeline = { path = "../ketkino-pipeline" }
+ketkino-hw = { path = "../ketkino-hw", default-features = false }
 serde_json = { workspace = true }
 
 [dev-dependencies]

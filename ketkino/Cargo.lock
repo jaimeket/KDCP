@@ -736,7 +736,10 @@ version = "0.1.0"
 dependencies = [
  "ketkino-codec",
  "ketkino-core",
+ "ketkino-filter",
  "ketkino-format",
+ "ketkino-hw",
+ "ketkino-pipeline",
  "ketkino-scale",
  "ketkino-testkit",
  "serde_json",
@@ -778,6 +781,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ketkino-filter"
+version = "0.1.0"
+dependencies = [
+ "ketkino-core",
+ "ketkino-scale",
+ "rayon",
+]
+
+[[package]]
 name = "ketkino-format"
 version = "0.1.0"
 dependencies = [
@@ -795,6 +807,7 @@ dependencies = [
  "image",
  "ketkino-core",
  "ketkino-testkit",
+ "serde",
  "serde_json",
 ]
 
@@ -821,6 +834,7 @@ version = "0.1.0"
 dependencies = [
  "filmcraft-isobmff",
  "ketkino-core",
+ "libc",
  "log",
  "objc2",
  "objc2-core-foundation",
@@ -829,6 +843,22 @@ dependencies = [
  "objc2-metal",
  "objc2-video-toolbox",
  "wgpu",
+]
+
+[[package]]
+name = "ketkino-pipeline"
+version = "0.1.0"
+dependencies = [
+ "ketkino-codec",
+ "ketkino-core",
+ "ketkino-filter",
+ "ketkino-format",
+ "ketkino-scale",
+ "ketkino-testkit",
+ "log",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

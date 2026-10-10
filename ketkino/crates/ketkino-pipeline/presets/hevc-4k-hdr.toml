@@ -1,0 +1,19 @@
+name = "hevc-4k-hdr"
+description = "HEVC 10-bit, 4K (up to 3840x2160), HDR10 metadata kept, AAC: MP4 (VideoToolbox)"
+extension = "mp4"
+faststart = true
+
+[video]
+codec = "hevc"
+bitrate_kbps = 40000
+max_bitrate_kbps = 60000
+gop = 60
+size = [3840, 2160]
+fit = "letterbox"
+# The source's colour tags and HDR metadata are kept; set `hdr = "pq"` or `"hlg"` to tag an SDR
+# source (no tone mapping is done).
+
+[audio]
+codec = "aac"
+bitrate_kbps = 256
+sample_rate = 48000
