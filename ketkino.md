@@ -508,7 +508,7 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
     HEVC 2160p Main10. ProRes HQ is within the 50 dB bar (§7.2); the dB figure is printed by the test.
   - Damaged files: truncated MP4/MOV end cleanly (no panic, no error beyond the lost samples).
   **Known gaps.** FilmCraft's H.264 decoder is 8-bit 4:2:0 only (`unsupported: chroma_format_idc 2`
-  on our 4:2:2 10-bit file; 9 of the §4 H.264 cases are therefore hardware-only until K2 or a
+  on our 4:2:2 10-bit file; 4:2:2 and 10-bit H.264 are therefore hardware-only until K2 or a
   decoder extension), the ProRes adapter drops alpha (no YUVA `PixelFormat`), and nothing yet reads
   MKV, MXF, TS, WAV, Ogg, FLAC, MP3 or raw Annex B (the JVT conformance files), or decodes MPEG-2,
   DNxHR, VP9, AV1, AAC, MJPEG. Frame `duration` isn't set on H.264/HEVC output. Next: WAV, Annex B
