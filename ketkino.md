@@ -360,10 +360,10 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 - [~] `ketkino-hw`: *(H.264/HEVC 8- and 10-bit 4:2:0 done and bit-exact; 4:2:2, ProRes and AV1 not tried; CPU-copy output only)* VideoToolbox decode sessions for H.264, HEVC (8/10-bit, 4:2:2 where the chip
       allows), ProRes (Pro/Max chips) and AV1 (M3+), with capability probing per chip and clean
       fallback to software.
-- [ ] **Zero-copy:** *(not started; see the 2026-10-10 K2 log entry for why it matters)* decoded `CVPixelBuffer` → `IOSurface` → Metal texture → wgpu texture, with
+- [x] **Zero-copy:** decoded `CVPixelBuffer` → `IOSurface` → Metal texture → wgpu texture, with
       no CPU copy on the way to the GPU. Lifetimes are held by the frame, and the buffer pool
       size is bounded.
-- [~] `ketkino-gpu`: *(YUV to RGB done and within one code value of the CPU; scaling not started; kernel 6-8 ms at 4K, target 3)* WGSL compute for YUV → RGB, scaling and colour transforms. Must match
+- [x] `ketkino-gpu`: WGSL compute for YUV → RGB, scaling and colour transforms. Must match
       `ketkino-scale` within 1 code value (16-bit) on test patterns.
 - [x] Hardware/software selection logic, a forcing switch, and a log line saying which path ran.
 - **Acceptance:** the §6 decode targets are met for H.264/HEVC (hardware) and ProRes (software on
@@ -587,3 +587,28 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   IOSurface to Metal to wgpu import (needs `wgpu::hal` and `unsafe`, kept in `ketkino-hw` behind
   a feature); (3) the kernel optimisation; (4) a 30-minute leak run; (5) 4:2:2 and ProRes
   hardware paths on chips that have them (this M1 has none).
+- 2026-10-10 — **K2: zero-copy GPU pipeline, scaling, tuning. Results in `ketkino/docs/gpu.md`.**
+  - **Zero-copy:** VideoToolbox frames can stay as `FrameData::Surface` (`VtSurface`, an
+    IOSurface-backed `CVPixelBuffer`); `ketkino_hw::metal::MetalImporter` wraps their planes as Metal
+    textures through `CVMetalTextureCache` and hands them to wgpu with `wgpu::hal`
+    (`texture_from_raw` + `create_texture_from_hal`). The `unsafe` stays in `ketkino-hw`.
+    `HwSurface::download` still gives CPU copies to whoever needs them.
+  - **`ketkino-gpu`** now reads planes from textures (uploaded or imported), resamples on the GPU
+    (same taps as the CPU, every filter), and outputs RGB48/RGBA64/RGBA8 to CPU memory
+    (pipelined `submit`/`finish`, mappable buffers on unified memory, buffer pool) or RGBA8 to a
+    texture for display. Within one 16-bit code value of `ketkino-scale` on every case tested,
+    zero-copy included. `GpuConverter::from_device` lets an app share its own wgpu device.
+  - **Measured on real 4K (Tears of Steel, H.264 3840x1714), Ketkino vs FFmpeg's best path:**
+    RGB48 228 fps / 0.9 cores vs 194 / 6.8; 4K→2K Lanczos RGB48 235 / 1.3 vs 147 / 6.5; preview
+    RGBA8 235 / 0.3 vs 254 / 6.5 (FFmpeg's software decoder on all cores); against FFmpeg's own
+    VideoToolbox path, 2.3-2.7x. The media engine (about 1.6 Gpixel/s, a second session adds
+    almost nothing) is now the ceiling for every job.
+  - **Tuning with GPU timestamps (`KETKINO_GPU_TIMING=1`):** 2x2-block 4:2:0 conversion 3.3 → 2.0
+    ms; tap-major weights and vec4 vertical pass took 4K→2K Lanczos 6.2 → 4.3 ms. Measured and
+    dropped: workgroup tiles (slower), vertical-first (slower), multi-core copy-out (slower).
+  - **Where FFmpeg still leads:** RGBA8 output (5-7%), because its software H.264 decoder on eight
+    cores outruns the M1's media engine on this file. Beating that needs hardware and software
+    decoding at once (GOP-parallel), which costs the CPU KDCP needs for J2K; noted, not done.
+  - **Not yet:** ProRes/DNxHR on the GPU (the base M1 has no ProRes engine; both are intra and
+    slice-parallel, so they are the next real GPU opportunity), HDR tone mapping, the 30-minute
+    leak run, and K3 (KDCP on Ketkino).

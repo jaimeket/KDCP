@@ -161,6 +161,62 @@ fn main() {
     }
     report("ketkino: hardware decode (copy) + CPU convert -> RGB48", n, t);
 
+    // Scaled: a 2K DCP from a 4K source (Lanczos-3, RGB48) and an editor preview (bilinear, RGBA).
+    let (sw, sh) = {
+        let r = reader(&path, HwPolicy::Off, false);
+        let v = r.stream().video.clone().unwrap();
+        (v.width, v.height)
+    };
+    let dcp = (2048u32, ((2048.0 * sh as f64 / sw as f64 / 2.0).round() as u32) * 2);
+    let preview = (960u32, ((960.0 * sh as f64 / sw as f64 / 2.0).round() as u32) * 2);
+    let lanczos = ConvertOptions { size: Some(dcp), filter: ketkino_scale::Filter::Lanczos3, ..Default::default() };
+    let small = ConvertOptions { format: PixelFormat::Rgba8, size: Some(preview), filter: ketkino_scale::Filter::Bilinear, ..Default::default() };
+
+    let mut r = reader(&path, HwPolicy::Required, true);
+    let t = start();
+    let mut n = 0;
+    let mut in_flight = std::collections::VecDeque::new();
+    while let Some(Frame::Video(f)) = r.next_frame().unwrap().filter(|_| n < limit()) {
+        in_flight.push_back(gpu.submit(&f, &lanczos).unwrap());
+        if in_flight.len() > 3 {
+            std::hint::black_box(gpu.finish(in_flight.pop_front().unwrap()).unwrap());
+        }
+        n += 1;
+    }
+    for p in in_flight {
+        std::hint::black_box(gpu.finish(p).unwrap());
+    }
+    report(&format!("ketkino: hardware decode -> GPU Lanczos {}x{} RGB48 in CPU memory", dcp.0, dcp.1), n, t);
+
+    let mut r = reader(&path, HwPolicy::Required, false);
+    let t = start();
+    let mut n = 0;
+    while let Some(Frame::Video(f)) = r.next_frame().unwrap().filter(|_| n < limit()) {
+        std::hint::black_box(convert(&f, &lanczos).unwrap());
+        n += 1;
+    }
+    report(&format!("ketkino: hardware decode (copy) + CPU Lanczos {}x{} RGB48", dcp.0, dcp.1), n, t);
+
+    let mut r = reader(&path, HwPolicy::Required, true);
+    let t = start();
+    let mut n = 0;
+    while let Some(Frame::Video(f)) = r.next_frame().unwrap().filter(|_| n < limit()) {
+        std::hint::black_box(gpu.convert_to_texture(&f, &small).unwrap());
+        n += 1;
+        if n % 4 == 0 {
+            gpu.wait().unwrap();
+        }
+    }
+    gpu.wait().unwrap();
+    report(&format!("ketkino: hardware decode -> GPU preview {}x{} RGBA8 texture", preview.0, preview.1), n, t);
+
+    let vf_dcp = format!("-vf scale={}:{}:flags=lanczos -f null -pix_fmt rgb48le -", dcp.0, dcp.1);
+    ffmpeg(&format!("ffmpeg: software decode + swscale Lanczos {}x{} RGB48", dcp.0, dcp.1), &[&vf_dcp], &path, frames);
+    ffmpeg(&format!("ffmpeg: VideoToolbox decode + swscale Lanczos {}x{} RGB48", dcp.0, dcp.1), &["-hwaccel", "videotoolbox", &vf_dcp], &path, frames);
+    let vf_prev = format!("-vf scale={}:{}:flags=bilinear -f null -pix_fmt rgba -", preview.0, preview.1);
+    ffmpeg(&format!("ffmpeg: software decode + swscale preview {}x{} RGBA", preview.0, preview.1), &[&vf_prev], &path, frames);
+    ffmpeg(&format!("ffmpeg: VideoToolbox decode + swscale preview {}x{} RGBA", preview.0, preview.1), &["-hwaccel", "videotoolbox", &vf_prev], &path, frames);
+
     ffmpeg("ffmpeg: software decode + swscale -> RGBA", &["-f null -pix_fmt rgba -"], &path, frames);
     ffmpeg("ffmpeg: VideoToolbox decode + swscale -> RGBA", &["-hwaccel", "videotoolbox", "-f null -pix_fmt rgba -"], &path, frames);
     ffmpeg("ffmpeg: software decode + swscale -> RGB48", &["-f null -pix_fmt rgb48le -"], &path, frames);

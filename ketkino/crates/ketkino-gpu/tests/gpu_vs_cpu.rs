@@ -102,3 +102,30 @@ fn gpu_matches_cpu_on_every_layout() {
     }
     eprintln!("worst GPU/CPU difference over all cases: {worst} code value(s)");
 }
+
+#[test]
+fn gpu_scaling_matches_cpu() {
+    use ketkino_scale::Filter;
+    let Some(gpu) = GpuConverter::new() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let mut worst = 0;
+    for format in [PixelFormat::Yuv420p8, PixelFormat::Yuv422p10, PixelFormat::Yuv444p8, PixelFormat::Nv12, PixelFormat::P010, PixelFormat::Gray8] {
+        let f = noise(format, 96, 54, ColourInfo::BT709_LIMITED);
+        for filter in [Filter::Nearest, Filter::Bilinear, Filter::Bicubic, Filter::Lanczos3, Filter::Area] {
+            for size in [(48, 27), (37, 19), (200, 101), (1, 1)] {
+                for out in [PixelFormat::Rgb48, PixelFormat::Rgba8] {
+                    let opts = ConvertOptions { format: out, size: Some(size), filter, ..Default::default() };
+                    let cpu = convert(&f, &opts).unwrap();
+                    let g = gpu.convert(&f, &opts).unwrap();
+                    assert_eq!((g.width, g.height), size);
+                    let d = if out == PixelFormat::Rgba8 { max_diff(&cpu, &g) } else { diff16(&cpu, &g) };
+                    worst = worst.max(d);
+                    assert!(d <= 1, "{format:?} {filter:?} -> {size:?} {out:?}: GPU differs from CPU by {d}");
+                }
+            }
+        }
+    }
+    eprintln!("scaling: worst GPU/CPU difference {worst} code value(s)");
+}
