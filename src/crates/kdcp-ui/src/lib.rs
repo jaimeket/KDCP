@@ -11,5 +11,5 @@ pub mod mode;
 pub mod theme;
 pub mod widgets;
 
-pub use mode::{AppContext, Mode, ModeId, NavRequest};
+pub use mode::{AppContext, MenuCommand, Mode, ModeId, NavRequest};
 pub use theme::Tokens;

@@ -22,7 +22,7 @@ use kdcp_engine::{Command, CommandResult, JobId, JobSpec, JobState};
 use kdcp_project::playlist::Playlist;
 use kdcp_project::{Content, Examined, Film};
 use kdcp_ui::widgets::tab_bar;
-use kdcp_ui::{AppContext, Mode, ModeId, NavRequest, Tokens};
+use kdcp_ui::{AppContext, MenuCommand, Mode, ModeId, NavRequest, Tokens};
 
 pub use session::Session;
 
@@ -841,6 +841,38 @@ impl Mode for EditorMode {
     fn on_navigate(&mut self, req: &NavRequest, ctx: &mut AppContext) {
         if let NavRequest::OpenProject(p) = req {
             self.open(p, ctx);
+        }
+    }
+
+    fn on_command(&mut self, cmd: MenuCommand, ctx: &mut AppContext) {
+        match cmd {
+            MenuCommand::NewFilm => self.start_new(ctx),
+            MenuCommand::OpenFilm => self.choose_open(ctx),
+            MenuCommand::Save => {
+                self.save(ctx);
+            }
+            MenuCommand::Undo => {
+                if let Some(s) = &mut self.session {
+                    s.undo();
+                }
+            }
+            MenuCommand::Redo => {
+                if let Some(s) = &mut self.session {
+                    s.redo();
+                }
+            }
+            MenuCommand::MakeDcp => self.make(ctx, false),
+            MenuCommand::MakeDcpInBatch => self.make(ctx, true),
+        }
+    }
+
+    fn handles(&self, cmd: MenuCommand) -> bool {
+        match cmd {
+            MenuCommand::NewFilm | MenuCommand::OpenFilm => true,
+            MenuCommand::Save => self.session.as_ref().is_some_and(Session::dirty),
+            MenuCommand::Undo => self.session.as_ref().is_some_and(Session::can_undo),
+            MenuCommand::Redo => self.session.as_ref().is_some_and(Session::can_redo),
+            MenuCommand::MakeDcp | MenuCommand::MakeDcpInBatch => self.session.is_some(),
         }
     }
 

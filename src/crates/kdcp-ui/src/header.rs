@@ -70,8 +70,13 @@ pub fn header_bar(ui: &mut egui::Ui, ctx: &mut AppContext, active: ModeId) -> He
         });
     });
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // The right-hand group gets its own right-to-left layout over the whole bar; `with_layout`
+    // would use the space left after the logo row, which is not the bar.
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(bar)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
             ui.add_space(12.0);
             if ui
                 .add(egui::Button::new(RichText::new("⚙").size(16.0)).frame(false))
@@ -82,8 +87,8 @@ pub fn header_bar(ui: &mut egui::Ui, ctx: &mut AppContext, active: ModeId) -> He
             }
             ui.add_space(12.0);
             crate::jobs::indicator(ui, ctx);
-        });
-    });
+        },
+    );
 
     action
 }

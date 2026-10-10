@@ -4,5 +4,7 @@
 pub mod cli;
 pub mod dialogs;
 pub mod instance;
+#[cfg(target_os = "macos")]
+pub mod menu;
 pub mod platform;
 pub mod shell;

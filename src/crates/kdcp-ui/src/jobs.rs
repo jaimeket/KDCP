@@ -72,8 +72,11 @@ pub fn indicator(ui: &mut Ui, ctx: &mut AppContext) {
         .scope(|ui| {
             ui.set_min_width(200.0);
             if let Some(job) = running.first() {
-                ui.vertical(|ui| {
-                    ui.add_space(8.0);
+                // An explicit box: a bare `ui.vertical` in the header's right-to-left layout
+                // would start at the left edge of the free space, over the logo.
+                let size = vec2(200.0, ui.available_height());
+                let layout = Layout::top_down(Align::Min).with_main_align(Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.label(RichText::new(job.spec.title()).small().color(t.text));
                     progress_bar(ui, &t, job.fraction().unwrap_or(0.0) as f32, 200.0);
                     let more = running.len() - 1 + queued;

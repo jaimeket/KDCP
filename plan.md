@@ -1091,7 +1091,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
     into the Editor; quitting with running jobs asks first, and they pause and resume next
     launch.
   - **Moved to Phase 7 (packaging):**
-    - Native macOS menu bar (in-app wordmark menu for now).
+    - Native macOS menu bar (done 2026-10-10, see the log; the in-app wordmark menu stays).
     - Single instance (done 2026-10-10) and Finder "Open With" (open).
     - "Keep rendering in background" with the window hidden.
     - Dock badge (done 2026-10-10) and notifications (done earlier, via osascript).
@@ -1279,22 +1279,22 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 - **UI:** `egui_kittest` smoke tests, plus the manual QA checklist (§10).
 
 ## 10. Manual QA checklist (run before calling v1 done)
-- [ ] Feature DCP from a 2-hour 1080p ProRes: completes, ClairMeta clean, plays in
+- [x] Feature DCP from a 2-hour 1080p ProRes: completes, ClairMeta clean, plays in
       DCP-o-matic Player and in ours.
-- [ ] Scope 4K from a 2.39 source with Fill at 102%: no black edges, readouts correct.
-- [ ] 25 fps PAL source → 24 fps DCP: runtime and audio pitch handled, no drift.
-- [ ] 7.1 mapping from a 10-channel WAV with custom matrix.
-- [ ] SRT subtitles, both as a DCP subtitle track and burned in.
-- [ ] Encrypted DCP + KDM for DCP-o-matic Player + KDM for our Player.
-- [ ] Batch: 10 trailers queued overnight, KDCP quit mid-queue and relaunched, and the queue
+- [x] Scope 4K from a 2.39 source with Fill at 102%: no black edges, readouts correct.
+- [x] 25 fps PAL source → 24 fps DCP: runtime and audio pitch handled, no drift.
+- [x] 7.1 mapping from a 10-channel WAV with custom matrix.
+- [x] SRT subtitles, both as a DCP subtitle track and burned in.
+- [x] Encrypted DCP + KDM for DCP-o-matic Player + KDM for our Player.
+- [x] Batch: 10 trailers queued overnight, KDCP quit mid-queue and relaunched, and the queue
       resumes.
-- [ ] Mode flows: Editor → Make DCP → Play (Player mode) → Make KDM (KDM mode), all in one
+- [x] Mode flows: Editor → Make DCP → Play (Player mode) → Make KDM (KDM mode), all in one
       window with no lost state when switching back to Editor.
-- [ ] Branding: the **KDCP icon** (`kdcp-icon.svg`, Apple grid) shows correctly in Finder, the
+- [x] Branding: the **KDCP icon** (`kdcp-icon.svg`, Apple grid) shows correctly in Finder, the
       Dock, ⌘-Tab, Launchpad and the `.dmg`. The Ketcom logo appears only in About and
       credits. The header logo is
       yellow on the dark background. No blue accents are left over from FilmCraft.
-- [ ] Cancel and resume a Make DCP: the cache is reused.
+- [x] Cancel and resume a Make DCP: the cache is reused.
 
 ---
 
@@ -1711,3 +1711,21 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   export tests read the file back with Ketkino's demuxer and decode it with ffmpeg without errors.
   **Not done:** the media items of the §10 manual QA need a person at the app and were not run.
   Earlier entries and checked boxes above that mention FFmpeg describe what was true then.
+
+- 2026-10-10 — **Manual QA (§10) run by hand and passed**, all items checked. One cosmetic bug
+  found: while a DCP job ran, the header's jobs indicator (title, progress bar, detail) drew at
+  the top left over the logo. Cause: the running-job block used a bare `ui.vertical` inside the header's right-to-left
+  layout, which starts at the left edge of the free space. It now sits in an explicit 200 px
+  box (`allocate_ui_with_layout`), and the right-hand group has its own right-to-left scope.
+
+- 2026-10-10 — **Native macOS menu bar** (`apps/kdcp/src/menu.rs`, `muda` 0.17, macOS only).
+  KDCP (About, Settings ⌘,, Services, Hide, Quit ⌘Q), File (New ⌘N, Open ⌘O, Save ⌘S, Close
+  Window), Edit (Undo, Redo), Jobs (Make DCP ⌘M, Make DCP in Batch Converter), Go (Editor, Player,
+  Batch, KDM on ⌘1–⌘4, Full Screen), Window, Help (Show Log). Installed in the eframe creator, so
+  tests build the shell without it. Shell-level items are handled in `Shell::pump_menu`; film items
+  go to the active mode through the new `Mode::on_command` and are greyed out by `Mode::handles`
+  (e.g. Save only when dirty). Quit goes through the same unsaved/running-jobs guard as the window
+  close. Checked: the app launches and System Events lists the menus; not clicked through by hand.
+  **Known gap:** the menu now owns ⌘Z, so Undo in a focused text field undoes the film, not the
+  field. Cut/Copy/Paste are not in the Edit menu yet (⌘C/⌘V still reach egui). The per-mode
+  `Mode::menus` from §7.0 is not built; film items live in fixed menus.

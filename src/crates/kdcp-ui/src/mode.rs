@@ -58,6 +58,18 @@ pub enum NavRequest {
     ShowJob(JobId),
 }
 
+/// A menu-bar command the active mode may handle (the shell handles the rest itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    NewFilm,
+    OpenFilm,
+    Save,
+    Undo,
+    Redo,
+    MakeDcp,
+    MakeDcpInBatch,
+}
+
 /// State shared by every mode, owned by the shell.
 pub struct AppContext {
     pub tokens: Tokens,
@@ -101,6 +113,14 @@ pub trait Mode {
 
     /// Called when another mode or the shell routes a request here (after switching to it).
     fn on_navigate(&mut self, _req: &NavRequest, _ctx: &mut AppContext) {}
+
+    /// A menu-bar command, sent only to the active mode. Modes ignore what they do not use.
+    fn on_command(&mut self, _cmd: MenuCommand, _ctx: &mut AppContext) {}
+
+    /// Whether `on_command` handles `cmd` right now (greys out the menu item otherwise).
+    fn handles(&self, _cmd: MenuCommand) -> bool {
+        false
+    }
 
     /// Return `false` to block quitting (e.g. unsaved changes).
     fn can_close(&self) -> bool {

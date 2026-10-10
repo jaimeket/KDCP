@@ -56,6 +56,13 @@ pub fn run(initial: Option<ModeId>, open: Option<std::path::PathBuf>) -> anyhow:
             let _ = egui_ctx.set(cc.egui_ctx.clone());
             let mut shell = Shell::new(&cc.egui_ctx, initial, kdcp_pipeline::certs::config_dir());
             shell.incoming = incoming;
+            #[cfg(target_os = "macos")]
+            {
+                let repaint = cc.egui_ctx.clone();
+                shell.menu = Some(crate::menu::NativeMenu::install(move || {
+                    repaint.request_repaint();
+                }));
+            }
             if let Some(p) = open {
                 shell.open_path(p);
             }
@@ -84,6 +91,11 @@ pub struct Shell {
     incoming: Option<crossbeam_channel::Receiver<Vec<std::path::PathBuf>>>,
     /// The Dock badge now showing (unfinished job count).
     badge: Option<String>,
+    /// The native menu bar; `None` in tests and off macOS.
+    #[cfg(target_os = "macos")]
+    menu: Option<crate::menu::NativeMenu>,
+    /// Quit was chosen from the menu; `quit_guard` handles it like ⌘Q.
+    quit_requested: bool,
 }
 
 impl Shell {
@@ -140,6 +152,9 @@ impl Shell {
             notifications: true,
             incoming: None,
             badge: None,
+            #[cfg(target_os = "macos")]
+            menu: None,
+            quit_requested: false,
         }
     }
 
@@ -184,6 +199,33 @@ impl Shell {
             self.open_path(p);
         }
         egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Handles clicks in the native menu bar and greys out items the active mode can't do.
+    #[cfg(target_os = "macos")]
+    fn pump_menu(&mut self) {
+        use crate::menu::Action;
+        let Some(menu) = &self.menu else { return };
+        let actions = menu.poll();
+        let active = self.active;
+        if let Some(mode) = self.modes.iter().find(|m| m.id() == active) {
+            menu.set_enabled(|c| mode.handles(c));
+        }
+        for action in actions {
+            match action {
+                Action::About => self.dialogs.about = true,
+                Action::Preferences => self.dialogs.preferences = true,
+                Action::Log => self.dialogs.log = true,
+                Action::Quit => self.quit_requested = true,
+                Action::Mode(m) => self.active = m,
+                Action::Command(c) => {
+                    let Shell { ctx, modes, .. } = self;
+                    if let Some(mode) = modes.iter_mut().find(|m| m.id() == active) {
+                        mode.on_command(c, ctx);
+                    }
+                }
+            }
+        }
     }
 
     /// Shows the number of unfinished jobs on the Dock icon.
@@ -298,7 +340,8 @@ impl Shell {
 
     fn quit_guard(&mut self, ui: &egui::Ui) {
         let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
-        let cmd_q = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Q));
+        let cmd_q = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Q))
+            || std::mem::take(&mut self.quit_requested);
         if (close_requested || cmd_q) && !self.quitting {
             let unsaved = self.modes.iter().any(|m| !m.can_close());
             if self.engine.busy() || unsaved {
@@ -424,6 +467,8 @@ impl eframe::App for Shell {
         self.pump_events();
         self.pump_incoming(ui.ctx());
         self.update_badge();
+        #[cfg(target_os = "macos")]
+        self.pump_menu();
         self.shortcuts(ui);
         // Gaps between panels show the app background.
         ui.painter()
