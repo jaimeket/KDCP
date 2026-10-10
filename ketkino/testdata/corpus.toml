@@ -182,3 +182,14 @@ name = "chromium/bear-av1.webm"
 kind = "url"
 url = "https://raw.githubusercontent.com/chromium/chromium/main/media/test/data/bear-av1.webm"
 sha256 = "66e87771e204c6d86ce8ed86ce62c44e70f98325cbbdf8d077150c483e6e8ebb"
+
+# Clean (noise-free) clips: chroma upsampling is compared on these, where noise would swamp it.
+[[file]]
+name = "gen/clean_h264_1080p.mp4"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=1", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+
+[[file]]
+name = "gen/clean_prores_422.mov"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=1", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le"]

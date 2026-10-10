@@ -95,6 +95,21 @@ pub fn ffmpeg_rawvideo(file: &Path, pix_fmt: &str, frames: Option<u32>) -> Resul
     Ok(out.stdout)
 }
 
+/// Like [`ffmpeg_rawvideo`], with an ffmpeg video filter chain applied before the pixel format.
+pub fn ffmpeg_rawvideo_vf(file: &Path, vf: &str, pix_fmt: &str, frames: Option<u32>) -> Result<Vec<u8>, String> {
+    let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found")?;
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-v", "error", "-i"]).arg(file).args(["-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-vf", vf]);
+    if let Some(n) = frames {
+        cmd.args(["-frames:v", &n.to_string()]);
+    }
+    let out = cmd.args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(out.stdout)
+}
+
 /// Decodes the first audio stream with ffmpeg to raw interleaved samples (`s16le`, `s24le`, ...).
 pub fn ffmpeg_rawaudio(file: &Path, sample_fmt: &str) -> Result<Vec<u8>, String> {
     ffmpeg_rawaudio_nth(file, 0, sample_fmt)

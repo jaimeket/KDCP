@@ -468,6 +468,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ketkino-scale"
+version = "0.1.0"
+dependencies = [
+ "ketkino-codec",
+ "ketkino-core",
+ "ketkino-format",
+ "ketkino-testkit",
+ "rayon",
+]
+
+[[package]]
 name = "ketkino-testkit"
 version = "0.1.0"
 dependencies = [

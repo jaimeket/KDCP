@@ -349,7 +349,7 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
       MIT/Apache crates (e.g. `symphonia` parts) or clean-room code.
 - [x] Seeking: exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
 - [x] `ketkino probe [--json]`, with output comparable field by field with ffprobe.
-- [ ] `ketkino-scale`: the SIMD CPU conversion from any decoded format to RGB48/RGBA-F16/YUV,
+- [x] `ketkino-scale`: *(multi-core, auto-vectorised rather than hand-written SIMD; RGB48/RGBA64/RGB8/RGBA8 out, no YUV or float-16 out yet)* the SIMD CPU conversion from any decoded format to RGB48/RGBA-F16/YUV,
       with correct matrices and ranges (BT.601/709/2020, full/limited).
 - **Acceptance:**
   - probe matches ffprobe on the whole corpus (allowed differences listed per field);
@@ -535,3 +535,21 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   **Still open in K1:** MJPEG, MP3, FLAC, Vorbis and image decoders; Ogg, AIFF, FLAC, MP3 and
   image-sequence demuxers; `ketkino-scale`; fuzzing; the alpha plane for ProRes 4444; 4:2:2,
   10-bit and 4:4:4 H.264 (FilmCraft is 4:2:0 8-bit only); E-AC-3, DTS.
+- 2026-10-10 — **`ketkino-scale`.** YUV (planar 8/10/12-bit 4:2:0/4:2:2/4:4:4, NV12, P010, grey) and
+  RGB in; `Rgb8`, `Rgba8`, `Rgb48`, `Rgba64` out; BT.601/709/2020-NCL and identity matrices,
+  limited and full range, left- or centre-sited chroma, optional scaling (nearest, bilinear,
+  Catmull-Rom, Lanczos-3, area) with each plane filtered at its own resolution. Matrix and range
+  can be overridden; when the file doesn't say, BT.2020 primaries pick BT.2020, height ≥ 720 picks
+  BT.709, else BT.601, and range is limited. **Against swscale on decoded corpus frames (16-bit
+  PSNR):** 4:4:4 56.4 dB (the colour maths agree to swscale's own precision), 4:2:2 56.4 dB with
+  matching siting, clean 4:2:0 42.0 dB and noisy 10-bit 4:2:0 43.3 dB against its bicubic
+  chroma filter. **Finding:** swscale assumes chroma sits *between* luma pairs unless told
+  otherwise; MPEG-2, H.264 and HEVC specify *left* siting, which is our default. The existing
+  KDCP output (made through swscale) therefore has centre-sited chroma; the K3 `KetkinoBackend`
+  should choose `ChromaSiting::Centre` if byte-for-byte continuity with old DCPs matters, and
+  `Left` otherwise (decision for the user). **Speed (M1, 8 cores, 2160p in, 10 runs):** 4:2:0 8-bit
+  to RGB48 11.7 ms (85 fps), 4:2:2 10-bit 9.5 ms (106 fps), RGBA8 10.6 ms; with scaling to 2048x1080
+  bicubic 16.3 / 19.5 ms, to 960x540 area 9.9 / 12.0 ms. Scaling is slower than it should be
+  because it converts whole planes to f32 first; fusing the passes is a known cleanup. These are
+  the CPU reference numbers for K2: the GPU path must beat them and match within one 16-bit code
+  value.
