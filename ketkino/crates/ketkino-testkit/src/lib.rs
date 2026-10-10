@@ -95,6 +95,21 @@ pub fn ffmpeg_rawvideo(file: &Path, pix_fmt: &str, frames: Option<u32>) -> Resul
     Ok(out.stdout)
 }
 
+/// Decodes the first audio stream with ffmpeg to raw interleaved samples (`s16le`, `s24le`, ...).
+pub fn ffmpeg_rawaudio(file: &Path, sample_fmt: &str) -> Result<Vec<u8>, String> {
+    let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found")?;
+    let out = Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-map", "0:a:0", "-vn", "-f", sample_fmt, "-acodec", &format!("pcm_{sample_fmt}"), "-"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(out.stdout)
+}
+
 /// Peak signal-to-noise ratio in dB between two equal-length 8-bit buffers; `f64::INFINITY` if
 /// they're identical.
 pub fn psnr_u8(a: &[u8], b: &[u8]) -> f64 {

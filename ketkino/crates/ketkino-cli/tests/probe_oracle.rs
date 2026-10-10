@@ -40,7 +40,12 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
         Value::String(s) => s.clone(),
         o => o.to_string(),
     };
+    // Raw elementary streams have no time base; we assume 1/25, ffmpeg uses 1/1200000.
+    let raw = theirs.get("time_base").and_then(Value::as_str) == Some("1/1200000");
     for &k in EXACT {
+        if raw && k == "time_base" {
+            continue;
+        }
         if let (Some(a), Some(b)) = (ours.get(k), theirs.get(k))
             && text(a) != text(b)
         {

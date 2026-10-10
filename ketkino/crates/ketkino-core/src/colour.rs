@@ -120,6 +120,16 @@ impl ColourInfo {
         max_cll: None,
     };
 
+    /// From a codec's VUI colour fields. Streams without a colour description report all three
+    /// codes as 2 (unspecified) and `full_range` false; that means "unknown", not "limited".
+    pub fn from_vui(primaries: u16, transfer: u16, matrix: u16, full_range: bool) -> ColourInfo {
+        let mut c = ColourInfo::from_h273(primaries, transfer, matrix, Some(full_range));
+        if (primaries, transfer, matrix) == (2, 2, 2) && !full_range {
+            c.range = ColourRange::Unspecified;
+        }
+        c
+    }
+
     pub fn is_hdr(&self) -> bool {
         matches!(self.transfer, TransferFunction::Pq | TransferFunction::Hlg)
     }

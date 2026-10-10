@@ -446,6 +446,8 @@ dependencies = [
 name = "ketkino-format"
 version = "0.1.0"
 dependencies = [
+ "filmcraft-h264",
+ "filmcraft-hevc",
  "filmcraft-isobmff",
  "ketkino-core",
  "ketkino-testkit",

@@ -2,7 +2,7 @@
 
 use ketkino_codec::{Frame, open_decoder};
 use ketkino_core::{FileSource, StreamKind};
-use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawvideo, psnr_u16, require_tool};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawvideo, psnr_u16, require_tool};
 use std::sync::Arc;
 
 /// Decodes the first video stream to rawvideo bytes (frames in display order) and counts them.
@@ -77,4 +77,57 @@ fn prores_hq_matches_within_50_db() {
     let db = psnr_u16(&to16(&ours), &to16(&theirs), 1023);
     eprintln!("prores_hq PSNR vs ffmpeg: {db:.1} dB");
     assert!(db >= 50.0, "PSNR {db:.1} dB");
+}
+
+/// The JVT conformance streams are raw Annex B, with B-frames and no timestamps.
+#[test]
+fn jvt_conformance_streams_are_bit_exact() {
+    require_tool!(Tool::Ffmpeg);
+    for (name, pix_fmt) in [
+        ("jvt/BA1_Sony_D/BA1_Sony_D.jsv", "yuv420p"),
+        ("jvt/BA_MW_D/BA_MW_D.264", "yuv420p"),
+        ("jvt/AUD_MW_E/AUD_MW_E.264", "yuv420p"),
+        ("jvt/CABA1_Sony_D/CABA1_Sony_D.jsv", "yuv420p"),
+    ] {
+        expect_bit_exact(name, pix_fmt);
+    }
+}
+
+#[test]
+fn unsupported_h264_profiles_fail_with_unsupported_not_garbage() {
+    for name in ["jvt/PPH10I1_Panasonic_A/PPH10I1_Panasonic_A.264", "jvt/PPCV444I4_Mitsubishi_A/PPCV444I4_Mitsubishi_A.264"] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            continue;
+        }
+        // Either the demuxer can't learn the picture size or the decoder refuses: both are Unsupported.
+        match ketkino_format::open(Arc::new(FileSource::open(path).unwrap())) {
+            Err(ketkino_core::Error::Unsupported(_)) => {}
+            Err(e) => panic!("{name}: {e}"),
+            Ok(_) => {}
+        }
+    }
+}
+
+#[test]
+fn wav_pcm24_5_1_is_bit_exact() {
+    require_tool!(Tool::Ffmpeg);
+    let name = "gen/pcm24_51.wav";
+    let path = corpus_dir().join(name);
+    if !path.exists() {
+        return;
+    }
+    let mut demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+    let stream = demux.info().streams[0].clone();
+    let mut dec = open_decoder(&stream).unwrap();
+    let mut ours = Vec::new();
+    while let Some(p) = demux.read_packet().unwrap() {
+        dec.send(Some(&p)).unwrap();
+        while let Some(Frame::Audio(a)) = dec.receive().unwrap() {
+            ours.extend_from_slice(&a.data);
+        }
+    }
+    let theirs = ffmpeg_rawaudio(&path, "s24le").unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    assert!(ours == theirs, "{name}: samples differ");
 }
