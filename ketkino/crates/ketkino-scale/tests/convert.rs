@@ -141,3 +141,34 @@ fn rgb_formats_and_alpha() {
     assert_eq!(u16::from_le_bytes([q[6], q[7]]), 65535);
     let _ = Rational::ZERO;
 }
+
+#[test]
+fn crop_converts_the_same_pixels_as_the_whole_frame() {
+    let c = ColourInfo::BT709_LIMITED;
+    for format in [PixelFormat::Yuv420p8, PixelFormat::Yuv422p10, PixelFormat::Nv12, PixelFormat::Yuv444p8] {
+        let mut f = VideoFrame::alloc(64, 48, format, c);
+        let wide = format.bytes_per_sample() == 2;
+        let ketkino_core::FrameData::Cpu(p) = &mut f.data else { unreachable!() };
+        for (i, pl) in p.0.iter_mut().enumerate() {
+            for (k, b) in pl.data.iter_mut().enumerate() {
+                *b = if wide && k % 2 == 1 { (k / 7 + i) as u8 & 1 } else { ((k * 13 + i * 40) % 200) as u8 + 20 };
+            }
+        }
+        let full = convert(&f, &ConvertOptions::default()).unwrap();
+        let (x, y, w, h) = (16u32, 8u32, 32u32, 24u32);
+        let part = convert(&f, &ConvertOptions { crop: Some((x, y, w, h)), ..Default::default() }).unwrap();
+        assert_eq!((part.width, part.height), (w, h));
+        // Away from the crop's own edge (where chroma has no neighbour to blend with) the pixels agree.
+        for py in 2..h as usize - 2 {
+            for px in 2..w as usize - 2 {
+                assert_eq!(px16(&part, px, py), px16(&full, x as usize + px, y as usize + py), "{format:?} at {px},{py}");
+            }
+        }
+        // Scaled, a cropped flat area stays flat.
+        let k = 1u16 << (format.bit_depth() - 8);
+        let flat = flat(format, 64, 48, 126 * k, 128 * k, 128 * k, c);
+        let s = convert(&flat, &ConvertOptions { crop: Some((10, 6, 33, 21)), size: Some((11, 7)), filter: Filter::Lanczos3, ..Default::default() }).unwrap();
+        let mid = (110.0f64 / 219.0 * 65535.0).round() as u16;
+        assert!(px16(&s, 5, 3).iter().all(|v| v.abs_diff(mid) <= 1), "{format:?}");
+    }
+}

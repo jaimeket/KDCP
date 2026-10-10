@@ -9,9 +9,9 @@
 
 struct R {
     src_w: u32, src_h: u32, dst_w: u32, dst_h: u32,
-    n: u32, mode: u32, mid_w: u32, pad0: u32,
+    n: u32, mode: u32, mid_w: u32, x0: u32,
     // Normalised texel to code value: 255, or 65535 / 2^shift.
-    scale: f32, pad2: u32, pad3: u32, pad4: u32,
+    scale: f32, y0: u32, pad3: u32, pad4: u32,
 }
 
 @group(0) @binding(0) var<uniform> r: R;
@@ -38,7 +38,7 @@ fn horizontal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var b = 0.0;
     for (var k = 0u; k < r.n; k++) {
         let w = weights[k * r.dst_w + x];
-        let at = vec2<u32>(f + k, y);
+        let at = vec2<u32>(r.x0 + f + k, r.y0 + y);
         if (r.mode == 0u) {
             a += textureLoad(yt, at, 0).x * w;
         } else if (r.mode == 1u) {

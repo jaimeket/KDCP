@@ -17,6 +17,10 @@ pub enum ChromaSiting {
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
     pub siting: ChromaSiting,
+    /// Converts only this part of the frame, `(x, y, width, height)` in luma pixels (clamped to
+    /// the frame). With `size` the cropped part is what gets scaled. Chroma is cropped to the
+    /// samples covering it, so an odd `x` or `y` shifts chroma by half a sample.
+    pub crop: Option<(u32, u32, u32, u32)>,
     /// Output format: `Rgb8`, `Rgba8`, `Rgb48` or `Rgba64`.
     pub format: PixelFormat,
     /// Output size; `None` keeps the source size.
@@ -30,7 +34,7 @@ pub struct ConvertOptions {
 
 impl Default for ConvertOptions {
     fn default() -> Self {
-        ConvertOptions { siting: ChromaSiting::Left, format: PixelFormat::Rgb48, size: None, filter: Filter::Bicubic, matrix: None, range: None }
+        ConvertOptions { siting: ChromaSiting::Left, crop: None, format: PixelFormat::Rgb48, size: None, filter: Filter::Bicubic, matrix: None, range: None }
     }
 }
 
@@ -40,6 +44,9 @@ impl Default for ConvertOptions {
 struct PlaneView<'a> {
     data: &'a [u8],
     stride: usize,
+    /// The part of the plane that is viewed: first column and row, and width.
+    x0: usize,
+    y0: usize,
     w: usize,
     wide: bool,
     step: usize,
@@ -51,16 +58,16 @@ impl PlaneView<'_> {
     /// Row `y` as code values.
     fn row(&self, y: usize, out: &mut [f32]) {
         let n = self.w.min(out.len());
-        let base = y * self.stride;
+        let base = (y + self.y0) * self.stride;
         if !self.wide {
-            let row = &self.data[base + self.offset..];
+            let row = &self.data[base + self.x0 * self.step + self.offset..];
             if self.step == 1 {
                 out[..n].iter_mut().zip(row).for_each(|(o, &s)| *o = s as f32);
             } else {
                 out[..n].iter_mut().enumerate().for_each(|(i, o)| *o = row[i * self.step] as f32);
             }
         } else {
-            let row = &self.data[base + self.offset * 2..];
+            let row = &self.data[base + (self.x0 * self.step + self.offset) * 2..];
             let shift = self.shift;
             if self.step == 1 {
                 out[..n].iter_mut().zip(row.as_chunks::<2>().0).for_each(|(o, s)| *o = (u16::from_le_bytes(*s) >> shift) as f32);
@@ -231,17 +238,28 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     if !matches!(opts.format, PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb48 | PixelFormat::Rgba64) {
         return Err(Error::unsupported(format!("converting to {:?}", opts.format)));
     }
-    let (w, h) = (src.width as usize, src.height as usize);
+    let fmt = src.format;
+    // The part of the frame to convert (the whole frame, or the crop clamped to it).
+    let (rx, ry, w, h) = match opts.crop {
+        Some((x, y, cw, ch)) => {
+            let (x, y) = ((x as usize).min(src.width as usize), (y as usize).min(src.height as usize));
+            (x, y, (cw as usize).min(src.width as usize - x), (ch as usize).min(src.height as usize - y))
+        }
+        None => (0, 0, src.width as usize, src.height as usize),
+    };
     let (dw, dh) = opts.size.map_or((w, h), |(a, b)| (a as usize, b as usize));
     if w == 0 || h == 0 || dw == 0 || dh == 0 {
         return Err(Error::invalid("zero-sized frame"));
     }
-    let fmt = src.format;
     let wide = fmt.bytes_per_sample() == 2;
+    let (sxs, sys) = if fmt.is_yuv() { fmt.chroma_shift() } else { (0, 0) };
     let view = |i: usize, vw: usize, step: usize, offset: usize| -> PlaneView {
+        let (x0, y0) = if i == 0 { (rx, ry) } else { (rx >> sxs, ry >> sys) };
         PlaneView {
             data: &planes.0[i].data,
             stride: planes.0[i].stride,
+            x0,
+            y0,
             w: vw,
             wide,
             step,
@@ -259,8 +277,8 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
         }
         _ if fmt.is_yuv() || matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) => {
             let (sx, sy) = fmt.chroma_shift();
-            let (cw, ch) = if fmt.is_yuv() { fmt.plane_size(1, src.width, src.height) } else { (0, 0) };
-            let (cw, ch) = (cw as usize, ch as usize);
+            // The chroma samples covering the region.
+            let (cw, ch) = if fmt.is_yuv() { ((rx + w).div_ceil(1 << sx) - (rx >> sx), (ry + h).div_ceil(1 << sy) - (ry >> sy)) } else { (0, 0) };
             let chans = match fmt {
                 PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::Nv16 | PixelFormat::P210 => {
                     vec![
@@ -285,7 +303,9 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     };
 
     // Scaling: resample each channel at its own size, so chroma is filtered at chroma resolution.
-    if (dw, dh) != (w, h) {
+    // A crop is resampled too (identity taps when nothing is scaled): chroma regions don't always
+    // match the output's chroma size, and the GPU path works the same way.
+    if (dw, dh) != (w, h) || opts.crop.is_some() {
         let (dcw, dch) = (dw.div_ceil(1 + ssx as usize), dh.div_ceil(1 + ssy as usize));
         let is_yuv = matches!(mode, Mode::Yuv(_));
         chans =

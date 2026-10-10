@@ -1,8 +1,8 @@
-//! Times the Editor preview path: raw FFmpeg decode vs the whole `Previewer::frame`.
+//! Times the Editor preview path: raw decode (to RGB48) vs the whole `Previewer::frame`.
 //! `cargo run --release -p kdcp-pipeline --example preview_bench -- <media> [frames]`
 use std::time::Instant;
 
-use kdcp_media::{FfmpegBackend, MediaBackend, StreamSelection};
+use kdcp_media::StreamSelection;
 use kdcp_pipeline::examine::examine_content;
 use kdcp_pipeline::preview::Previewer;
 use kdcp_project::{Content, Film};
@@ -12,7 +12,8 @@ fn main() -> anyhow::Result<()> {
     let path = std::path::PathBuf::from(args.next().expect("media file"));
     let n: u64 = args.next().map_or(120, |s| s.parse().unwrap());
 
-    let mut src = FfmpegBackend.open(
+    // KDCP_DECODER=ffmpeg|ketkino picks the decoder (default: Ketkino, FFmpeg as fallback).
+    let mut src = kdcp_media::open_movie(
         &path,
         StreamSelection {
             video: true,

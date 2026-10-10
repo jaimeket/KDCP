@@ -51,9 +51,10 @@ struct ResampleParams {
     n: u32,
     mode: u32,
     mid_w: u32,
-    pad0: u32,
+    x0: u32,
     scale: f32,
-    pad1: [u32; 3],
+    y0: u32,
+    pad1: [u32; 2],
 }
 
 struct GpuTaps {
@@ -251,6 +252,17 @@ impl GpuConverter {
         &self.queue
     }
 
+    /// The part of the frame converted: `(x, y, width, height)` in luma pixels.
+    fn region(src: &VideoFrame, opts: &ConvertOptions) -> (u32, u32, u32, u32) {
+        match opts.crop {
+            Some((x, y, w, h)) => {
+                let (x, y) = (x.min(src.width), y.min(src.height));
+                (x, y, w.min(src.width - x), h.min(src.height - y))
+            }
+            None => (0, 0, src.width, src.height),
+        }
+    }
+
     fn params(&self, src: &VideoFrame, opts: &ConvertOptions, out_fmt: u32, out_stride: u32) -> Result<Params> {
         let fmt = src.format;
         if !(fmt.is_yuv() || matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16)) {
@@ -258,11 +270,13 @@ impl GpuConverter {
         }
         let grey = !fmt.is_yuv();
         let (ssx, ssy) = fmt.chroma_shift();
-        let (w, h) = opts.size.unwrap_or((src.width, src.height));
+        let (_, _, rw, rh) = Self::region(src, opts);
+        let (w, h) = opts.size.unwrap_or((rw, rh));
         if w == 0 || h == 0 {
             return Err(Error::invalid("zero-sized output"));
         }
-        let scaled = (w, h) != (src.width, src.height);
+        // A crop goes through the resampling passes even at its own size.
+        let scaled = (w, h) != (src.width, src.height) || opts.crop.is_some();
         // Scaled chroma is resampled to the output's chroma size (as on the CPU).
         let (cw, ch) = match (grey, scaled) {
             (true, _) => (0, 0),
@@ -408,8 +422,14 @@ impl GpuConverter {
         src: &VideoFrame,
         s: &Source,
         params: &Params,
-        filter: ketkino_scale::Filter,
+        opts: &ConvertOptions,
     ) -> FloatPlanes {
+        let filter = opts.filter;
+        let (rx, ry, rw, rh) = Self::region(src, opts);
+        let (ssx, ssy) = src.format.chroma_shift();
+        // Chroma samples covering the region, and where they start in the chroma plane.
+        let (cx0, cy0) = (rx >> ssx, ry >> ssy);
+        let (ccw, cch) = ((rx + rw).div_ceil(1 << ssx) - cx0, (ry + rh).div_ceil(1 << ssy) - cy0);
         let d = &self.device;
         let floats = |_label: &str, n: u32| self.pooled(n as u64 * 4, wgpu::BufferUsages::STORAGE);
         let mut used = Vec::new();
@@ -417,11 +437,11 @@ impl GpuConverter {
         // Normalised texel to code value (exact up to float rounding: no round or shift needed).
         let scale = if params.wide == 1 { 65535.0 / (1u32 << params.shift) as f32 } else { 255.0 };
         // One plane group: luma (mode 0) or both chroma channels (mode 1 biplanar, 2 planar).
-        let mut plane = |mode: u32, (sw, sh): (u32, u32), (dw, dh): (u32, u32), outs: [&wgpu::Buffer; 2]| {
+        let mut plane = |mode: u32, (sw, sh): (u32, u32), (x0, y0): (u32, u32), (dw, dh): (u32, u32), outs: [&wgpu::Buffer; 2]| {
             let hx = self.gpu_taps(sw, dw, filter);
             let hy = self.gpu_taps(sh, dh, filter);
             let mid_w = dw.next_multiple_of(4);
-            let rp = |n: usize| ResampleParams { src_w: sw, src_h: sh, dst_w: dw, dst_h: dh, n: n as u32, mode, mid_w, pad0: 0, scale, pad1: [0; 3] };
+            let rp = |n: usize| ResampleParams { src_w: sw, src_h: sh, dst_w: dw, dst_h: dh, n: n as u32, mode, mid_w, x0, scale, y0, pad1: [0; 2] };
             let uniform = |p: ResampleParams| {
                 d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("resample"),
@@ -474,13 +494,13 @@ impl GpuConverter {
             used.extend(mids);
         };
         let fy = floats("fy", params.w * params.h);
-        plane(0, (src.width, src.height), (params.w, params.h), [&fy, &self.no_floats]);
+        plane(0, (rw, rh), (rx, ry), (params.w, params.h), [&fy, &self.no_floats]);
         let (fu, fv) = if params.grey == 1 {
             (floats("fu", 1), floats("fv", 1))
         } else {
             let (fu, fv) = (floats("fu", params.cw * params.ch), floats("fv", params.cw * params.ch));
             let mode = if fmt.plane_count() == 2 { 1 } else { 2 };
-            plane(mode, fmt.plane_size(1, src.width, src.height), (params.cw, params.ch), [&fu, &fv]);
+            plane(mode, (ccw, cch), (cx0, cy0), (params.cw, params.ch), [&fu, &fv]);
             (fu, fv)
         };
         self.recycle(used);
@@ -554,14 +574,15 @@ impl GpuConverter {
             PixelFormat::Rgba8 => 2,
             other => return Err(Error::unsupported(format!("GPU conversion to {other:?}"))),
         };
-        let (w, h) = opts.size.unwrap_or((src.width, src.height));
+        let (_, _, rw, rh) = Self::region(src, opts);
+        let (w, h) = opts.size.unwrap_or((rw, rh));
         // Rows are padded to whole words so neighbouring rows never share one.
         let out_stride = (w as usize * [6usize, 8, 4][out_fmt as usize]).next_multiple_of(4);
         let params = self.params(src, opts, out_fmt, out_stride as u32)?;
         let source = self.source(src)?;
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut prof = Profiler::new(&self.device);
-        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, opts.filter));
+        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, &opts));
         let out_size = (out_stride * h as usize).max(4) as u64;
         let mappable = self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let out = self.take_buffer(out_size, mappable);
@@ -641,7 +662,7 @@ impl GpuConverter {
         let source = self.source(src)?;
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut prof = Profiler::new(&self.device);
-        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, opts.filter));
+        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, &opts));
         let out = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rgba"),
             size: wgpu::Extent3d { width: params.w, height: params.h, depth_or_array_layers: 1 },
