@@ -416,6 +416,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 name = "ketkino-cli"
 version = "0.1.0"
 dependencies = [
+ "ketkino-codec",
  "ketkino-core",
  "ketkino-format",
  "ketkino-testkit",
@@ -428,12 +429,14 @@ version = "0.1.0"
 dependencies = [
  "filmcraft-aac",
  "filmcraft-ac3",
+ "filmcraft-av1",
  "filmcraft-dnx",
  "filmcraft-h264",
  "filmcraft-hevc",
  "filmcraft-mpeg2v",
  "filmcraft-opus",
  "filmcraft-prores",
+ "filmcraft-vp9",
  "ketkino-core",
  "ketkino-format",
  "ketkino-testkit",

@@ -229,3 +229,48 @@ fn aac_adts_and_ac3_in_ts_match_ffmpeg() {
 fn opus_in_mkv_matches_ffmpeg() {
     expect_audio_close("gen/opus_stereo.mkv", 0, 40.0);
 }
+
+#[test]
+fn vp9_in_webm_is_bit_exact() {
+    expect_bit_exact("gen/vp9_1080p.webm", "yuv420p");
+}
+
+#[test]
+fn av1_in_mp4_and_webm_is_bit_exact() {
+    expect_bit_exact("chromium/bear-av1.mp4", "yuv420p");
+    expect_bit_exact("chromium/bear-av1.webm", "yuv420p");
+}
+
+/// Exact seeks must land on the same frame as decoding from the start (B-frames included).
+#[test]
+fn exact_seek_returns_the_frame_shown_at_the_target() {
+    for name in ["gen/h264_aac.mkv", "gen/vfr_phone.mp4", "gen/h264_aac_ac3.ts"] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            continue;
+        }
+        let open_reader = || {
+            let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+            let v = demux.info().streams.iter().position(|s| s.kind == StreamKind::Video).unwrap();
+            ketkino_codec::StreamReader::new(demux, v).unwrap()
+        };
+        // Reference: every frame from the start.
+        let mut all = Vec::new();
+        let mut r = open_reader();
+        while let Some(Frame::Video(f)) = r.next_frame().unwrap() {
+            all.push((f.pts.unwrap(), f.write_raw_vec()));
+        }
+        let tb = r.stream().time_base;
+        let mut r = open_reader();
+        for k in [0, 1, all.len() / 3, all.len() / 2 + 1, all.len() - 1] {
+            // Halfway between frame k and k+1 (or exactly on the last one).
+            let t = if k + 1 < all.len() { ketkino_core::Timestamp::new((all[k].0.value + all[k + 1].0.value) / 2, tb) } else { all[k].0 };
+            let want = (0..all.len()).rev().find(|&i| all[i].0 <= t).unwrap();
+            r.seek(t).unwrap();
+            let Some(Frame::Video(got)) = r.next_frame().unwrap() else { panic!("{name}: no frame after seek to {k}") };
+            assert_eq!(got.pts.unwrap(), all[want].0, "{name}: seek to frame {k} (t={}) landed on the wrong frame", t.value);
+            assert!(got.write_raw_vec() == all[want].1, "{name}: pixels differ after seek to frame {k}");
+            eprintln!("{name}: seek to frame {k}: decoded and dropped {} frames", r.last_seek_discarded);
+        }
+    }
+}

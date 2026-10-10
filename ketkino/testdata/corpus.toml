@@ -169,3 +169,16 @@ args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=4", "-f", 
 name = "gen/h264_aac_ac3.ts"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000:duration=3", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=48000:duration=3", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-g", "25", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a:0", "aac", "-c:a:1", "ac3"]
+
+# --- AV1 (no AV1 encoder is available here, so real files from Chromium's media test data) ---
+[[file]]
+name = "chromium/bear-av1.mp4"
+kind = "url"
+url = "https://raw.githubusercontent.com/chromium/chromium/main/media/test/data/bear-av1.mp4"
+sha256 = "2081972026e679775013102a63280331d8fae236dc8efef4ce4878a822cf4501"
+
+[[file]]
+name = "chromium/bear-av1.webm"
+kind = "url"
+url = "https://raw.githubusercontent.com/chromium/chromium/main/media/test/data/bear-av1.webm"
+sha256 = "66e87771e204c6d86ce8ed86ce62c44e70f98325cbbdf8d077150c483e6e8ebb"

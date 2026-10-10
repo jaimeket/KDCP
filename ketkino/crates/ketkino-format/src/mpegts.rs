@@ -113,9 +113,8 @@ impl Demuxer for MpegTsDemuxer {
             return Err(Error::invalid("no such stream"));
         }
         let target = t.rescale(TB).value;
-        // The index holds absolute times; the first unit's pts is the file's zero.
-        let first = self.file.streams.iter().filter_map(|s| s.pts_range()).map(|r| r.0).min().unwrap_or(0);
-        let want = target + first;
+        // Times are the stream's own (packet pts values), which start wherever the encoder did.
+        let want = target;
         let units = &self.file.streams[self.map[stream]].units;
         let hit = units.iter().rposition(|u| u.pts.is_some_and(|p| p <= want) && u.key).unwrap_or(0);
         let from = units[hit].pts.unwrap_or(want);
@@ -126,7 +125,7 @@ impl Demuxer for MpegTsDemuxer {
                 self.cursors[s] = us.iter().rposition(|u| u.pts.is_some_and(|p| p <= from) && u.key).unwrap_or(0);
             }
         }
-        Ok(Timestamp::new(want - first, TB))
+        Ok(Timestamp::new(want, TB))
     }
 }
 

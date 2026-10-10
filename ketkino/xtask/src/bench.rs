@@ -1,5 +1,5 @@
-//! `cargo xtask bench`: FFmpeg decode speed on the corpus's bench set, written to
-//! `docs/performance.md`. (Ketkino's own decoders join in once demuxing lands in K1.)
+//! `cargo xtask bench`: FFmpeg and Ketkino decode speed on the corpus's bench set, written to
+//! `docs/performance.md`.
 
 use crate::corpus;
 use ketkino_testkit::{Tool, corpus_dir};
@@ -17,6 +17,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let version = Command::new(&ffmpeg).arg("-version").output().map_err(|e| e.to_string())?;
     let version = String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or("").to_string();
     let dir = corpus_dir();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let built = Command::new("cargo").args(["build", "--release", "-q", "-p", "ketkino-cli"]).current_dir(&root).status().map_err(|e| e.to_string())?;
+    if !built.success() {
+        return Err("building ketkino-cli failed".into());
+    }
+    let ketkino = root.join("target/release/ketkino");
     let mut rows = String::new();
     for e in corpus::load()?.iter().filter(|e| e.bench) {
         let path = e.path(&dir);
@@ -39,16 +45,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
             frames = last_frame_count(&String::from_utf8_lossy(&out.stderr)).unwrap_or(0);
             best = best.min(secs);
         }
-        let _ = writeln!(rows, "| {} | {frames} | {best:.3} | {:.1} |", e.name, frames as f64 / best);
-        println!("{:32} {frames:5} frames  {:7.1} fps", e.name, frames as f64 / best);
+        let ours = (0..runs).filter_map(|_| ketkino_decode_fps(&ketkino, &path)).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+        let ffmpeg_fps = frames as f64 / best;
+        let (ours_cell, ratio) = match ours {
+            Some(f) => (format!("{f:.1}"), format!("{:.2}", f / ffmpeg_fps)),
+            None => ("n/a".to_string(), "".to_string()),
+        };
+        let _ = writeln!(rows, "| {} | {frames} | {ffmpeg_fps:.1} | {ours_cell} | {ratio} |", e.name);
+        println!("{:32} {frames:5} frames  ffmpeg {ffmpeg_fps:7.1} fps  ketkino {ours_cell:>7} fps", e.name);
     }
     let mut doc = String::from("# Ketkino performance\n\nWritten by `cargo xtask bench`. Don't edit by hand.\n\n");
     let _ = writeln!(doc, "- Decoder: `{version}`, all threads, output discarded (`-f null`); best of {runs} runs, wall clock");
-    doc.push_str("- Each run includes process start-up (about 50 ms), so short clips read a little low\n\n");
-    doc.push_str("| File | Frames | Seconds | FFmpeg fps |\n|---|---|---|---|\n");
+    doc.push_str("- Ketkino: `ketkino decode` (release build, software decoders, all cores), wall time of the whole process, output discarded\n");
+    doc.push_str("- Each run includes process start-up, so short clips read a little low; `n/a` means Ketkino has no decoder for the stream\n\n");
+    doc.push_str("| File | Frames | FFmpeg fps | Ketkino fps | Ketkino / FFmpeg |\n|---|---|---|---|---|\n");
     doc.push_str(&rows);
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/performance.md");
     std::fs::write(out, doc).map_err(|e| e.to_string())
+}
+
+/// Runs `ketkino decode` and returns frames per second of wall time, process start-up included
+/// (the same way FFmpeg is timed).
+fn ketkino_decode_fps(ketkino: &std::path::Path, file: &std::path::Path) -> Option<f64> {
+    let t = Instant::now();
+    let out = Command::new(ketkino).arg("decode").arg(file).output().ok()?;
+    let secs = t.elapsed().as_secs_f64();
+    if !out.status.success() {
+        return None;
+    }
+    // "120 frames in 0.418 s (287.2 fps)"
+    let frames: f64 = String::from_utf8_lossy(&out.stdout).split_whitespace().next()?.parse().ok()?;
+    Some(frames / secs)
 }
 
 /// ffmpeg's `-stats` line ends with `frame=  120 fps=...`; take the last one.

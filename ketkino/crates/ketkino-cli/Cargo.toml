@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 ketkino-core = { path = "../ketkino-core" }
 ketkino-format = { path = "../ketkino-format" }
+ketkino-codec = { path = "../ketkino-codec" }
 serde_json = { workspace = true }
 
 [dev-dependencies]

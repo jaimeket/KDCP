@@ -79,6 +79,13 @@ impl VideoFrame {
         true
     }
 
+    /// [`write_raw`](Self::write_raw) into a new buffer (empty for GPU frames).
+    pub fn write_raw_vec(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        self.write_raw(&mut v);
+        v
+    }
+
     pub fn cpu_planes(&self) -> Option<&Planes> {
         match &self.data {
             FrameData::Cpu(p) => Some(p),

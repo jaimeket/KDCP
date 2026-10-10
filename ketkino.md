@@ -331,24 +331,24 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 - [x] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
       their own tests must pass inside our workspace.
 - [x] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
-- [~] Corpus manifest (about 40 files to start) and `fetch-corpus`. *(24 entries so far; see log.)*
-- [~] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
+- [~] Corpus manifest (about 40 files to start) and `fetch-corpus`. *(28 entries so far; see log.)*
+- [x] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
       fps per codec and resolution in the log; these replace any guessed targets in §6.
 - **Acceptance:** the workspace builds clean; the baseline table is in the log; FilmCraft's
   tests pass in our tree.
 
 ### Phase K1 — Demux and software decode (≈1–2 weeks)
-- [~] `ketkino-format`: *(MP4/MOV done; the rest below not started)*
+- [~] `ketkino-format`: *(done: MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, WAV/BWF, Annex B; not yet: Ogg, AIFF, FLAC, MP3, image sequences)*
   - `Demuxer` adapters for MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, Ogg, WAV/AIFF/BWF and image
     sequences;
   - probing by content, not extension;
   - timecode tracks;
   - edit lists;
   - VFR timestamps.
-- [~] `ketkino-codec`: *(H.264, HEVC, ProRes, PCM done)* `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
+- [~] `ketkino-codec`: *(done: H.264, HEVC, ProRes, DNxHD/HR, MPEG-2, VP9, AV1, AAC, Opus, AC-3, PCM; not yet: MJPEG, MP3, FLAC, Vorbis, images)* `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
       MIT/Apache crates (e.g. `symphonia` parts) or clean-room code.
-- [~] Seeking: *(demuxer seek to the key frame done and tested; decode-forward exact seek not yet)* exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
-- [~] `ketkino probe [--json]` *(MP4/MOV only)*, with output comparable field by field with ffprobe.
+- [x] Seeking: exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
+- [x] `ketkino probe [--json]`, with output comparable field by field with ffprobe.
 - [ ] `ketkino-scale`: the SIMD CPU conversion from any decoded format to RGB48/RGBA-F16/YUV,
       with correct matrices and ranges (BT.601/709/2020, full/limited).
 - **Acceptance:**
@@ -460,6 +460,7 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 | 2026-10-10 | Name: **Ketkino**; lives in `ketkino/` as its own workspace | Shared by KDCP and a future encoder app; can split into its own repo |
 | 2026-10-10 | Licence **MIT**; no FFmpeg code translated in; LGPL/GPL only as opt-in crates | Keeps KDCP MIT and leaves options open; GPL allowed by the user but not needed |
 | 2026-10-10 | FilmCraft codec/container crates are **vendored**, with adapters around them | Unpublished upstream; we need to change threading/SIMD; keeps a sync path |
+| 2026-10-10 | No Symphonia (MPL-2.0); MP3/FLAC from MIT/Apache crates or clean-room code | §3 allows only MIT/Apache/BSD/ISC/Zlib third-party crates |
 | 2026-10-10 | Hardware first, software always available | Base M1 lacks ProRes/AV1 engines; correctness must not depend on the chip |
 
 ---
@@ -513,3 +514,24 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   MKV, MXF, TS, WAV, Ogg, FLAC, MP3 or raw Annex B (the JVT conformance files), or decodes MPEG-2,
   DNxHR, VP9, AV1, AAC, MJPEG. Frame `duration` isn't set on H.264/HEVC output. Next: WAV, Annex B
   and MKV demuxers, then the remaining decoders, then `ketkino decode`, `ketkino-scale`.
+- 2026-10-10 — **K1 second slice.** Added demuxers for MKV/WebM, MXF, MPEG-TS/PS, WAV/BWF and raw
+  Annex B; decoders for DNxHD/HR, MPEG-2, VP9, AV1, AAC-LC (raw and ADTS), Opus, AC-3; exact-frame
+  seeking (`StreamReader::seek`: key frame, then decode forward; the frames dropped on the way are
+  counted, up to 24 on a 1 s GOP); `ketkino decode`; and a Ketkino column in `cargo xtask bench`.
+  Oracle results on the corpus: `probe` matches ffprobe on 23 files; **bit-exact vs ffmpeg**: H.264
+  (MP4, MKV, TS, raw JVT conformance streams with B-frames), HEVC 8-bit and Main10, VP9, AV1 (two
+  real files); **PSNR vs ffmpeg**: ProRes HQ 74.7 dB, DNxHR HQ 66.8 dB, MPEG-2 1080i 72.4 dB; **SNR
+  vs ffmpeg**: AAC 75-87 dB, AC-3 74.8 dB, Opus 140.8 dB; PCM bit-exact. Things the tests found:
+  raw streams have no pts (decoders number frames in display order), TS timestamps start at an
+  arbitrary offset (seek takes the stream's own times), and a 1 ms Matroska clock can't say where
+  an AAC frame's encoder delay ends (a frame ending within one tick of zero is dropped whole).
+  **Speed, `cargo xtask bench --runs 5`, whole-process wall time, Ketkino / FFmpeg (fps):** H.264
+  1080p 336 / 485 (0.69), H.264 2160p 34 / 35, HEVC 1080p 241 / 407 (0.59), HEVC 2160p Main10 70 /
+  65 (1.07), ProRes HQ 178 / 174 (1.02), DNxHR HQ 302 / 780 (0.39), MPEG-2 652 / 1068 (0.61), VP9
+  193 / 457 (0.42). Ketkino is level or ahead on ProRes and 10-bit HEVC 4K, and behind on the
+  rest; that's the K7 speed work, and K2's hardware path covers H.264/HEVC. **Licence note:** the
+  plan suggested Symphonia for MP3/FLAC; it is MPL-2.0, which §3 doesn't allow, so those need
+  `claxon` (Apache-2.0, FLAC) and `puremp3` (MIT/Apache, MP3) or clean-room code. Decision below.
+  **Still open in K1:** MJPEG, MP3, FLAC, Vorbis and image decoders; Ogg, AIFF, FLAC, MP3 and
+  image-sequence demuxers; `ketkino-scale`; fuzzing; the alpha plane for ProRes 4444; 4:2:2,
+  10-bit and 4:4:4 H.264 (FilmCraft is 4:2:0 8-bit only); E-AC-3, DTS.
