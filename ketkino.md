@@ -1,0 +1,469 @@
+# Ketkino: Implementation Plan
+
+> **Read this whole file before you write any code.** It is the source of truth for Ketkino, in
+> the same way [plan.md](plan.md) is for KDCP. When the two disagree about Ketkino, this file
+> wins unless the user says otherwise.
+
+**Ketkino** is Ketcom's media engine: a Rust replacement for FFmpeg, built for Apple Silicon first.
+It demuxes, decodes, converts, filters, encodes and muxes video and audio. It uses the media
+engines (VideoToolbox) and the GPU (Metal through wgpu) where they help, and pure-Rust code
+everywhere else.
+
+It has two users:
+1. **KDCP**, which today decodes all input through FFmpeg (`kdcp-media`) and exports screeners
+   through FFmpeg (`kdcp-export`). Ketkino replaces both, and KDCP stops bundling FFmpeg.
+2. **A future batch encoder app** (in the spirit of Adobe Media Encoder): watch folders, presets,
+   a queue, many files in and many formats out. Ketkino is that app's engine, so its API is
+   designed for transcoding, not only for KDCP's decode needs.
+
+---
+
+## 0. Rules for agents
+
+1. **Code lives in `ketkino/` at the repo root**, as its own Cargo workspace (not inside `src/`).
+   KDCP depends on it by path. Keeping it separate means it can become its own repository when the
+   encoder app starts. Run Ketkino's `cargo` commands from `ketkino/`.
+2. Work through the phases **in order**. Don't start a phase until the previous phase's
+   acceptance criteria pass.
+3. When a task is done, change `- [ ]` to `- [x]` here and add a dated line to §12, *Progress
+   log*. Say what was done, what was skipped and what is broken.
+4. Design changes go in §11, *Decision log*, with the reason.
+5. Before you mark a phase done, run `cargo fmt --all`, `cargo clippy --workspace -- -D warnings`
+   and `cargo test --workspace` in `ketkino/`, and the same in `src/` whenever KDCP changed.
+6. **Measure, don't assume.** Every performance claim comes from `cargo xtask bench` on the M1 and
+   is written in the log. (The slow Editor preview of 2026-10-10 looked like FFmpeg's fault and
+   wasn't; see plan.md's progress log.)
+7. **Every codec and container has an oracle test.** FFmpeg/ffprobe, MediaInfo and Apple's own
+   players are used *only as oracles* in tests, never linked at runtime (§8).
+8. Commit after each completed task: `ketkino-K<n>: <task>`.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+- **No FFmpeg at runtime** in KDCP or the encoder app, on macOS.
+- **Decode** the professional and delivery formats editors actually receive (§4), with correct
+  colour metadata, timecode, variable frame rate and audio channel layouts.
+- **Encode and mux** the delivery and mastering formats (§4): H.264, HEVC, ProRes, DNxHR, AV1,
+  AAC, PCM, in MP4/MOV/MKV/MXF.
+- **Fast on Apple Silicon:** hardware decode/encode through VideoToolbox where the chip has the
+  engine, GPU colour conversion and scaling through wgpu/Metal, and multi-core SIMD software
+  codecs as the always-available fallback.
+- **Robust:** damaged files, odd containers, VFR phone footage and huge files fail gracefully
+  rather than crash. Demuxers and decoders are fuzzed.
+- **Batch-first API:** a transcode job is a value (input, output, preset). Jobs report progress,
+  can be cancelled, run in parallel under a resource budget, and keep memory bounded.
+
+### Non-goals (for now)
+- **ffmpeg command-line compatibility.** Ketkino has its own CLI and presets.
+- **Every format FFmpeg reads.** We cover the list in §4 and add formats when real users need them.
+- **Camera RAW** (RED, BRAW, ARRIRAW, ProRes RAW). These need vendor SDKs; they're a later plugin
+  question.
+- **Windows and Linux backends.** The code stays portable (hardware paths behind `cfg` and
+  traits), but only macOS ships at first, matching KDCP's Phase 9.
+- **Streaming protocols** (RTMP, HLS ingest, SRT). Files only.
+
+---
+
+## 2. What already exists
+
+### 2.1 FilmCraft (the main source)
+FilmCraft (`github.com/storytold/filmcraft`, **MIT OR Apache-2.0**, cloned at commit `7b6c134`
+in `~/.local/kdcp-tools/src/filmcraft`) is the ArtCraft team's Rust video editor. KDCP already
+takes its UI tokens. Its media stack is **clean-room**: written from the ITU/ISO/SMPTE specs, not
+translated from FFmpeg. Its own roadmap reports these as checked against conformance streams.
+
+| Area | FilmCraft crate | State (from its ROADMAP, 2026-10-08) |
+|---|---|---|
+| H.264 decode | `h264` (~10k lines) | Bit-exact on 37+ conformance streams; 500–600 fps 1080p |
+| HEVC decode | `hevc` (~7.6k) | Main / Main 10, bit-exact on 41 fixtures, ~225 fps 1080p |
+| AV1 decode | `av1` (~20k) | Main profile 8/10-bit, bit-exact vs libdav1d; **slow (~4 fps 1080p, no threading/SIMD yet)** |
+| VP9 decode | `vp9` (~8.6k) | Profiles 0–3, bit-exact on 50+ fixtures, frame-threaded |
+| ProRes | `prores` (~2.9k) | Decode + encode (SMPTE RDD 36) |
+| DNxHD/DNxHR | `dnx` (~5k) | Decode (all CIDs) + encode LB/SQ/HQ/HQX/444 |
+| MPEG-2 / MPEG-1 | `mpeg2v` | Decode, 4:2:2, interlaced (IMX/XDCAM) |
+| APV | `apv` | Decode + encode |
+| H.264 encode | `h264enc` (~8k) | High/Main/Baseline, CABAC/CAVLC, B-frames, CBR/VBR/2-pass |
+| AAC | `aac` | AAC-LC decode + encode |
+| Opus, AC-3 | `opus`, `ac3` | Decode only (Opus range-exact on RFC 8251 vectors) |
+| Containers | `isobmff`, `matroska`, `mxf`, `mpegts`, `ogg` | MP4/MOV and MKV/WebM demux **and mux**; MXF demux + writer (OP1a/OP-Atom); TS/PS and Ogg demux |
+| Hub | `codecs`, `media`, `frame`, `color` | `VideoDecoder` trait + factory registry (hardware first), GOP-aware seeking, frames with explicit colour metadata |
+| Hardware | `platform` | VideoToolbox decode + H.264/HEVC encode FFI on macOS (also NVENC, Media Foundation, VA-API); the only crate allowed `unsafe` |
+| GPU | `gpu` | wgpu compositor: YUV/RGB sampling, linear-light compositing in WGSL |
+
+**Gaps** (things neither FilmCraft nor KDCP has):
+- a software HEVC encoder;
+- AV1 encode;
+- encoders for Opus and FLAC;
+- E-AC-3;
+- zero-copy decoded frames into wgpu;
+- 10-bit/HDR HEVC encode on macOS;
+- AV1 decode speed.
+
+### 2.2 KDCP (this repo)
+- `kdcp-j2k`: our own JPEG2000 encoder (2.0–2.25× OpenJPEG). OpenJPEG is still the decoder.
+- `kdcp-mxf`: SMPTE DCP track files (picture, sound, timed text, encryption).
+- `kdcp-image` (crop, fit, Lanczos resize, colour to XYZ) and `kdcp-audio` (resample, channel
+  matrix, loudness).
+- `kdcp-media::MediaSource` / `MediaBackend`: the trait Ketkino must implement to replace
+  `FfmpegBackend` (§7).
+
+### 2.3 Apple Silicon hardware facts (to design around)
+- **VideoToolbox** decodes and encodes H.264 and HEVC (8- and 10-bit) on every Apple Silicon Mac.
+- **ProRes hardware** (decode and encode engines) exists only on M1 Pro/Max/Ultra and later
+  Pro/Max/Ultra chips. The base M1 here has none, so ProRes must be fast in software too.
+- **AV1 hardware decode** is on M3 and later. There's no hardware AV1 encode.
+- Decoded frames arrive as `CVPixelBuffer`s backed by `IOSurface`. A Metal texture can wrap the
+  same memory, so frames can reach the GPU **without a copy**. Today KDCP and FilmCraft both copy
+  to CPU memory.
+- Unified memory means CPU/GPU hand-offs are cheap, but a full-frame copy still costs real time at
+  4K (about 50 MB per RGB48 frame).
+
+---
+
+## 3. Licensing (decided: **MIT**, with one escape hatch)
+
+The user allowed GPL. **We don't need it, and MIT keeps more options open**, so Ketkino is
+**MIT**, like KDCP.
+
+- **FilmCraft code** is taken under its MIT option, with its copyright notice kept in
+  `ketkino/ATTRIBUTION.md` and in every vendored file.
+- **FFmpeg code is not translated into Ketkino.** A Rust port of FFmpeg C code is a derivative
+  work under FFmpeg's licence: LGPL-2.1+ for most of it, and GPL for parts such as some filters
+  and the x264/x265 wrappers. Porting it would put LGPL/GPL terms on every crate it touches and, if
+  linked statically, on the KDCP app.
+  - We **do** read FFmpeg's *architecture* (the split into format / codec / scale / resample /
+    filter, the packet → frame model, and how it handles timestamps and seeking). Architecture
+    isn't copyrightable.
+  - We use FFmpeg and ffprobe as **test oracles**.
+- **Escape hatch.** If a component ever can't be written clean-room in reasonable time, it may be
+  ported from FFmpeg into its **own crate** under LGPL-2.1-or-later (or GPL-2.0-or-later if it
+  comes from GPL parts). That crate is behind a Cargo feature that is off by default, and the
+  decision and the licence go in §11. Turning such a feature on in a shipped app is a user
+  decision, because it changes the app's licence obligations.
+- **Third-party crates** must be MIT/Apache/BSD/ISC/Zlib. For example `rav1e` (BSD-2) for AV1
+  encode and `rubato` (MIT) for resampling. Any GPL or AGPL crate (x264, x265, grok) is
+  plugin-only, behind a feature.
+
+---
+
+## 4. Format coverage targets
+
+**Decode** (the input side):
+
+| Kind | Must have (K1–K2) | Later |
+|---|---|---|
+| Video | H.264, HEVC (8/10-bit, 4:2:0/4:2:2), ProRes (all 422/4444 variants), DNxHD/DNxHR, MPEG-2, AV1, VP9, MJPEG, still images and sequences (PNG, TIFF, JPEG, DPX, EXR) | APV, E-AC-3 in TS, XAVC Intra/S checks, interlaced handling everywhere |
+| Audio | PCM (all widths, BWF), AAC, AC-3, MP3, FLAC, Opus, Vorbis | E-AC-3, ALAC |
+| Containers | MOV/MP4, MXF (OP1a/OP-Atom), MKV/WebM, MPEG-TS/PS, WAV/AIFF/BWF, Ogg | AVI, image sequence detection improvements |
+
+**Encode** (the output side):
+
+| Kind | Must have (K4) | Later |
+|---|---|---|
+| Video | H.264 (software `h264enc` + VideoToolbox), HEVC 8/10-bit (VideoToolbox; HDR10/HLG metadata), ProRes 422 Proxy…4444 (software; VideoToolbox on Pro/Max chips), DNxHR, image sequences (PNG/TIFF/EXR/DPX), JPEG2000 (from `kdcp-j2k`) | AV1 (`rav1e`), software HEVC (a large project; decide after K5) |
+| Audio | PCM, AAC-LC | Opus, FLAC, AC-3 |
+| Containers | MP4, MOV, MXF OP1a, MKV, WAV/BWF | MPEG-TS |
+
+---
+
+## 5. Architecture
+
+### 5.1 Layers (FFmpeg's split, in Rust)
+
+```
+                        ketkino-cli  (probe · transcode · bench)
+                                   │
+                      ketkino-pipeline  (jobs, presets, queue, progress, cancel)
+              ┌────────────────────┼────────────────────────┐
+     ketkino-format         ketkino-filter            ketkino-codec
+   (demux/mux registry)   (scale · colour · crop ·   (Decoder/Encoder traits,
+     MP4/MOV, MKV, MXF,    fps · deinterlace ·        registry: hardware first,
+     TS/PS, WAV, Ogg,      audio resample/mix/        then software)
+     image sequences)      loudness)                       │
+              │                    │            ┌──────────┼─────────────┐
+              │            ketkino-gpu          │  software codecs       │ ketkino-hw
+              │          (wgpu/Metal compute:   │  (FilmCraft h264, hevc,│ (VideoToolbox
+              │           YUV↔RGB, scaling,     │   av1, vp9, prores,    │  decode/encode,
+              │           colour, packing)      │   dnx, mpeg2v, aac,    │  IOSurface →
+              │                    │            │   opus, ac3, h264enc;  │  Metal, zero-copy)
+              │                    │            │   kdcp-j2k, rav1e)     │
+              └────────────────────┴────────────┴────────────────────────┘
+                       ketkino-core (packets, frames, pixel/sample formats,
+                       colour metadata, rational time, errors, byte I/O)
+```
+
+| Ketkino crate | Equivalent in FFmpeg | Contents |
+|---|---|---|
+| `ketkino-core` | libavutil | `Rational`, `Timestamp`, `Packet`, `VideoFrame`, `AudioFrame`, `PixelFormat`, `SampleFormat`, `ChannelLayout`, `ColourInfo` (primaries, transfer, matrix, range, HDR mastering metadata), `ByteSource` (file, mmap, positional reads), errors |
+| `ketkino-format` | libavformat | `Demuxer` / `Muxer` traits, a probe-by-content registry, and adapters over FilmCraft's container crates |
+| `ketkino-codec` | libavcodec | `Decoder` / `Encoder` traits, a registry, and adapters over the codec crates |
+| `ketkino-hw` | hwaccel + videotoolbox | VideoToolbox sessions, `CVPixelBuffer`/`IOSurface` frames, capability probing per chip. The only crate with `unsafe` (as in FilmCraft) |
+| `ketkino-gpu` | (none; swscale on GPU) | wgpu compute: YUV↔RGB with the right matrix and range, scaling (bilinear, bicubic, Lanczos), transfer functions and tone mapping, pixel format packing for encoders |
+| `ketkino-scale` | libswscale | The same conversions in SIMD software (the fallback and the reference for GPU tests) |
+| `ketkino-audio` | libswresample + af_* | Resampling, channel layout mapping, mixing, gain, EBU R128 loudness and true peak. Absorbs `kdcp-audio`'s DSP |
+| `ketkino-filter` | libavfilter | A small, typed filter chain (not a string graph): crop, scale, pad, fps conversion, deinterlace, colour transform, overlay/burn-in, audio loudnorm |
+| `ketkino-pipeline` | the ffmpeg tool's core | Transcode jobs, presets, bounded queues between stages, parallel jobs under a CPU/GPU/memory budget, progress, cancellation, resumable segments |
+| `ketkino-cli` | ffmpeg / ffprobe | `ketkino probe <file> [--json]`, `ketkino transcode <in> <out> --preset …`, `ketkino bench` |
+| `ketkino-testkit` | FATE | Corpus manifest, oracle runners (ffmpeg, ffprobe, mediainfo), PSNR/SSIM, golden hashes, fuzz targets |
+
+### 5.2 Core contracts (sketch; refined in K0)
+
+```rust
+// ketkino-format
+pub trait Demuxer: Send {
+    fn info(&self) -> &MediaInfo;                    // streams, durations, timecode, metadata
+    fn read_packet(&mut self) -> Result<Option<Packet>>;
+    fn seek(&mut self, stream: usize, t: Timestamp, mode: SeekMode) -> Result<()>; // to key frame / exact
+}
+pub trait Muxer: Send {
+    fn add_stream(&mut self, s: &StreamParams) -> Result<usize>;
+    fn write_packet(&mut self, p: Packet) -> Result<()>;
+    fn finish(self: Box<Self>) -> Result<()>;
+}
+
+// ketkino-codec
+pub trait Decoder: Send {
+    fn send(&mut self, p: Option<&Packet>) -> Result<()>;          // None = drain
+    fn receive(&mut self) -> Result<Option<Frame>>;                // decoded order → display order
+    fn flush(&mut self);                                           // after seeks
+}
+pub trait Encoder: Send {
+    fn send(&mut self, f: Option<&Frame>) -> Result<()>;
+    fn receive(&mut self) -> Result<Option<Packet>>;
+}
+// Frames can live in CPU memory or on the GPU (an IOSurface-backed texture); filters and
+// encoders say which they accept, and the pipeline inserts the one transfer that's needed.
+pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
+```
+
+- **The send/receive model** is FFmpeg's, and it's the right one. It handles B-frame reordering,
+  encoder delay and draining uniformly.
+- **The registry tries hardware first.** If a hardware session refuses a stream (profile, size,
+  chroma, chip), it falls back to software and logs why. Users can force either.
+- **Colour metadata is never dropped.** Every frame carries `ColourInfo`, and every conversion
+  states its input and output.
+
+### 5.3 How FilmCraft code comes in
+- **Vendor, don't depend.** FilmCraft's crates aren't published and we'll need to change APIs,
+  threading and SIMD. Copy the needed crates into `ketkino/vendor/filmcraft-*` with their licence
+  headers. Record the upstream commit in `ketkino/vendor/UPSTREAM.md`.
+- **Keep them as close to upstream as we can**, so fixes can flow both ways. Put adapters in
+  `ketkino-codec`/`ketkino-format`, not edits in the vendored crates. Where an edit is unavoidable
+  (performance, a bug), mark it `// ketkino:` and offer it upstream.
+- **First batch to vendor:** `bitstream`, `frame`, `color`, `time`, `isobmff`, `matroska`, `mxf`,
+  `mpegts`, `ogg`, `h264`, `hevc`, `av1`, `vp9`, `prores`, `dnx`, `mpeg2v`, `aac`, `opus`, `ac3`,
+  `h264enc`.
+- **`platform` (VideoToolbox) is a reference, not a vendor target.** Its design is written for an
+  editor's needs. `ketkino-hw` is rewritten around zero-copy IOSurface frames, reusing its FFI
+  knowledge.
+
+---
+
+## 6. Performance targets (M1, 8 cores; measured in K0, then tracked)
+
+| Path | Target | Notes |
+|---|---|---|
+| 4K H.264 / HEVC decode | ≥ 120 fps | VideoToolbox, frames stay on the GPU |
+| 1080p H.264 decode, software | ≥ 400 fps | FilmCraft reports 500–600 |
+| 1080p ProRes 422 HQ decode, software | ≥ 120 fps | No ProRes engine on base M1 |
+| 4K AV1 decode, software | ≥ 24 fps | Needs threading + SIMD work in `av1` (today ~4 fps at 1080p) |
+| 4K YUV → RGB48 + scale to 2K | ≤ 3 ms/frame | GPU (`ketkino-gpu`) |
+| 1080p H.264 encode | ≥ 200 fps hardware, ≥ 60 fps software | VideoToolbox vs `h264enc` |
+| 4K HEVC 10-bit encode | ≥ 60 fps | VideoToolbox |
+| 1080p ProRes 422 HQ encode, software | ≥ 60 fps | |
+| KDCP Editor preview, 4K source | ≥ 48 fps | Today 46 fps with FFmpeg after the 2026-10-10 fixes |
+| KDCP make, 4K H.264 source | encode-bound | Decode must take < 10% of the J2K encode time |
+
+---
+
+## 7. KDCP integration
+
+1. **Add `KetkinoBackend`.** It implements `kdcp_media::MediaBackend` next to `FfmpegBackend`, and
+   a Preferences setting ("Decoder: Ketkino / FFmpeg") plus `KDCP_DECODER=ffmpeg` choose between
+   them.
+2. **A/B-test on a corpus** (`kdcp-testkit`):
+   - Probed info (size, rate, SAR, colour, duration, audio layout) must equal FFmpeg's.
+   - Decoded frames must be bit-exact for H.264, HEVC, VP9, AV1 and MPEG-2. ProRes and DNx must
+     be ≥ 50 dB PSNR, since IDCT precision differs.
+   - DCPs made with either backend must pass ClairMeta, dcpverify and our verifier.
+3. **Switch the default** to Ketkino once the A/B suite and the KDCP UI tests pass.
+4. **Move `kdcp-export`** (screeners) to Ketkino's H.264 + AAC (MP4) and ProRes + PCM (MOV)
+   encoders.
+5. **Remove FFmpeg** from KDCP:
+   - drop the `ffmpeg-next` dependency, `cargo xtask ffmpeg` and the bundled dylibs;
+   - drop the LGPL notices and the source offer;
+   - record the bundle-size drop.
+6. **The Editor preview** uses Ketkino's zero-copy GPU path (hardware decode → GPU fit/scale →
+   texture) once K2 lands.
+
+---
+
+## 8. Testing strategy
+- **Corpus.** `ketkino/testdata/corpus.toml` lists files by URL and SHA-256. They're downloaded by
+  `cargo xtask fetch-corpus` to `~/.local/kdcp-tools/ketkino-corpus` and never committed.
+  Sources:
+  - conformance suites: JVT for H.264, the HEVC conformance streams, the AV1 Argon/libaom
+    vectors, the VP9 test vectors;
+  - Blender open movies (Tears of Steel, Sintel);
+  - Apple ProRes samples;
+  - files generated by our own encoders;
+  - a "nasty" set: VFR phone clips, truncated files, wrong metadata.
+- **Oracles** (tests only): `ffprobe -show_streams -show_format`, `ffmpeg -f framemd5` /
+  `-f rawvideo` for frame hashes, `mediainfo`, and `afinfo`/`avconvert` for Apple's own reading
+  of our MOV/MP4 output. Tests skip cleanly when a tool is missing (as `kdcp-testkit::Tool`
+  does).
+- **Fuzzing.** `cargo fuzz` targets for every demuxer and decoder. A nightly run must find no
+  panics, hangs or unbounded allocations on malformed input.
+- **Round trips.** Our encoder → our decoder → PSNR, and our encoder → ffmpeg's decoder, so we
+  never just agree with ourselves.
+- **Benchmarks.** `cargo xtask bench` writes `ketkino/docs/performance.md`. Regressions over 5%
+  fail the bench check.
+
+---
+
+## 9. Phased roadmap
+
+### Phase K0 — Bootstrap, baseline, decisions (≈2 days)
+- [ ] `ketkino/` workspace: MIT licence, `ATTRIBUTION.md`, lints (`unsafe_code = "deny"`, only
+      `ketkino-hw` allows it per module), CI script, and `xtask` with `bench` and `fetch-corpus`.
+- [ ] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
+      their own tests must pass inside our workspace.
+- [ ] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
+- [ ] Corpus manifest (about 40 files to start) and `fetch-corpus`.
+- [ ] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
+      fps per codec and resolution in the log; these replace any guessed targets in §6.
+- **Acceptance:** the workspace builds clean; the baseline table is in the log; FilmCraft's
+  tests pass in our tree.
+
+### Phase K1 — Demux and software decode (≈1–2 weeks)
+- [ ] `ketkino-format`:
+  - `Demuxer` adapters for MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, Ogg, WAV/AIFF/BWF and image
+    sequences;
+  - probing by content, not extension;
+  - timecode tracks;
+  - edit lists;
+  - VFR timestamps.
+- [ ] `ketkino-codec`: `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
+      MIT/Apache crates (e.g. `symphonia` parts) or clean-room code.
+- [ ] Seeking: exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
+- [ ] `ketkino probe [--json]`, with output comparable field by field with ffprobe.
+- [ ] `ketkino-scale`: the SIMD CPU conversion from any decoded format to RGB48/RGBA-F16/YUV,
+      with correct matrices and ranges (BT.601/709/2020, full/limited).
+- **Acceptance:**
+  - probe matches ffprobe on the whole corpus (allowed differences listed per field);
+  - decode matches FFmpeg (bit-exact or PSNR rule, §7.2) on every corpus file;
+  - fuzzing for one hour per demuxer finds nothing.
+
+### Phase K2 — Apple Silicon hardware decode and GPU conversion (≈1–2 weeks)
+- [ ] `ketkino-hw`: VideoToolbox decode sessions for H.264, HEVC (8/10-bit, 4:2:2 where the chip
+      allows), ProRes (Pro/Max chips) and AV1 (M3+), with capability probing per chip and clean
+      fallback to software.
+- [ ] **Zero-copy:** decoded `CVPixelBuffer` → `IOSurface` → Metal texture → wgpu texture, with
+      no CPU copy on the way to the GPU. Lifetimes are held by the frame, and the buffer pool
+      size is bounded.
+- [ ] `ketkino-gpu`: WGSL compute for YUV → RGB, scaling and colour transforms. Must match
+      `ketkino-scale` within 1 code value (16-bit) on test patterns.
+- [ ] Hardware/software selection logic, a forcing switch, and a log line saying which path ran.
+- **Acceptance:** the §6 decode targets are met for H.264/HEVC (hardware) and ProRes (software on
+  the base M1); there are no leaks in a 30-minute playback; decode stays correct when hardware is
+  forced off.
+
+### Phase K3 — KDCP on Ketkino (≈1 week)
+- [ ] `KetkinoBackend` in `kdcp-media`, the decoder preference, and an env override.
+- [ ] The A/B corpus suite in `kdcp-testkit` (§7.2) and DCP oracle runs with both backends.
+- [ ] Editor preview on the GPU path (decode → GPU fit/scale → texture).
+- [ ] Ketkino becomes the default; FFmpeg stays as a fallback feature until K6.
+- **Acceptance:**
+  - every KDCP test passes with Ketkino as the default;
+  - DCPs from both backends pass all three oracles;
+  - the Editor preview of a 4K H.264 source runs at ≥ 48 fps.
+
+### Phase K4 — Encode and mux (≈2–3 weeks)
+- [ ] `Encoder` adapters:
+  - H.264 (`h264enc` and VideoToolbox);
+  - HEVC 8/10-bit with HDR10/HLG metadata (VideoToolbox);
+  - ProRes (software, plus VideoToolbox where available) and DNxHR;
+  - AAC-LC and PCM;
+  - image sequences;
+  - JPEG2000 (via `kdcp-j2k`, behind a feature).
+- [ ] `Muxer`s for MP4, MOV, MKV, MXF OP1a and WAV/BWF:
+  - correct `colr`/`mdcv`/`clli`, timecode tracks, `edts` for encoder delay;
+  - fast start (moov first);
+  - interleaving by time.
+- [ ] Rate control presets (CRF/quality, CBR, VBR 2-pass where supported) and the encoder
+      settings the encoder app needs (profile/level, GOP, B-frames, colour tags).
+- **Acceptance:**
+  - every output plays in QuickTime Player and is read identically by ffprobe and MediaInfo;
+  - round-trip PSNR meets per-preset floors;
+  - the §6 encode targets are met.
+
+### Phase K5 — Pipeline, filters, presets, CLI (≈2 weeks)
+- [ ] `ketkino-filter`: crop, scale, pad, fps conversion (drop/duplicate, and blend later),
+      deinterlace (yadif-class, written clean-room), colour transform and tone map (PQ/HLG → SDR),
+      overlay/burn-in, and audio resample/remix/loudnorm.
+- [ ] `ketkino-pipeline`:
+  - a job graph with bounded queues;
+  - frames move CPU↔GPU only when a stage needs it;
+  - parallel jobs under a CPU/GPU/memory budget;
+  - progress (fps, ETA), cancel, and resumable segment encodes for long files.
+- [ ] Presets as TOML (H.264 1080p web, HEVC 4K HDR, ProRes 422 HQ master, DNxHR HQX, …) and
+      `ketkino transcode`.
+- [ ] A batch queue API (add many inputs × presets, watch folder hooks), which is the engine half
+      of the future encoder app.
+- **Acceptance:**
+  - a 2-hour 4K HEVC source transcodes to ProRes 422 HQ and H.264 1080p at once, with bounded
+    memory, correct A/V sync and correct timecode;
+  - cancel and resume work.
+
+### Phase K6 — Remove FFmpeg from KDCP (≈3 days)
+- [ ] `kdcp-export` on Ketkino.
+- [ ] Remove `ffmpeg-next`, `cargo xtask ffmpeg`, the bundled dylibs, and the LGPL notice and
+      source offer; update `ATTRIBUTION.md`, `plan.md` §2.1/§2.3/§6 and the packaging.
+- [ ] The KDCP manual QA items that touch media (§10 of plan.md) pass on the new build.
+- **Acceptance:** `otool -L` on `KDCP.app` shows no libav* libraries; the DMG is smaller (size
+  recorded); every KDCP test and oracle passes.
+
+### Phase K7 — Hardening (ongoing, starts after K3)
+- [ ] Nightly fuzzing, a corrupt-file corpus, and memory caps per job.
+- [ ] Speed work where the baseline showed gaps:
+  - AV1 threading and SIMD;
+  - HEVC 4:2:2;
+  - interlaced paths.
+- [ ] Missing formats as users report them: E-AC-3, ALAC, AVI, Opus/FLAC encode, AV1 encode
+      (`rav1e`).
+
+### Later (not scheduled)
+- The **batch encoder app** itself (UI, watch folders, presets library), on top of K5.
+- A software HEVC encoder (large: decide with real usage data).
+- Windows (Media Foundation, NVENC) and Linux (VA-API) backends, alongside KDCP's Phase 9.
+- Plugins for GPL/AGPL encoders (x264, x265) and vendor RAW SDKs, each behind a feature.
+
+---
+
+## 10. Risks
+| Risk | Mitigation |
+|---|---|
+| FilmCraft decoders are less tested on real camera and phone media (their own estimate ~75%) | Corpus of real files plus fuzzing from K1; FFmpeg A/B in KDCP stays until K6 |
+| AV1 software decode is far too slow today | Hardware AV1 on M3+; threading/SIMD in K7; KDCP rarely gets AV1 input |
+| Zero-copy IOSurface → wgpu needs wgpu-hal/Metal `unsafe` interop | Confined to `ketkino-hw`; a copying fallback path; tested under Metal validation |
+| Scope creep toward "all of FFmpeg" | §4 is the contract; new formats only by user demand |
+| Two upstreams (FilmCraft vendored + our edits) drift | Adapters instead of edits, `// ketkino:` markers, `UPSTREAM.md` sync log |
+| Licensing contamination | No FFmpeg code in MIT crates (§3); a crate-licence check in CI (`cargo deny`) |
+
+---
+
+## 11. Decision log
+| Date | Decision | Why |
+|---|---|---|
+| 2026-10-10 | Name: **Ketkino**; lives in `ketkino/` as its own workspace | Shared by KDCP and a future encoder app; can split into its own repo |
+| 2026-10-10 | Licence **MIT**; no FFmpeg code translated in; LGPL/GPL only as opt-in crates | Keeps KDCP MIT and leaves options open; GPL allowed by the user but not needed |
+| 2026-10-10 | FilmCraft codec/container crates are **vendored**, with adapters around them | Unpublished upstream; we need to change threading/SIMD; keeps a sync path |
+| 2026-10-10 | Hardware first, software always available | Base M1 lacks ProRes/AV1 engines; correctness must not depend on the chip |
+
+---
+
+## 12. Progress log
+- 2026-10-10 — Plan written. FilmCraft cloned at `7b6c134` and surveyed: codec and container crates
+  exist and are clean-room MIT/Apache. Gaps noted in §2.1. No Ketkino code yet.

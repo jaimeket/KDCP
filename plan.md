@@ -1246,7 +1246,8 @@ step, benchmarks, findings, "resume here"). Update it after every step.
     conversion (P3/Rec.709/custom).
   - **Professional output:** Blackmagic DeckLink / UltraStudio SDI/HDMI via the Desktop
     Video SDK, and 10-bit (30-bit) DisplayPort/HDMI where macOS supports it.
-- [ ] A native decode backend using FilmCraft's pure-Rust codecs to remove FFmpeg.
+- [ ] A native decode backend using FilmCraft's pure-Rust codecs to remove FFmpeg. **Now the
+      Ketkino engine: see [ketkino.md](ketkino.md)** (its own workspace in `ketkino/`).
 - [ ] Emailing KDMs (`lettre`), TMS upload (FTP/SCP), DCP-o-matic project import.
 - [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping, an
       audio upmixer.
@@ -1336,6 +1337,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 | 2026-10-08 | Licence **MIT** (user confirmed); clean-room vs DCP-o-matic | User decision; MIT-compatible with FilmCraft (MIT option) |
 | 2026-10-08 | **Single app** `KDCP.app` / one `kdcp` binary; Editor, Player, Batch and KDM are modes (`kdcp-mode-*` crates); GUI by default, CLI via subcommands | User decision |
 | 2026-10-08 | One in-process engine per app (`LocalEngine`) shared by all modes; persisted queue; IPC/remote engine moved to Phase 8+ | Follows from single app; still satisfies brief item 5 (one render engine all parts connect to) |
+| 2026-10-10 | Ketkino (FFmpeg replacement) lives in `ketkino/` at the repo root, outside `src/` | Shared with a future encoder app; an exception to rule 1 of §0 |
 | 2026-10-08 | macOS-only v1 (13+, Apple Silicon first, universal binary at packaging) | User decision |
 | 2026-10-08 | SMPTE primary, Interop kept as a variant | User decision |
 | 2026-10-08 | `danger` token `#E8664F` instead of FilmCraft's `#DC513D` | Contrast test: 4.47:1 on brand black fails AA |
