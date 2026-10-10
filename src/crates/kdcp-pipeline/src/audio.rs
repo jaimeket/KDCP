@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, anyhow};
 use kdcp_audio::{ChannelMap, Resampler, db_to_gain, pack_24le};
 use kdcp_core::Uuid;
-use kdcp_media::{FfmpegBackend, MediaBackend, MediaSource, StreamSelection};
+use kdcp_media::{MediaSource, StreamSelection};
 use kdcp_mxf::mca::{Mca, Soundfield};
 use kdcp_mxf::{ContentKey, Essence, SoundInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
@@ -132,15 +132,14 @@ impl AudioStream {
             .audio
             .get(c.audio.stream)
             .context("audio stream missing")?;
-        let mut src = FfmpegBackend
-            .open(
-                &c.path,
-                StreamSelection {
-                    video: false,
-                    audio: Some(c.audio.stream),
-                },
-            )
-            .with_context(|| format!("{}", c.path.display()))?;
+        let mut src = kdcp_media::open_movie(
+            &c.path,
+            StreamSelection {
+                video: false,
+                audio: Some(c.audio.stream),
+            },
+        )
+        .with_context(|| format!("{}", c.path.display()))?;
         // Trims are content frames for video content, DCP frames for audio-only content.
         let trim_seconds = match (&ex.video, piece.kind) {
             (Some(v), ContentType::Movie) if piece.has_video => {

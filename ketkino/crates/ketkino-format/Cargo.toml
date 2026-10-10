@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 ketkino-core = { path = "../ketkino-core" }
 filmcraft-isobmff = { workspace = true }
+filmcraft-bitstream = { workspace = true }
 filmcraft-mpegts = { workspace = true }
 filmcraft-mpeg2v = { workspace = true }
 filmcraft-ac3 = { workspace = true }

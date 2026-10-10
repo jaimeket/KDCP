@@ -29,6 +29,7 @@ pub struct MpegTsDemuxer {
     /// Streams that have packets (stream index → file stream index).
     map: Vec<usize>,
     cursors: Vec<usize>,
+    enabled: Vec<bool>,
 }
 
 fn map_err(e: ts::Error) -> Error {
@@ -64,10 +65,14 @@ impl MpegTsDemuxer {
         let duration = (hi >= lo).then(|| Timestamp::new(hi - lo, TB));
         let cursors = vec![0; streams.len()];
         let info = MediaInfo { container, duration, streams, metadata: Vec::new() };
-        Ok(MpegTsDemuxer { src, file, info, map, cursors })
+        let enabled = vec![true; cursors.len()];
+        Ok(MpegTsDemuxer { src, file, info, map, cursors, enabled })
     }
 
     fn unit(&self, s: usize) -> Option<&ts::Unit> {
+        if !self.enabled[s] {
+            return None;
+        }
         self.file.streams[self.map[s]].units.get(self.cursors[s])
     }
 }
@@ -75,6 +80,10 @@ impl MpegTsDemuxer {
 impl Demuxer for MpegTsDemuxer {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn select(&mut self, streams: &[usize]) {
+        self.enabled = (0..self.cursors.len()).map(|i| streams.contains(&i)).collect();
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>> {

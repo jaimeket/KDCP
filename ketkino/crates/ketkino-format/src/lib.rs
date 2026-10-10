@@ -4,6 +4,7 @@
 
 mod aiff;
 mod annexb;
+mod bitstream;
 mod flac;
 mod image;
 mod mkv;
@@ -93,6 +94,10 @@ pub trait Demuxer: Send {
     /// `t`. Returns the target time on the stream's time base for [`SeekMode::Exact`], so the
     /// caller can decode forward and drop frames up to it.
     fn seek(&mut self, stream: usize, t: Timestamp, mode: SeekMode) -> Result<Timestamp>;
+
+    /// A hint that only these streams will be read: demuxers that can skip the others' data
+    /// without reading it do so. Packets of other streams may still be returned.
+    fn select(&mut self, _streams: &[usize]) {}
 }
 
 /// A demuxer whose panics (bugs triggered by damaged files) become errors.
@@ -107,6 +112,9 @@ impl Demuxer for Guarded {
     }
     fn seek(&mut self, stream: usize, t: Timestamp, mode: SeekMode) -> Result<Timestamp> {
         ketkino_core::guard("demuxer", || self.0.seek(stream, t, mode))
+    }
+    fn select(&mut self, streams: &[usize]) {
+        self.0.select(streams);
     }
 }
 

@@ -36,6 +36,7 @@ pub struct MxfDemuxer {
     file: mxf::MxfFile,
     info: MediaInfo,
     cursors: Vec<Cursor>,
+    enabled: Vec<bool>,
     /// Which MXF tracks became streams (and under which stream index).
     stream_track: Vec<usize>,
 }
@@ -73,7 +74,8 @@ impl MxfDemuxer {
         let duration = streams.iter().filter_map(|s| s.duration).max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let cursors = vec![Cursor::default(); streams.len()];
         let info = MediaInfo { container: ContainerKind::Mxf, duration, streams, metadata };
-        Ok(MxfDemuxer { src, file, info, cursors, stream_track })
+        let enabled = vec![true; cursors.len()];
+        Ok(MxfDemuxer { src, file, info, cursors, enabled, stream_track })
     }
 
     fn track(&self, stream: usize) -> &mxf::EssenceTrack {
@@ -83,7 +85,7 @@ impl MxfDemuxer {
     /// The time of a stream's next packet, for interleaving.
     fn next_time(&self, stream: usize) -> Option<Timestamp> {
         let c = self.cursors[stream];
-        if c.done {
+        if c.done || !self.enabled[stream] {
             return None;
         }
         let t = self.track(stream);
@@ -99,6 +101,10 @@ impl MxfDemuxer {
 impl Demuxer for MxfDemuxer {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn select(&mut self, streams: &[usize]) {
+        self.enabled = (0..self.cursors.len()).map(|i| streams.contains(&i)).collect();
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>> {

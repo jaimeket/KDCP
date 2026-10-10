@@ -2,7 +2,7 @@
 
 use crate::{AudioInfo, ContainerKind, Demuxer, MediaInfo, SeekMode, StreamInfo, VideoInfo};
 use filmcraft_isobmff as iso;
-use ketkino_core::{ByteSource, CodecId, ColourInfo, Error, MasteringDisplay, Packet, Rational, Result, StreamKind, Timestamp};
+use ketkino_core::{ByteSource, CodecId, ColourInfo, ColourRange, Error, MasteringDisplay, Packet, Rational, Result, StreamKind, Timestamp};
 use std::io;
 use std::sync::Arc;
 
@@ -27,6 +27,8 @@ pub struct Mp4Demuxer {
     info: MediaInfo,
     /// Next sample index per track.
     cursor: Vec<usize>,
+    /// Tracks to read (all, until [`Demuxer::select`] narrows it).
+    enabled: Vec<bool>,
 }
 
 fn map_err(e: iso::Error) -> Error {
@@ -49,11 +51,15 @@ impl Mp4Demuxer {
             metadata: file.metadata.entries.clone(),
         };
         let cursor = vec![0; file.tracks.len()];
-        Ok(Mp4Demuxer { src: Src(src), file, info, cursor })
+        let enabled = vec![true; cursor.len()];
+        Ok(Mp4Demuxer { src: Src(src), file, info, cursor, enabled })
     }
 
     /// Presentation-shifted decode time of a track's next sample, for interleaving.
     fn next_dts(&self, track: usize) -> Option<Timestamp> {
+        if !self.enabled[track] {
+            return None;
+        }
         let t = &self.file.tracks[track];
         let s = t.samples.get(self.cursor[track])?;
         Some(Timestamp::new(s.dts + t.edit_offset, Rational::new(1, t.timescale.max(1) as i64)))
@@ -63,6 +69,10 @@ impl Mp4Demuxer {
 impl Demuxer for Mp4Demuxer {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn select(&mut self, streams: &[usize]) {
+        self.enabled = (0..self.cursor.len()).map(|i| streams.contains(&i)).collect();
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>> {
@@ -132,7 +142,12 @@ fn stream_info(index: usize, t: &iso::Track, movie_timescale: u32) -> StreamInfo
         iso::TrackKind::Other => StreamKind::Data,
     };
     let tag = t.entries.first().map(|e| e.format.to_string_lossy());
-    let video = (kind == StreamKind::Video).then(|| video_info(t)).flatten();
+    let mut video = (kind == StreamKind::Video).then(|| video_info(t)).flatten();
+    let extra = codec.map(extradata).unwrap_or_default();
+    let id = codec.map(codec_id).unwrap_or_else(|| CodecId::Unknown("unknown".into()));
+    if let (Some(v), Some(c)) = (video.as_mut(), crate::bitstream::sps_colour(&id, &extra)) {
+        crate::bitstream::merge_colour(&mut v.colour, &c);
+    }
     let audio = (kind == StreamKind::Audio).then(|| audio_info(t)).flatten();
     let start_timecode = match codec {
         Some(iso::CodecConfig::Timecode(c)) => c.start_frame.map(|f| c.format_frame(f)),
@@ -219,6 +234,13 @@ fn video_info(t: &iso::Track) -> Option<VideoInfo> {
     };
     let interlaced_tff = v.field_info.filter(|f| f.fields == 2).map(|f| f.detail != 6 && f.detail != 14);
     let mut colour = v.color.as_ref().map(colour_info).unwrap_or_default();
+    if matches!(t.codec(), Some(iso::CodecConfig::Jpeg { .. })) {
+        // JPEG frames are full range with the JFIF (BT.601) matrix, whatever the track says.
+        colour.range = ColourRange::Full;
+        if colour.matrix == ketkino_core::ColourMatrix::Unspecified {
+            colour.matrix = ketkino_core::ColourMatrix::Bt601;
+        }
+    }
     colour.mastering = v.mastering_display.map(|m| MasteringDisplay {
         primaries: m.primaries.map(|(x, y)| [x, y]),
         white_point: [m.white_point.0, m.white_point.1],

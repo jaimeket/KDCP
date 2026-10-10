@@ -1,0 +1,277 @@
+//! Ketkino backend: demuxing, decoding and colour conversion in Rust (hardware decode through
+//! VideoToolbox where the chip has it), replacing FFmpeg. Plan: ketkino.md §7.
+
+use std::path::Path;
+
+use kdcp_core::Rational;
+use kdcp_image::Rgb16Image;
+use ketkino_codec::{DecoderOptions, Frame, HwPolicy, MediaReader};
+use ketkino_core::{AudioFrame, ColourMatrix, ColourRange, PixelFormat, SampleFormat, StreamKind, Timestamp};
+use ketkino_format::{ContainerKind, StreamInfo};
+use ketkino_scale::{ChromaSiting, ConvertOptions};
+
+use crate::{
+    AudioBlock, AudioStreamInfo, Error, MediaBackend, MediaInfo, MediaSource, Result, StreamSelection,
+    VideoFrame, VideoInfo,
+};
+
+/// Where chroma sits when converting to RGB. FFmpeg's swscale (what DCPs were made with until
+/// now) assumes it sits between luma pairs; MPEG-2, H.264 and HEVC specify the left sample.
+/// `Centre` keeps output continuous with those DCPs. `KDCP_CHROMA=left` picks the spec's.
+fn chroma_siting() -> ChromaSiting {
+    match std::env::var("KDCP_CHROMA").as_deref() {
+        Ok("left") => ChromaSiting::Left,
+        _ => ChromaSiting::Centre,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KetkinoBackend;
+
+impl MediaBackend for KetkinoBackend {
+    fn open(&self, path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>> {
+        Ok(Box::new(KetkinoSource::open(path, streams)?))
+    }
+}
+
+pub struct KetkinoSource {
+    info: MediaInfo,
+    reader: MediaReader,
+    video: Option<VideoLane>,
+    audio: Option<usize>,
+    /// Frames before this time are dropped (accurate seeking).
+    discard_before: Option<f64>,
+    convert: ConvertOptions,
+    /// The first video frame, decoded at open to prove the stream is decodable.
+    primed_video: Option<Frame>,
+    primed_audio: Option<Frame>,
+}
+
+struct VideoLane {
+    stream: usize,
+    time_base: ketkino_core::Rational,
+}
+
+fn rational(r: ketkino_core::Rational) -> Option<Rational> {
+    (r.den > 0 && r.num > 0).then(|| Rational::new(r.num, r.den).ok()).flatten()
+}
+
+fn container_name(k: ContainerKind) -> &'static str {
+    match k {
+        ContainerKind::Mp4 | ContainerKind::Mov => "mov,mp4,m4a,3gp,3g2,mj2",
+        ContainerKind::Matroska | ContainerKind::WebM => "matroska,webm",
+        ContainerKind::MpegTs => "mpegts",
+        ContainerKind::MpegPs => "mpeg",
+        ContainerKind::AnnexB => "h264",
+        ContainerKind::Png | ContainerKind::Jpeg | ContainerKind::Tiff | ContainerKind::Dpx => "image2",
+        other => other.name(),
+    }
+}
+
+fn layout_name(channels: u16) -> String {
+    match channels {
+        1 => "mono".into(),
+        2 => "stereo".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} channels"),
+    }
+}
+
+fn colour_space_name(m: ColourMatrix) -> &'static str {
+    match m {
+        ColourMatrix::Bt709 => "bt709",
+        ColourMatrix::Bt601 => "smpte170m",
+        ColourMatrix::Bt2020Ncl => "bt2020ncl",
+        ColourMatrix::Identity => "rgb",
+        ColourMatrix::Unspecified => "unspecified",
+    }
+}
+
+fn seconds(t: Timestamp) -> f64 {
+    t.seconds()
+}
+
+impl KetkinoSource {
+    pub fn open(path: &Path, select: StreamSelection) -> Result<Self> {
+        let open_err = |m: String| Error::Open { path: path.to_path_buf(), message: m };
+        let demux = ketkino_format::open_path(path).map_err(|e| open_err(e.to_string()))?;
+        let mi = demux.info().clone();
+
+        // The biggest video stream, like FFmpeg's "best".
+        let video_stream: Option<&StreamInfo> = mi
+            .streams
+            .iter()
+            .filter(|s| s.kind == StreamKind::Video && s.video.is_some())
+            .max_by_key(|s| s.video.as_ref().map_or(0, |v| v.width as u64 * v.height as u64));
+        let video_info = video_stream.and_then(|s| {
+            let v = s.video.as_ref()?;
+            Some(VideoInfo {
+                codec: s.codec.name(),
+                width: v.width,
+                height: v.height,
+                frame_rate: rational(v.avg_frame_rate).unwrap_or(Rational::integer(24)),
+                sample_aspect: rational(v.sar).unwrap_or(Rational::integer(1)),
+                frames: s.packets.filter(|&n| n > 0),
+                colour_space: colour_space_name(v.colour.matrix).into(),
+                full_range: v.colour.range == ColourRange::Full,
+            })
+        });
+        let audio_streams: Vec<&StreamInfo> = mi.streams.iter().filter(|s| s.kind == StreamKind::Audio && s.audio.is_some()).collect();
+        let audio_info: Vec<AudioStreamInfo> = audio_streams
+            .iter()
+            .enumerate()
+            .map(|(n, s)| {
+                let a = s.audio.as_ref().expect("filtered");
+                AudioStreamInfo { index: n, codec: s.codec.name(), channels: a.channels, sample_rate: a.sample_rate, layout: layout_name(a.channels) }
+            })
+            .collect();
+
+        let mut wanted = Vec::new();
+        let video = match (select.video, video_stream) {
+            (true, Some(s)) => {
+                wanted.push(s.index);
+                Some(VideoLane { stream: s.index, time_base: s.time_base })
+            }
+            _ => None,
+        };
+        let audio = select.audio.and_then(|n| audio_streams.get(n)).map(|s| {
+            wanted.push(s.index);
+            s.index
+        });
+        let opts = DecoderOptions { hw: HwPolicy::Auto, gpu_surfaces: false };
+        let mut reader = MediaReader::new(demux, &wanted, opts).map_err(|e| open_err(e.to_string()))?;
+        reader.lenient = true;
+
+        let info = MediaInfo {
+            path: path.to_path_buf(),
+            format: container_name(mi.container).to_string(),
+            duration_seconds: mi.duration.map(seconds).filter(|d| *d > 0.0),
+            video: video_info,
+            audio: audio_info,
+        };
+        let convert = ConvertOptions { format: PixelFormat::Rgb48, siting: chroma_siting(), ..Default::default() };
+        // Decode the first frame now: some streams only show they can't be decoded (a profile
+        // Ketkino lacks) at their first packet, and opening must fail then, so callers can fall back.
+        let mut prime = |stream: Option<usize>| -> Result<Option<Frame>> {
+            match stream {
+                Some(s) => reader.next_frame(s).map_err(|e| open_err(e.to_string())),
+                None => Ok(None),
+            }
+        };
+        let primed_video = prime(video.as_ref().map(|v| v.stream))?;
+        let primed_audio = prime(audio)?;
+        Ok(KetkinoSource { info, reader, video, audio, discard_before: None, convert, primed_video, primed_audio })
+    }
+}
+
+impl MediaSource for KetkinoSource {
+    fn info(&self) -> &MediaInfo {
+        &self.info
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<()> {
+        // In the first selected stream's time base; the demuxer lands at the key frame at or
+        // before it and everything is decoded forward from there.
+        let tb = self
+            .video
+            .as_ref()
+            .map(|v| v.time_base)
+            .or_else(|| self.audio.and_then(|a| self.reader.stream(a).ok().map(|s| s.time_base)))
+            .unwrap_or(ketkino_core::Rational::new(1, 1000));
+        let t = Timestamp::new((seconds / tb.as_f64()).round() as i64, tb);
+        self.reader.seek_raw(t).map_err(|e| Error::Decode(format!("seek: {e}")))?;
+        (self.primed_video, self.primed_audio) = (None, None);
+        // Keep frames that start within half a frame of the target, so a seek to a frame
+        // boundary returns that frame despite timestamp rounding.
+        let half_frame = self.info.video.as_ref().map_or(0.0, |v| 0.5 / v.frame_rate.to_f64());
+        self.discard_before = Some(seconds - half_frame);
+        Ok(())
+    }
+
+    fn next_video(&mut self) -> Result<Option<VideoFrame>> {
+        let Some(lane) = &self.video else { return Ok(None) };
+        let stream = lane.stream;
+        loop {
+            let next = match self.primed_video.take() {
+                Some(f) => Some(f),
+                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+            };
+            let Some(frame) = next else { return Ok(None) };
+            let Frame::Video(f) = frame else { continue };
+            let t = f.pts.map_or(0.0, seconds);
+            if self.discard_before.is_some_and(|d| t < d) {
+                continue;
+            }
+            let rgb = ketkino_scale::convert(&f, &self.convert).map_err(|e| Error::Decode(format!("colour conversion: {e}")))?;
+            let planes = rgb.cpu_planes().ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
+            let (w, h) = (rgb.width as usize, rgb.height as usize);
+            let plane = &planes.0[0];
+            let mut data = Vec::with_capacity(w * h * 3);
+            for y in 0..h {
+                let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
+                data.extend(row.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+            }
+            let image = Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))?;
+            return Ok(Some(VideoFrame { image, time_seconds: t }));
+        }
+    }
+
+    fn next_audio(&mut self) -> Result<Option<AudioBlock>> {
+        let Some(stream) = self.audio else { return Ok(None) };
+        loop {
+            let next = match self.primed_audio.take() {
+                Some(f) => Some(f),
+                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+            };
+            let Some(frame) = next else { return Ok(None) };
+            let Frame::Audio(a) = frame else { continue };
+            let block = AudioBlock {
+                time_seconds: a.pts.map_or(0.0, seconds),
+                channels: a.layout.channels(),
+                sample_rate: a.sample_rate,
+                samples: to_f32(&a),
+            };
+            let block = match self.discard_before {
+                Some(d) => match trim_audio(block, d) {
+                    Some(b) => b,
+                    None => continue,
+                },
+                None => block,
+            };
+            return Ok(Some(block));
+        }
+    }
+}
+
+/// Interleaved f32 in -1..1, whatever the decoder produced.
+fn to_f32(a: &AudioFrame) -> Vec<f32> {
+    let bytes = a.format.bytes();
+    let n = a.samples * a.layout.channels() as usize;
+    let mut out = Vec::with_capacity(n);
+    for b in a.data.chunks_exact(bytes).take(n) {
+        out.push(match a.format {
+            SampleFormat::U8 => (b[0] as f32 - 128.0) / 128.0,
+            SampleFormat::S16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+            SampleFormat::S24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
+            SampleFormat::S32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0,
+            SampleFormat::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            SampleFormat::F64 => f64::from_le_bytes(b[..8].try_into().expect("8 bytes")) as f32,
+        });
+    }
+    out
+}
+
+/// Drops the part of a block before `start` seconds; `None` if all of it is earlier.
+fn trim_audio(mut block: AudioBlock, start: f64) -> Option<AudioBlock> {
+    let end = block.time_seconds + block.frames() as f64 / block.sample_rate as f64;
+    if end <= start {
+        return None;
+    }
+    if block.time_seconds < start {
+        let skip = ((start - block.time_seconds) * block.sample_rate as f64).round() as usize;
+        block.samples.drain(..skip.min(block.frames()) * block.channels as usize);
+        block.time_seconds = start;
+    }
+    Some(block)
+}

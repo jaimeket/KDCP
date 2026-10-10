@@ -13,6 +13,7 @@ mod h264;
 mod hevc;
 mod hw;
 mod image;
+mod media_reader;
 mod mp3;
 mod mpeg2;
 mod opus;
@@ -25,6 +26,7 @@ mod vp9;
 use ketkino_core::{AudioFrame, CodecId, Error, Packet, Result, Timestamp, VideoFrame};
 use ketkino_format::StreamInfo;
 
+pub use media_reader::MediaReader;
 pub use reader::StreamReader;
 
 #[derive(Clone, Debug)]

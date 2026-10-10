@@ -59,6 +59,13 @@ ebur128 = "0.1"
 openjpeg-sys = "1"
 ffmpeg-next = "9"
 
+# Ketkino (the media engine in ../ketkino; its own workspace, built from here by path)
+ketkino-core = { path = "../ketkino/crates/ketkino-core" }
+ketkino-format = { path = "../ketkino/crates/ketkino-format" }
+ketkino-codec = { path = "../ketkino/crates/ketkino-codec" }
+ketkino-scale = { path = "../ketkino/crates/ketkino-scale" }
+ketkino-gpu = { path = "../ketkino/crates/ketkino-gpu" }
+
 # crypto (RustCrypto: keep these on matching digest/cipher generations)
 aes = "0.9"
 hmac = "0.13"

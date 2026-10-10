@@ -45,6 +45,7 @@ pub struct OggDemuxer {
     /// Per stream: (ogg stream index, start of each packet in the stream's time base).
     map: Vec<(usize, Vec<i64>)>,
     cursors: Vec<usize>,
+    enabled: Vec<bool>,
 }
 
 fn map_err(e: ogg::Error) -> Error {
@@ -74,7 +75,8 @@ impl OggDemuxer {
         });
         let cursors = vec![0; streams.len()];
         let info = MediaInfo { container: ContainerKind::Ogg, duration, streams, metadata: Vec::new() };
-        Ok(OggDemuxer { src, file, info, map, cursors })
+        let enabled = vec![true; cursors.len()];
+        Ok(OggDemuxer { src, file, info, map, cursors, enabled })
     }
 }
 
@@ -156,10 +158,17 @@ impl Demuxer for OggDemuxer {
         &self.info
     }
 
+    fn select(&mut self, streams: &[usize]) {
+        self.enabled = (0..self.cursors.len()).map(|i| streams.contains(&i)).collect();
+    }
+
     fn read_packet(&mut self) -> Result<Option<Packet>> {
         // The stream whose next packet completes on the earliest page.
         let mut best: Option<(usize, u32)> = None;
         for (s, &(oi, _)) in self.map.iter().enumerate() {
+            if !self.enabled[s] {
+                continue;
+            }
             if let Some(p) = self.file.streams[oi].packets.get(self.cursors[s])
                 && best.is_none_or(|(_, b)| p.page < b)
             {

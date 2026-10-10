@@ -10,6 +10,11 @@ description = "Media decoding: MediaSource trait, FFmpeg and image-sequence back
 [dependencies]
 kdcp-core.workspace = true
 kdcp-image.workspace = true
+ketkino-core.workspace = true
+ketkino-format.workspace = true
+ketkino-codec.workspace = true
+ketkino-scale.workspace = true
+log = "0.4"
 thiserror.workspace = true
 tracing.workspace = true
 ffmpeg-next.workspace = true

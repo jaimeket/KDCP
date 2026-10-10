@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use kdcp_core::Rational;
-use kdcp_media::{FfmpegBackend, IMAGE_EXTENSIONS, MediaBackend, MediaInfo, StreamSelection};
+use kdcp_media::{IMAGE_EXTENSIONS, MediaBackend, MediaInfo, StreamSelection};
 use kdcp_project::{Content, ContentType, Examined, ExaminedAudio, ExaminedVideo};
 
 /// Probes a file, image-sequence folder or still image.
@@ -53,15 +53,14 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
             audio: Vec::new(),
         });
     }
-    let src = FfmpegBackend
-        .open(
-            path,
-            StreamSelection {
-                video: true,
-                audio: None,
-            },
-        )
-        .with_context(|| format!("{}", path.display()))?;
+    let src = kdcp_media::open_movie(
+        path,
+        StreamSelection {
+            video: true,
+            audio: None,
+        },
+    )
+    .with_context(|| format!("{}", path.display()))?;
     Ok(from_info(src.info(), ContentType::Movie))
 }
 

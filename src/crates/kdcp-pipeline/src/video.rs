@@ -18,7 +18,7 @@ use kdcp_image::fit::FitParams;
 use kdcp_image::place::{FrameSettings, prepare_frame};
 use kdcp_image::{Rgb16Image, Xyz12Image};
 use kdcp_j2k::{J2kEncoder, J2kParams};
-use kdcp_media::{FfmpegBackend, ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
+use kdcp_media::{ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
 use kdcp_mxf::{ContentKey, Essence, PictureInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film};
@@ -239,8 +239,8 @@ impl Reader {
             ContentType::ImageSequence => {
                 ImageSequenceBackend { frame_rate: rate }.open(&c.path, select)
             }
-            ContentType::Movie if fast => FfmpegBackend.open_fast(&c.path, select),
-            ContentType::Movie => FfmpegBackend.open(&c.path, select),
+            ContentType::Movie if fast => kdcp_media::open_movie_preview(&c.path, select),
+            ContentType::Movie => kdcp_media::open_movie(&c.path, select),
             ContentType::Subtitles => return Err(anyhow!("subtitle content has no video")),
         }
         .with_context(|| format!("{}", c.path.display()))?;

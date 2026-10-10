@@ -125,6 +125,10 @@ fn stream_info(index: usize, t: &mkv::Track, tb: Rational) -> StreamInfo {
             rotation: v.display_rotation().unwrap_or(0),
         }
     });
+    let mut video = video;
+    if let (Some(v), Some(c)) = (video.as_mut(), crate::bitstream::sps_colour(&codec, &extradata)) {
+        crate::bitstream::merge_colour(&mut v.colour, &c);
+    }
     let audio = t.audio.as_ref().map(|a| AudioInfo {
         sample_rate: a.output_sampling_frequency.unwrap_or(a.sampling_frequency) as u32,
         channels: a.channels as u16,
