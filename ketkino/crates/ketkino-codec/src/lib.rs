@@ -3,10 +3,14 @@
 //! [`open_decoder`] picks a decoder for a stream. Hardware decoders will be tried first once
 //! `ketkino-hw` exists (K2); today everything is software.
 
+mod aac;
+mod ac3;
+mod audio_util;
 mod dnx;
 mod h264;
 mod hevc;
 mod mpeg2;
+mod opus;
 mod pcm;
 mod prores;
 
@@ -41,6 +45,9 @@ pub fn open_decoder(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
         CodecId::ProRes => Ok(Box::new(prores::ProResDecoder::new(stream)?)),
         CodecId::Dnxhd => Ok(Box::new(dnx::DnxDecoder::new(stream)?)),
         CodecId::Mpeg2Video | CodecId::Mpeg1Video => Ok(Box::new(mpeg2::Mpeg2Decoder::new(stream)?)),
+        CodecId::Aac => Ok(Box::new(aac::AacDecoder::new(stream)?)),
+        CodecId::Opus => Ok(Box::new(opus::OpusDecoder::new(stream)?)),
+        CodecId::Ac3 => Ok(Box::new(ac3::Ac3Decoder::new(stream)?)),
         CodecId::Pcm { .. } => Ok(Box::new(pcm::PcmDecoder::new(stream)?)),
         other => Err(Error::unsupported(format!("no decoder for {}", other.name()))),
     }

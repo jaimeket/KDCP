@@ -97,11 +97,16 @@ pub fn ffmpeg_rawvideo(file: &Path, pix_fmt: &str, frames: Option<u32>) -> Resul
 
 /// Decodes the first audio stream with ffmpeg to raw interleaved samples (`s16le`, `s24le`, ...).
 pub fn ffmpeg_rawaudio(file: &Path, sample_fmt: &str) -> Result<Vec<u8>, String> {
+    ffmpeg_rawaudio_nth(file, 0, sample_fmt)
+}
+
+/// Like [`ffmpeg_rawaudio`] for the `n`th audio stream.
+pub fn ffmpeg_rawaudio_nth(file: &Path, n: usize, sample_fmt: &str) -> Result<Vec<u8>, String> {
     let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found")?;
     let out = Command::new(ffmpeg)
         .args(["-v", "error", "-i"])
         .arg(file)
-        .args(["-map", "0:a:0", "-vn", "-f", sample_fmt, "-acodec", &format!("pcm_{sample_fmt}"), "-"])
+        .args(["-map", &format!("0:a:{n}"), "-vn", "-f", sample_fmt, "-acodec", &format!("pcm_{sample_fmt}"), "-"])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -120,6 +125,18 @@ pub fn psnr_u8(a: &[u8], b: &[u8]) -> f64 {
     }
     let mse = sse as f64 / a.len() as f64;
     10.0 * (255.0f64 * 255.0 / mse).log10()
+}
+
+/// Signal-to-noise ratio in dB of `ours` against the reference `theirs`, both little-endian `f32`
+/// buffers compared over their common length; `f64::INFINITY` if identical.
+pub fn snr_f32le(ours: &[u8], theirs: &[u8]) -> f64 {
+    let (mut sig, mut noise) = (0f64, 0f64);
+    for (a, b) in ours.as_chunks::<4>().0.iter().zip(theirs.as_chunks::<4>().0) {
+        let (a, b) = (f32::from_le_bytes(*a) as f64, f32::from_le_bytes(*b) as f64);
+        sig += b * b;
+        noise += (a - b) * (a - b);
+    }
+    if noise == 0.0 { f64::INFINITY } else { 10.0 * (sig / noise).log10() }
 }
 
 /// Same for 16-bit samples with the given peak (e.g. 1023 for 10-bit).

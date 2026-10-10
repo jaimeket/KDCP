@@ -2,7 +2,7 @@
 
 use ketkino_codec::{Frame, open_decoder};
 use ketkino_core::{FileSource, StreamKind};
-use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawvideo, psnr_u8, psnr_u16, require_tool};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawaudio_nth, ffmpeg_rawvideo, psnr_u8, psnr_u16, require_tool, snr_f32le};
 use std::sync::Arc;
 
 /// Decodes the first video stream to rawvideo bytes (frames in display order) and counts them.
@@ -165,4 +165,67 @@ fn mpeg2_interlaced_in_ts_matches() {
 #[test]
 fn ts_h264_with_b_frames_is_bit_exact() {
     expect_bit_exact("gen/h264_aac_ac3.ts", "yuv420p");
+}
+
+/// Decodes the `n`th audio stream to interleaved `f32le` bytes, with encoder delay trimmed.
+fn decode_audio(name: &str, n: usize) -> Option<(Vec<u8>, usize)> {
+    let path = corpus_dir().join(name);
+    if !path.exists() {
+        eprintln!("SKIPPED: {name} not in the corpus (cargo xtask fetch-corpus)");
+        return None;
+    }
+    let mut demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
+    let stream = demux.info().streams.iter().filter(|s| s.kind == StreamKind::Audio).nth(n).unwrap().clone();
+    let mut dec = open_decoder(&stream).unwrap();
+    let (mut raw, mut channels) = (Vec::new(), 0);
+    let mut take = |dec: &mut Box<dyn ketkino_codec::Decoder>| {
+        while let Some(Frame::Audio(a)) = dec.receive().unwrap() {
+            assert_eq!(a.format, ketkino_core::SampleFormat::F32);
+            channels = a.layout.channels() as usize;
+            raw.extend_from_slice(&a.data);
+        }
+    };
+    while let Some(p) = demux.read_packet().unwrap() {
+        if p.stream == stream.index {
+            dec.send(Some(&p)).unwrap();
+            take(&mut dec);
+        }
+    }
+    dec.send(None).unwrap();
+    take(&mut dec);
+    Some((raw, channels))
+}
+
+fn expect_audio_close(name: &str, n: usize, min_db: f64) {
+    require_tool!(Tool::Ffmpeg);
+    let Some((ours, channels)) = decode_audio(name, n) else { return };
+    let theirs = ffmpeg_rawaudio_nth(&corpus_dir().join(name), n, "f32le").unwrap();
+    // The two may differ by a partial frame at the end (edit-list end trimming isn't applied yet).
+    let frame_bytes = channels * 4;
+    let diff = (ours.len() as i64 - theirs.len() as i64).unsigned_abs() as usize;
+    assert!(diff <= 2048 * frame_bytes, "{name}: {} bytes vs ffmpeg {}", ours.len(), theirs.len());
+    let db = snr_f32le(&ours, &theirs);
+    eprintln!("{name} audio {n}: SNR {db:.1} dB, {} vs {} bytes", ours.len(), theirs.len());
+    assert!(db >= min_db, "{name}: SNR {db:.1} dB");
+}
+
+#[test]
+fn aac_in_mp4_matches_ffmpeg() {
+    expect_audio_close("gen/aac_stereo.m4a", 0, 60.0);
+}
+
+#[test]
+fn aac_in_mkv_matches_ffmpeg() {
+    expect_audio_close("gen/h264_aac.mkv", 0, 60.0);
+}
+
+#[test]
+fn aac_adts_and_ac3_in_ts_match_ffmpeg() {
+    expect_audio_close("gen/h264_aac_ac3.ts", 0, 60.0);
+    expect_audio_close("gen/h264_aac_ac3.ts", 1, 40.0);
+}
+
+#[test]
+fn opus_in_mkv_matches_ffmpeg() {
+    expect_audio_close("gen/opus_stereo.mkv", 0, 40.0);
 }
