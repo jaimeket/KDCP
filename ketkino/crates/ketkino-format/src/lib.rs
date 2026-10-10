@@ -2,14 +2,19 @@
 //!
 //! [`open`] sniffs the bytes (never the extension) and returns a [`Demuxer`].
 
+mod aiff;
 mod annexb;
+mod flac;
 mod mkv;
+mod mp3;
 mod mp4;
 mod mpegts;
 mod mxf;
+mod ogg;
 mod probe;
 mod wav;
 
+pub use ogg::xiph_lace;
 pub use probe::{ContainerKind, sniff};
 
 use ketkino_core::{ByteSource, CodecId, ColourInfo, Packet, Rational, Result, StreamKind, Timestamp};
@@ -88,13 +93,37 @@ pub trait Demuxer: Send {
     fn seek(&mut self, stream: usize, t: Timestamp, mode: SeekMode) -> Result<Timestamp>;
 }
 
+/// A demuxer whose panics (bugs triggered by damaged files) become errors.
+struct Guarded(Box<dyn Demuxer>);
+
+impl Demuxer for Guarded {
+    fn info(&self) -> &MediaInfo {
+        self.0.info()
+    }
+    fn read_packet(&mut self) -> Result<Option<Packet>> {
+        ketkino_core::guard("demuxer", || self.0.read_packet())
+    }
+    fn seek(&mut self, stream: usize, t: Timestamp, mode: SeekMode) -> Result<Timestamp> {
+        ketkino_core::guard("demuxer", || self.0.seek(stream, t, mode))
+    }
+}
+
 /// Opens a demuxer, picking the container from the content.
 pub fn open(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
+    let d = ketkino_core::guard("demuxer", || open_unguarded(source))?;
+    Ok(Box::new(Guarded(d)))
+}
+
+fn open_unguarded(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
     match sniff(source.as_ref())? {
         ContainerKind::Mp4 | ContainerKind::Mov => Ok(Box::new(mp4::Mp4Demuxer::open(source)?)),
         ContainerKind::Matroska | ContainerKind::WebM => Ok(Box::new(mkv::MkvDemuxer::open(source)?)),
         ContainerKind::MpegTs | ContainerKind::MpegPs => Ok(Box::new(mpegts::MpegTsDemuxer::open(source)?)),
         ContainerKind::Mxf => Ok(Box::new(mxf::MxfDemuxer::open(source)?)),
+        ContainerKind::Mp3 => Ok(Box::new(mp3::Mp3Demuxer::open(source)?)),
+        ContainerKind::Flac => Ok(Box::new(flac::FlacDemuxer::open(source)?)),
+        ContainerKind::Aiff => Ok(Box::new(aiff::AiffDemuxer::open(source)?)),
+        ContainerKind::Ogg => Ok(Box::new(ogg::OggDemuxer::open(source)?)),
         ContainerKind::Wav => Ok(Box::new(wav::WavDemuxer::open(source)?)),
         ContainerKind::AnnexB => Ok(Box::new(annexb::AnnexBDemuxer::open(source)?)),
         other => Err(ketkino_core::Error::unsupported(format!("{} demuxing isn't implemented yet", other.name()))),

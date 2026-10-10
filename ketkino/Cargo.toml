@@ -39,6 +39,11 @@ wgpu = "30"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 
+# audio and image codecs (all MIT or Apache-2.0 licensed; Symphonia is MPL-2.0 and not used)
+claxon = "0.4"
+puremp3 = "0.1"
+lewton = "0.10"
+
 # foundation
 thiserror = "2"
 serde = { version = "1", features = ["derive", "rc"] }

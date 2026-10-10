@@ -242,6 +242,12 @@ impl TileDecoder<'_, '_> {
             return;
         }
         let inter_h = ((((h as i32 - 1) * y_step + (1 << SCALE_SUBPEL_BITS) - 1) >> SCALE_SUBPEL_BITS) + 8) as usize;
+        // ketkino: a reference more than twice the frame's size (illegal; a damaged header can
+        // ask for it) needs more scratch rows than exist. Skip the prediction instead of indexing
+        // out of bounds.
+        if inter_h * w > tmp.len() {
+            return;
+        }
         for r in 0..inter_h {
             let ry = ((y >> 10) + r as i32 - 3).clamp(0, last_y) as usize;
             let row = refp.row(ry);

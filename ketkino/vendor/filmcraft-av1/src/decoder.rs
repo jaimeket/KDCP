@@ -633,7 +633,11 @@ impl Decoder {
 /// Decode a frame job and publish its results.
 fn run_job(job: FrameJob, pool: &Pool, stats: &Mutex<DecodeStats>) {
     let mut st = DecodeStats::default();
-    match decode_frame(&job, pool, &mut st) {
+    // ketkino: a panic in a worker (a bug a damaged stream can trigger) would kill the thread and
+    // leave everything waiting on this frame's slot hanging; report it as a decode error instead.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_frame(&job, pool, &mut st)))
+        .unwrap_or(Err(Error::Invalid("internal error while decoding a frame")));
+    match result {
         Ok((rf, pic)) => {
             if let Some(ps) = &job.picture {
                 ps.set(pic.map(Arc::new).ok_or(Error::Invalid("shown frame without picture")));

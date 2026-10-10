@@ -27,10 +27,8 @@ impl AacDecoder {
     fn push(&mut self, planes: Vec<Vec<f32>>, pts: Option<Timestamp>) {
         let rate = self.dec.as_ref().map_or(0, |d| d.sample_rate());
         let order = aac_order(planes.len());
-        let mut f = AudioFrame::from_planar_f32(&reorder(planes, &order), rate, pts);
-        if f.trim_before_zero() {
-            self.out.push_back(Frame::Audio(f));
-        }
+        let f = AudioFrame::from_planar_f32(&reorder(planes, &order), rate, pts);
+        self.out.push_back(Frame::Audio(f));
     }
 }
 

@@ -41,9 +41,13 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
         o => o.to_string(),
     };
     // Raw elementary streams have no time base; we assume 1/25, ffmpeg uses 1/1200000.
-    let raw = theirs.get("time_base").and_then(Value::as_str) == Some("1/1200000");
+    let raw = matches!(theirs.get("time_base").and_then(Value::as_str), Some("1/1200000" | "1/14112000"));
     for &k in EXACT {
         if raw && k == "time_base" {
+            continue;
+        }
+        // ffprobe's audio nb_frames sometimes counts samples (AIFF); ours counts packets.
+        if k == "nb_frames" && ours.get("codec_type").and_then(Value::as_str) == Some("audio") {
             continue;
         }
         if let (Some(a), Some(b)) = (ours.get(k), theirs.get(k))

@@ -13,7 +13,7 @@ pub mod video;
 pub use audio::{AudioFrame, ChannelLayout, SampleFormat};
 pub use codec::CodecId;
 pub use colour::{ColourInfo, ColourMatrix, ColourPrimaries, ColourRange, MasteringDisplay, TransferFunction};
-pub use error::{Error, Result};
+pub use error::{Error, Result, caught_panics, guard};
 pub use io::{ByteSource, FileSource, MemorySource};
 pub use packet::{Packet, StreamKind};
 pub use pixel::PixelFormat;

@@ -11,6 +11,8 @@ pub struct OpusDecoder {
     dec: fc::Decoder,
     time_base: Rational,
     out: VecDeque<Frame>,
+    /// The next frame out is the first of the stream, after the pre-skip: it starts at time zero.
+    first: bool,
 }
 
 fn err(e: fc::Error) -> Error {
@@ -24,7 +26,7 @@ impl OpusDecoder {
         }
         let mut dec = fc::Decoder::new(&s.extradata).map_err(err)?;
         dec.set_trim_pre_skip(true);
-        Ok(OpusDecoder { dec, time_base: s.time_base, out: VecDeque::new() })
+        Ok(OpusDecoder { dec, time_base: s.time_base, out: VecDeque::new(), first: true })
     }
 }
 
@@ -36,7 +38,10 @@ impl Decoder for OpusDecoder {
             return Ok(());
         }
         let order = vorbis_order(planes.len());
-        let pts = packet_time(p).map(|t| Timestamp::new(t.value, self.time_base));
+        let mut pts = packet_time(p).map(|t| Timestamp::new(t.value, self.time_base));
+        if std::mem::take(&mut self.first) {
+            pts = Some(Timestamp::new(0, self.time_base));
+        }
         self.out.push_back(Frame::Audio(AudioFrame::from_planar_f32(&reorder(planes, &order), self.dec.sample_rate(), pts)));
         Ok(())
     }
@@ -47,6 +52,9 @@ impl Decoder for OpusDecoder {
 
     fn flush(&mut self) {
         self.out.clear();
+        // Mid-stream (after a seek) nothing more is skipped.
+        self.dec.set_trim_pre_skip(false);
+        self.first = false;
         self.dec.reset();
     }
 }

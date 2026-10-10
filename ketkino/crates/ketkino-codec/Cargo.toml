@@ -14,6 +14,9 @@ ketkino-core = { path = "../ketkino-core" }
 ketkino-format = { path = "../ketkino-format" }
 ketkino-hw = { path = "../ketkino-hw" }
 log = { workspace = true }
+claxon = { workspace = true }
+puremp3 = { workspace = true }
+lewton = { workspace = true }
 filmcraft-h264 = { workspace = true }
 filmcraft-hevc = { workspace = true }
 filmcraft-prores = { workspace = true }

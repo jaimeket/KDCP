@@ -96,7 +96,7 @@ fn stream_info(index: usize, t: &mkv::Track, tb: Rational) -> StreamInfo {
         C::Mjpeg => (CodecId::Mjpeg, Vec::new()),
         C::Aac { asc } => (CodecId::Aac, asc.clone()),
         C::Opus { head } => (CodecId::Opus, head.clone()),
-        C::Vorbis { headers } => (CodecId::Vorbis, headers.concat()),
+        C::Vorbis { headers } => (CodecId::Vorbis, crate::ogg::xiph_lace(headers)),
         C::Flac { private } => (CodecId::Flac, private.clone()),
         C::Pcm { float, big_endian, bits } => (CodecId::Pcm { bits: *bits as u8, float: *float, big_endian: *big_endian, signed: *bits != 8 }, Vec::new()),
         C::Ac3 => (CodecId::Ac3, Vec::new()),

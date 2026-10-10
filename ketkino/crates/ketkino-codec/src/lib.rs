@@ -8,14 +8,17 @@ mod ac3;
 mod audio_util;
 mod av1;
 mod dnx;
+mod flac;
 mod h264;
 mod hevc;
 mod hw;
+mod mp3;
 mod mpeg2;
 mod opus;
 mod pcm;
 mod prores;
 mod reader;
+mod vorbis;
 mod vp9;
 
 use ketkino_core::{AudioFrame, CodecId, Error, Packet, Result, Timestamp, VideoFrame};
@@ -92,13 +95,39 @@ pub fn open_decoder_opts(stream: &StreamInfo, opts: DecoderOptions) -> Result<Bo
     open_software(stream)
 }
 
+/// A decoder whose panics (bugs triggered by damaged streams) become errors.
+struct Guarded(Box<dyn Decoder>);
+
+impl Decoder for Guarded {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn send(&mut self, packet: Option<&Packet>) -> Result<()> {
+        ketkino_core::guard("decoder", || self.0.send(packet))
+    }
+    fn receive(&mut self) -> Result<Option<Frame>> {
+        ketkino_core::guard("decoder", || self.0.receive())
+    }
+    fn flush(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.0.flush()));
+    }
+}
+
 pub(crate) fn open_software(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
+    let d = ketkino_core::guard("decoder", || open_software_unguarded(stream))?;
+    Ok(Box::new(Guarded(d)))
+}
+
+fn open_software_unguarded(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
     match &stream.codec {
         CodecId::H264 => Ok(Box::new(h264::H264Decoder::new(stream)?)),
         CodecId::Hevc => Ok(Box::new(hevc::HevcDecoder::new(stream)?)),
         CodecId::ProRes => Ok(Box::new(prores::ProResDecoder::new(stream)?)),
         CodecId::Dnxhd => Ok(Box::new(dnx::DnxDecoder::new(stream)?)),
         CodecId::Mpeg2Video | CodecId::Mpeg1Video => Ok(Box::new(mpeg2::Mpeg2Decoder::new(stream)?)),
+        CodecId::Flac => Ok(Box::new(flac::FlacDecoder::new(stream)?)),
+        CodecId::Mp3 => Ok(Box::new(mp3::Mp3Decoder::new(stream)?)),
+        CodecId::Vorbis => Ok(Box::new(vorbis::VorbisDecoder::new(stream)?)),
         CodecId::Aac => Ok(Box::new(aac::AacDecoder::new(stream)?)),
         CodecId::Opus => Ok(Box::new(opus::OpusDecoder::new(stream)?)),
         CodecId::Ac3 => Ok(Box::new(ac3::Ac3Decoder::new(stream)?)),

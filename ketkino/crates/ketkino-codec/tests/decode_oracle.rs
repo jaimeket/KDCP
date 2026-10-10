@@ -167,36 +167,32 @@ fn ts_h264_with_b_frames_is_bit_exact() {
     expect_bit_exact("gen/h264_aac_ac3.ts", "yuv420p");
 }
 
-/// Decodes the `n`th audio stream to interleaved `f32le` bytes, with encoder delay trimmed.
+/// Decodes the `n`th audio stream to interleaved `f32le` bytes, with encoder delay and padding
+/// trimmed (what `StreamReader` does).
 fn decode_audio(name: &str, n: usize) -> Option<(Vec<u8>, usize)> {
     let path = corpus_dir().join(name);
     if !path.exists() {
         eprintln!("SKIPPED: {name} not in the corpus (cargo xtask fetch-corpus)");
         return None;
     }
-    let mut demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
-    let stream = demux.info().streams.iter().filter(|s| s.kind == StreamKind::Audio).nth(n).unwrap().clone();
-    let mut dec = open_decoder_with(&stream, HwPolicy::Off).unwrap();
+    let demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
+    let a = demux.info().streams.iter().enumerate().filter(|(_, s)| s.kind == StreamKind::Audio).nth(n).unwrap().0;
+    let mut r = ketkino_codec::StreamReader::with_policy(demux, a, HwPolicy::Off).unwrap();
     let (mut raw, mut channels) = (Vec::new(), 0);
-    let mut take = |dec: &mut Box<dyn ketkino_codec::Decoder>| {
-        while let Some(Frame::Audio(a)) = dec.receive().unwrap() {
-            assert_eq!(a.format, ketkino_core::SampleFormat::F32);
-            channels = a.layout.channels() as usize;
-            raw.extend_from_slice(&a.data);
-        }
-    };
-    while let Some(p) = demux.read_packet().unwrap() {
-        if p.stream == stream.index {
-            dec.send(Some(&p)).unwrap();
-            take(&mut dec);
-        }
+    while let Some(Frame::Audio(a)) = r.next_frame().unwrap() {
+        assert_eq!(a.format, ketkino_core::SampleFormat::F32);
+        channels = a.layout.channels() as usize;
+        raw.extend_from_slice(&a.data);
     }
-    dec.send(None).unwrap();
-    take(&mut dec);
     Some((raw, channels))
 }
 
 fn expect_audio_close(name: &str, n: usize, min_db: f64) {
+    expect_audio_close_inside(name, n, min_db, 0);
+}
+
+/// Like [`expect_audio_close`], ignoring `edge` sample frames at both ends.
+fn expect_audio_close_inside(name: &str, n: usize, min_db: f64, edge: usize) {
     require_tool!(Tool::Ffmpeg);
     let Some((ours, channels)) = decode_audio(name, n) else { return };
     let theirs = ffmpeg_rawaudio_nth(&corpus_dir().join(name), n, "f32le").unwrap();
@@ -204,7 +200,8 @@ fn expect_audio_close(name: &str, n: usize, min_db: f64) {
     let frame_bytes = channels * 4;
     let diff = (ours.len() as i64 - theirs.len() as i64).unsigned_abs() as usize;
     assert!(diff <= 2048 * frame_bytes, "{name}: {} bytes vs ffmpeg {}", ours.len(), theirs.len());
-    let db = snr_f32le(&ours, &theirs);
+    let cut = (edge * frame_bytes).min(ours.len().min(theirs.len()) / 2);
+    let db = snr_f32le(&ours[cut..ours.len() - cut], &theirs[cut..theirs.len() - cut.min(theirs.len())]);
     eprintln!("{name} audio {n}: SNR {db:.1} dB, {} vs {} bytes", ours.len(), theirs.len());
     assert!(db >= min_db, "{name}: SNR {db:.1} dB");
 }
@@ -273,4 +270,66 @@ fn exact_seek_returns_the_frame_shown_at_the_target() {
             eprintln!("{name}: seek to frame {k}: decoded and dropped {} frames", r.last_seek_discarded);
         }
     }
+}
+
+fn decode_audio_bytes(name: &str) -> Option<Vec<u8>> {
+    let path = corpus_dir().join(name);
+    if !path.exists() {
+        return None;
+    }
+    let demux = ketkino_format::open(Arc::new(FileSource::open(path).unwrap())).unwrap();
+    let a = demux.info().streams.iter().position(|s| s.kind == StreamKind::Audio).unwrap();
+    let mut r = ketkino_codec::StreamReader::with_policy(demux, a, HwPolicy::Off).unwrap();
+    let mut out = Vec::new();
+    while let Some(Frame::Audio(f)) = r.next_frame().unwrap() {
+        out.extend_from_slice(&f.data);
+    }
+    Some(out)
+}
+
+#[test]
+fn flac_is_bit_exact() {
+    require_tool!(Tool::Ffmpeg);
+    let Some(ours) = decode_audio_bytes("gen/flac_stereo.flac") else { return };
+    let theirs = ffmpeg_rawaudio(&corpus_dir().join("gen/flac_stereo.flac"), "s16le").unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    assert!(ours == theirs, "FLAC samples differ from ffmpeg's");
+}
+
+#[test]
+fn mp3_matches_ffmpeg() {
+    // The first and last frames differ: ffmpeg has no bit reservoir to start with and handles the
+    // padded last frame its own way. Everything between agrees to float precision.
+    expect_audio_close_inside("gen/mp3_stereo.mp3", 0, 100.0, 2 * 1152);
+}
+
+#[test]
+fn aiff_pcm_is_bit_exact() {
+    require_tool!(Tool::Ffmpeg);
+    for (name, fmt) in [("gen/pcm16_stereo.aiff", "s16le"), ("gen/pcm24_stereo.aiff", "s24le")] {
+        let Some(ours) = decode_audio_bytes(name) else { continue };
+        let theirs = ffmpeg_rawaudio(&corpus_dir().join(name), fmt).unwrap();
+        assert_eq!(ours.len(), theirs.len(), "{name}");
+        assert!(ours == theirs, "{name}: samples differ from ffmpeg's");
+    }
+}
+
+#[test]
+fn ogg_flac_is_bit_exact() {
+    require_tool!(Tool::Ffmpeg);
+    let name = "gen/flac_in_ogg.oga";
+    let Some(ours) = decode_audio_bytes(name) else { return };
+    let theirs = ffmpeg_rawaudio(&corpus_dir().join(name), "s16le").unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    assert!(ours == theirs, "samples differ from ffmpeg's");
+}
+
+#[test]
+fn ogg_vorbis_matches_ffmpeg() {
+    expect_audio_close("gen/vorbis_stereo.ogg", 0, 60.0);
+}
+
+#[test]
+fn ogg_opus_matches_ffmpeg() {
+    expect_audio_close("gen/opus_stereo.opus", 0, 40.0);
 }
