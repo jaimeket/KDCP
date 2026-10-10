@@ -11,7 +11,7 @@ fn flat(format: PixelFormat, w: u32, h: u32, y: u16, u: u16, v: u16, colour: Col
     for (i, p) in planes.0.iter_mut().enumerate() {
         let val = [y, u, v][i];
         if wide {
-            p.data.chunks_exact_mut(2).for_each(|c| c.copy_from_slice(&val.to_le_bytes()));
+            p.data.as_chunks_mut::<2>().0.iter_mut().for_each(|c| *c = val.to_le_bytes());
         } else {
             p.data.fill(val as u8);
         }

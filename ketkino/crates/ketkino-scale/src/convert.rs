@@ -172,7 +172,7 @@ impl Scratch {
 
 /// A chroma row at luma row `y`, upsampled to full width (`out.len() == w`). Chroma samples sit
 /// at the left edge of their luma pair and between the two luma rows (MPEG-2 / H.264 siting).
-fn chroma_row(ch: &Chan, y: usize, ssx: bool, ssy: bool, siting: ChromaSiting, tmp: &mut Vec<f32>, tmp2: &mut Vec<f32>, out: &mut [f32]) {
+fn chroma_row(ch: &Chan, y: usize, ssx: bool, ssy: bool, siting: ChromaSiting, tmp: &mut [f32], tmp2: &mut [f32], out: &mut [f32]) {
     let cw = ch.w;
     if !ssy {
         if !ssx {
@@ -182,7 +182,7 @@ fn chroma_row(ch: &Chan, y: usize, ssx: bool, ssy: bool, siting: ChromaSiting, t
         ch.row(y, tmp);
     } else {
         let j = y / 2;
-        let (near, far) = if y % 2 == 0 { (j, j.saturating_sub(1)) } else { (j, (j + 1).min(ch.h - 1)) };
+        let (near, far) = if y.is_multiple_of(2) { (j, j.saturating_sub(1)) } else { (j, (j + 1).min(ch.h - 1)) };
         ch.row(near, tmp);
         ch.row(far, tmp2);
         tmp.iter_mut().zip(tmp2.iter()).for_each(|(a, b)| *a = 0.75 * *a + 0.25 * *b);
