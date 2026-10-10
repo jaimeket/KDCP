@@ -1,0 +1,18 @@
+[package]
+name = "ketkino-format"
+description = "Ketkino containers: demux/mux traits, probe-by-content registry, adapters over the FilmCraft container crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ketkino-core = { path = "../ketkino-core" }
+filmcraft-isobmff = { workspace = true }
+
+[dev-dependencies]
+ketkino-testkit = { path = "../ketkino-testkit" }
+serde_json = { workspace = true }

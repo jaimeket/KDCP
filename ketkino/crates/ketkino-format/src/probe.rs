@@ -1,0 +1,148 @@
+use ketkino_core::{ByteSource, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContainerKind {
+    Mp4,
+    Mov,
+    Matroska,
+    Mxf,
+    MpegTs,
+    MpegPs,
+    Wav,
+    Aiff,
+    Ogg,
+    Flac,
+    Mp3,
+    /// H.264 or HEVC Annex B elementary stream.
+    AnnexB,
+    Unknown,
+}
+
+impl ContainerKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ContainerKind::Mp4 => "mp4",
+            ContainerKind::Mov => "mov",
+            ContainerKind::Matroska => "matroska",
+            ContainerKind::Mxf => "mxf",
+            ContainerKind::MpegTs => "mpegts",
+            ContainerKind::MpegPs => "mpeg",
+            ContainerKind::Wav => "wav",
+            ContainerKind::Aiff => "aiff",
+            ContainerKind::Ogg => "ogg",
+            ContainerKind::Flac => "flac",
+            ContainerKind::Mp3 => "mp3",
+            ContainerKind::AnnexB => "annexb",
+            ContainerKind::Unknown => "unknown",
+        }
+    }
+}
+
+/// Identifies the container from the first bytes of `source`.
+pub fn sniff(source: &dyn ByteSource) -> Result<ContainerKind> {
+    let mut head = [0u8; 1024];
+    let n = source.read_at(0, &mut head)?;
+    let h = &head[..n];
+    Ok(sniff_bytes(h, source))
+}
+
+fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
+    use ContainerKind::*;
+    if h.len() >= 12 && &h[4..8] == b"ftyp" {
+        return if &h[8..12] == b"qt  " { Mov } else { Mp4 };
+    }
+    // QuickTime files may start straight at a top-level box.
+    if h.len() >= 8 && [b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"].iter().any(|k| &h[4..8] == *k) {
+        return Mov;
+    }
+    if h.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Matroska;
+    }
+    if h.starts_with(&[0x06, 0x0E, 0x2B, 0x34, 0x02, 0x05, 0x01, 0x01]) {
+        return Mxf;
+    }
+    if h.len() >= 12 && &h[..4] == b"RIFF" && &h[8..12] == b"WAVE" {
+        return Wav;
+    }
+    if h.len() >= 12 && &h[..4] == b"FORM" && (&h[8..12] == b"AIFF" || &h[8..12] == b"AIFC") {
+        return Aiff;
+    }
+    if h.starts_with(b"OggS") {
+        return Ogg;
+    }
+    if h.starts_with(b"fLaC") {
+        return Flac;
+    }
+    if h.starts_with(b"ID3") {
+        return Mp3;
+    }
+    if h.starts_with(&[0x00, 0x00, 0x01, 0xBA]) {
+        return MpegPs;
+    }
+    if is_transport_stream(h, source) {
+        return MpegTs;
+    }
+    if h.starts_with(&[0, 0, 0, 1]) || h.starts_with(&[0, 0, 1]) {
+        return AnnexB;
+    }
+    // An MP3 frame header: 11 sync bits, valid version and layer.
+    if h.len() >= 4 && h[0] == 0xFF && h[1] & 0xE0 == 0xE0 && h[1] & 0x18 != 0x08 && h[1] & 0x06 != 0 {
+        return Mp3;
+    }
+    Unknown
+}
+
+/// 0x47 sync bytes 188 (or 192 for M2TS, 204 with FEC) apart.
+fn is_transport_stream(h: &[u8], source: &dyn ByteSource) -> bool {
+    for (start, pitch) in [(0usize, 188usize), (4, 192), (0, 204)] {
+        let mut ok = 0;
+        for k in 0..4 {
+            let at = (start + k * pitch) as u64;
+            let mut b = [0u8; 1];
+            let got = if (at as usize) < h.len() {
+                b[0] = h[at as usize];
+                1
+            } else {
+                source.read_at(at, &mut b).unwrap_or(0)
+            };
+            if got == 1 && b[0] == 0x47 {
+                ok += 1;
+            }
+        }
+        if ok == 4 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ketkino_core::MemorySource;
+
+    fn kind(bytes: &[u8]) -> ContainerKind {
+        sniff(&MemorySource(bytes.to_vec())).unwrap()
+    }
+
+    #[test]
+    fn sniffs_by_content() {
+        assert_eq!(kind(b"\0\0\0\x18ftypisom\0\0\0\0"), ContainerKind::Mp4);
+        assert_eq!(kind(b"\0\0\0\x14ftypqt  \0\0\0\0"), ContainerKind::Mov);
+        assert_eq!(kind(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F]), ContainerKind::Matroska);
+        assert_eq!(kind(b"RIFF\0\0\0\0WAVEfmt "), ContainerKind::Wav);
+        assert_eq!(kind(&[0, 0, 0, 1, 0x67]), ContainerKind::AnnexB);
+        assert_eq!(kind(b"hello"), ContainerKind::Unknown);
+    }
+
+    #[test]
+    fn transport_stream_needs_repeated_sync() {
+        let mut ts = vec![0u8; 188 * 5];
+        for i in 0..5 {
+            ts[i * 188] = 0x47;
+        }
+        assert_eq!(kind(&ts), ContainerKind::MpegTs);
+        ts[188 * 2] = 0;
+        assert_eq!(kind(&ts), ContainerKind::Unknown);
+    }
+}
