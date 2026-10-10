@@ -1,7 +1,7 @@
 //! Folders of numbered still images (PNG, TIFF, JPEG) as a video source.
 //!
 //! Stills carry no frame rate, so the caller supplies one (DCP-o-matic asks in the Timing tab).
-//! DPX and EXR sequences go through FFmpeg's image2 demuxer instead.
+//! DPX sequences go through Ketkino's demuxer instead.
 
 use std::path::{Path, PathBuf};
 

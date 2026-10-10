@@ -14,7 +14,7 @@ use kdcp_image::place::{FrameSettings, process_frame};
 use kdcp_j2k::J2kParams;
 use kdcp_j2k::native::bench_support::frame_blocks;
 use kdcp_j2k::native::t1::encode_block;
-use kdcp_media::{FfmpegBackend, MediaBackend, StreamSelection};
+use kdcp_media::{KetkinoBackend, MediaBackend, StreamSelection};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -33,7 +33,7 @@ fn main() {
         J2kParams::cinema_2k(150, FrameRate::FPS_24)
     };
 
-    let mut src = FfmpegBackend
+    let mut src = KetkinoBackend
         .open(
             media.as_ref(),
             StreamSelection {

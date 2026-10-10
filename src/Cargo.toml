@@ -57,7 +57,6 @@ image = { version = "0.25", default-features = false, features = ["png", "tiff",
 rubato = "5"
 ebur128 = "0.1"
 openjpeg-sys = "1"
-ffmpeg-next = "9"
 
 # Ketkino (the media engine in ../ketkino; its own workspace, built from here by path)
 ketkino-core = { path = "../ketkino/crates/ketkino-core" }

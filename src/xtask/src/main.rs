@@ -15,11 +15,10 @@ fn main() -> anyhow::Result<()> {
     match task.as_deref() {
         Some("ci") => ci(),
         Some("icons") => icons::run(),
-        Some("ffmpeg") => package::ffmpeg(),
         Some("package") => package::package(),
         _ => {
             eprintln!(
-                "usage: cargo xtask <task>\n\ntasks:\n  ci     fmt check, clippy, tests\n  icons  regenerate assets/brand/generated and kdcp-mark.svg\n  ffmpeg build the LGPL FFmpeg that KDCP.app bundles\n  package build dist/KDCP.app and a .dmg"
+                "usage: cargo xtask <task>\n\ntasks:\n  ci     fmt check, clippy, tests\n  icons  regenerate assets/brand/generated and kdcp-mark.svg\n  package build dist/KDCP.app and a .dmg"
             );
             bail!("unknown or missing task")
         }

@@ -22,7 +22,7 @@ use kdcp_image::place::{FrameSettings, process_frame};
 use kdcp_image::{Crop, Xyz12Image};
 use kdcp_j2k::inspect::{dci_violations, parse};
 use kdcp_j2k::{J2kDecoder, J2kEncoder, J2kParams, OpenJpeg};
-use kdcp_media::{FfmpegBackend, MediaBackend, StreamSelection};
+use kdcp_media::{KetkinoBackend, MediaBackend, StreamSelection};
 use rayon::prelude::*;
 
 struct Args {
@@ -94,7 +94,7 @@ fn main() {
 
     // 1. Decode and convert frames from three spots (variety: dark, bright, detailed).
     let t = Instant::now();
-    let mut src = FfmpegBackend
+    let mut src = KetkinoBackend
         .open(
             &a.media,
             StreamSelection {

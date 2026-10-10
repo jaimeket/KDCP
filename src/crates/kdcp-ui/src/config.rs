@@ -25,8 +25,6 @@ pub struct Preferences {
     pub recent_projects: Vec<PathBuf>,
     /// Show a macOS notification when a job finishes or fails.
     pub notify_jobs: bool,
-    /// Which decoder opens movies: "auto" (Ketkino, FFmpeg for what it can't read), "ketkino" or "ffmpeg".
-    pub decoder: String,
     /// Defaults for new films.
     pub default_container: String,
     pub default_resolution: String,
@@ -47,7 +45,6 @@ impl Default for Preferences {
             last_mode: "Editor".into(),
             recent_projects: Vec::new(),
             notify_jobs: true,
-            decoder: "auto".into(),
             default_container: "flat".into(),
             default_resolution: "2k".into(),
             default_audio_language: "EN".into(),

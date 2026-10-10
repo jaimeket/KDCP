@@ -75,21 +75,6 @@ impl Dialogs {
                 row(ui, &t, "CPL issuer", |ui| {
                     ui.add(egui::TextEdit::singleline(&mut p.issuer).desired_width(200.0));
                 });
-                section(ui, &t, "Media");
-                row(ui, &t, "Decoder", |ui| {
-                    for (v, label) in [("auto", "Ketkino"), ("ffmpeg", "FFmpeg")] {
-                        ui.selectable_value(&mut p.decoder, v.to_string(), label);
-                    }
-                    ui.label(
-                        RichText::new(if p.decoder == "ffmpeg" {
-                            "FFmpeg only"
-                        } else {
-                            "FFmpeg is the fallback for what Ketkino can't read"
-                        })
-                        .small()
-                        .color(t.text_faint),
-                    );
-                });
                 section(ui, &t, "Encoding");
                 row(ui, &t, "Encode threads", |ui| {
                     let mut all = p.encode_threads.is_none();
@@ -175,19 +160,9 @@ impl Dialogs {
             });
         if ctx.prefs != before {
             ctx.prefs_dirty = true;
-            apply_decoder(&ctx.prefs.decoder);
         }
         self.preferences = open;
     }
-}
-
-/// Applies the Preferences decoder setting to `kdcp-media` (the `KDCP_DECODER` variable still wins).
-pub fn apply_decoder(name: &str) {
-    kdcp_media::set_decoder_choice(match name {
-        "ffmpeg" => kdcp_media::DecoderChoice::Ffmpeg,
-        "ketkino" => kdcp_media::DecoderChoice::Ketkino,
-        _ => kdcp_media::DecoderChoice::Auto,
-    });
 }
 
 fn about_window(egui_ctx: &egui::Context, ctx: &AppContext, open: &mut bool) {

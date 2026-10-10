@@ -1,10 +1,8 @@
 //! Media decoding behind the [`MediaSource`] trait (plan §5.3).
 //!
-//! [`FfmpegBackend`] handles video files and audio; [`ImageSequenceBackend`] handles folders of
-//! numbered stills. Everything downstream sees full-range 16-bit R'G'B' frames and f32 audio,
-//! so a future pure-Rust backend can replace FFmpeg without touching the pipeline.
+//! [`KetkinoBackend`] handles video files and audio; [`ImageSequenceBackend`] handles folders of
+//! numbered stills. Everything downstream sees full-range 16-bit R'G'B' frames and f32 audio.
 
-mod ffmpeg;
 mod ketkino;
 mod sequence;
 
@@ -13,7 +11,6 @@ use std::path::{Path, PathBuf};
 use kdcp_core::Rational;
 use kdcp_image::Rgb16Image;
 
-pub use ffmpeg::FfmpegBackend;
 pub use ketkino::KetkinoBackend;
 pub use sequence::{IMAGE_EXTENSIONS, ImageSequenceBackend, load_image};
 
@@ -153,59 +150,12 @@ pub trait MediaBackend: Send + Sync {
     fn open(&self, path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>>;
 }
 
-/// Which decoder opens movies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum DecoderChoice {
-    /// Ketkino, and FFmpeg for what Ketkino can't decode yet. The default.
-    #[default]
-    Auto,
-    /// Ketkino only: a file it can't decode is an error.
-    Ketkino,
-    /// FFmpeg only.
-    Ffmpeg,
-}
-
-static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Sets the decoder (the Preferences setting). `KDCP_DECODER=auto|ketkino|ffmpeg` overrides it.
-pub fn set_decoder_choice(c: DecoderChoice) {
-    CHOICE.store(c as u8, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn decoder_choice() -> DecoderChoice {
-    match std::env::var("KDCP_DECODER").as_deref() {
-        Ok("ketkino") => DecoderChoice::Ketkino,
-        Ok("ffmpeg") => DecoderChoice::Ffmpeg,
-        Ok("auto") => DecoderChoice::Auto,
-        _ => match CHOICE.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => DecoderChoice::Ketkino,
-            2 => DecoderChoice::Ffmpeg,
-            _ => DecoderChoice::Auto,
-        },
-    }
-}
-
-/// Opens a movie (or audio file) with the chosen decoder, falling back to FFmpeg under
-/// [`DecoderChoice::Auto`] when Ketkino can't open or decode the file.
+/// Opens a movie (or audio file) with Ketkino.
 pub fn open_movie(path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>> {
-    match decoder_choice() {
-        DecoderChoice::Ffmpeg => FfmpegBackend.open(path, streams),
-        DecoderChoice::Ketkino => KetkinoBackend.open(path, streams),
-        DecoderChoice::Auto => KetkinoBackend.open(path, streams).or_else(|e| {
-            tracing::info!("Ketkino can't read {} ({e}); using FFmpeg", path.display());
-            FfmpegBackend.open(path, streams)
-        }),
-    }
+    KetkinoBackend.open(path, streams)
 }
 
-/// Like [`open_movie`] for previews, where FFmpeg takes its quick colour conversion.
+/// Like [`open_movie`], for previews.
 pub fn open_movie_preview(path: &Path, streams: StreamSelection) -> Result<Box<dyn MediaSource>> {
-    match decoder_choice() {
-        DecoderChoice::Ffmpeg => FfmpegBackend.open_fast(path, streams),
-        DecoderChoice::Ketkino => KetkinoBackend.open(path, streams),
-        DecoderChoice::Auto => KetkinoBackend.open(path, streams).or_else(|e| {
-            tracing::info!("Ketkino can't read {} ({e}); using FFmpeg", path.display());
-            FfmpegBackend.open_fast(path, streams)
-        }),
-    }
+    KetkinoBackend.open(path, streams)
 }

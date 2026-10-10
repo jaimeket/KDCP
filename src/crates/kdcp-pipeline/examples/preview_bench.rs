@@ -12,7 +12,7 @@ fn main() -> anyhow::Result<()> {
     let path = std::path::PathBuf::from(args.next().expect("media file"));
     let n: u64 = args.next().map_or(120, |s| s.parse().unwrap());
 
-    // KDCP_DECODER=ffmpeg|ketkino picks the decoder (default: Ketkino, FFmpeg as fallback).
+    // Decodes with Ketkino.
     let mut src = kdcp_media::open_movie(
         &path,
         StreamSelection {

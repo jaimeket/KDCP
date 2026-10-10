@@ -1,6 +1,6 @@
 //! Phase 1 acceptance (plan §8): media → fit → XYZ → JPEG2000, plus the audio chain.
 //!
-//! Generates a 48-frame 1080p clip, decodes it with FFmpeg, fits each frame into Flat 2K,
+//! Generates a 48-frame 1080p clip, decodes it with Ketkino, fits each frame into Flat 2K,
 //! converts to 12-bit X'Y'Z', encodes DCI JPEG2000, checks every codestream against the
 //! profile, and has the independent `opj_decompress` decode them.
 
@@ -12,7 +12,7 @@ use kdcp_image::fit::{FitMode, FitParams};
 use kdcp_image::place::{FrameSettings, process_frame};
 use kdcp_j2k::inspect::{dci_violations, parse};
 use kdcp_j2k::{J2kDecoder, J2kEncoder, J2kParams, OpenJpeg};
-use kdcp_media::{FfmpegBackend, MediaBackend, StreamSelection};
+use kdcp_media::{KetkinoBackend, MediaBackend, StreamSelection};
 use kdcp_testkit::{ClipSpec, Tool, generate_clip, opj_decompress, require};
 use rayon::prelude::*;
 
@@ -29,7 +29,7 @@ fn bars_to_dci_jpeg2000_flat_2k() {
     };
     let clip = generate_clip(dir.path(), "bars.mov", &spec).unwrap();
 
-    let mut src = FfmpegBackend
+    let mut src = KetkinoBackend
         .open(
             &clip,
             StreamSelection {
@@ -117,7 +117,7 @@ fn stereo_audio_to_51_frame_blocks() {
         ..ClipSpec::default()
     };
     let clip = generate_clip(dir.path(), "tone.mov", &spec).unwrap();
-    let mut src = FfmpegBackend
+    let mut src = KetkinoBackend
         .open(
             &clip,
             StreamSelection {

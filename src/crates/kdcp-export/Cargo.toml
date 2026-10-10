@@ -5,20 +5,25 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Export a DCP to an MP4 (H.264) or ProRes QuickTime screener through FFmpeg."
+description = "Export a DCP to an MP4 (H.264) or ProRes QuickTime screener with Ketkino."
 
 [dependencies]
 kdcp-playback.workspace = true
 kdcp-j2k.workspace = true
 kdcp-subs.workspace = true
 kdcp-kdm.workspace = true
-ffmpeg-next.workspace = true
+ketkino-core.workspace = true
+ketkino-format.workspace = true
+ketkino-codec.workspace = true
+ketkino-scale.workspace = true
+tracing.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 kdcp-testkit.workspace = true
-kdcp-media.workspace = true
+ketkino-format.workspace = true
+ketkino-core.workspace = true
 tempfile.workspace = true
 
 [lints]

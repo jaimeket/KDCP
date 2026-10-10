@@ -1,25 +1,32 @@
 //! DCP → screener file (plan Phase 7 "Export"): decodes a composition with the Player's
-//! pipeline and encodes it with FFmpeg.
+//! pipeline and encodes it with Ketkino.
 //!
-//! The bundled FFmpeg is LGPL-only, so there is no libx264: MP4 uses Apple's hardware
-//! H.264 encoder (`h264_videotoolbox`) with AAC, ProRes uses `prores_ks` with PCM audio.
+//! MP4 is H.264 (Apple's hardware encoder, or Ketkino's software one when the hardware refuses)
+//! with AAC; ProRes is ProRes 422 HQ with 24-bit PCM in a QuickTime MOV.
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Once;
 
-use ff::format::{Pixel, Sample, sample::Type as SampleType};
-use ff::{ChannelLayout, Rational, codec, encoder, frame};
-use ffmpeg_next as ff;
 use kdcp_j2k::{J2kDecoder, OpenJpeg};
 use kdcp_playback::{Composition, Display, DisplayConverter, downmix};
+use ketkino_codec::{
+    AudioSpec, Encoder, EncoderSettings, Frame, InputFormat, RateControl, StreamSpec, VideoSpec,
+    convert_samples, open_encoder,
+};
+use ketkino_core::{
+    AudioFrame, ChannelLayout, CodecId, ColourInfo, Packet, PixelFormat, Rational, SampleFormat,
+    Timestamp, VideoFrame,
+};
+use ketkino_format::{ContainerKind, MuxOptions, Muxer, create_muxer};
+use ketkino_scale::ConvertOptions;
 use rayon::prelude::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Playback(#[from] kdcp_playback::Error),
-    #[error("ffmpeg: {0}")]
-    Ffmpeg(#[from] ff::Error),
+    #[error("{0}")]
+    Media(#[from] ketkino_core::Error),
     #[error("{0}")]
     Other(String),
     #[error("cancelled")]
@@ -57,80 +64,164 @@ impl Default for ExportOptions {
     }
 }
 
-static INIT: Once = Once::new();
-
-fn init() {
-    INIT.call_once(|| {
-        let _ = ff::init();
-        ff::util::log::set_level(ff::util::log::Level::Error);
-    });
+/// Packets waiting for the muxer. It starts at the first packet and needs every stream's final
+/// parameters, which an encoder only has once it has produced something.
+struct Writer {
+    path: std::path::PathBuf,
+    kind: ContainerKind,
+    muxer: Option<Box<dyn Muxer>>,
+    /// Per lane: the muxer's stream index.
+    streams: Vec<usize>,
+    queues: Vec<VecDeque<Packet>>,
+    seen_first: Vec<bool>,
+    done: Vec<bool>,
 }
 
-/// BT.709 limited-range Y'CbCr from 8-bit RGB. Returns (y, cb, cr) scaled to `bits`.
-fn yuv(r: u8, g: u8, b: u8, bits: u32) -> (u16, u16, u16) {
-    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let cb = (b - y) / 1.8556;
-    let cr = (r - y) / 1.5748;
-    let s = (1u32 << (bits - 8)) as f32;
-    (
-        ((16.0 + 219.0 * y) * s + 0.5) as u16,
-        ((128.0 + 224.0 * cb) * s + 0.5) as u16,
-        ((128.0 + 224.0 * cr) * s + 0.5) as u16,
-    )
-}
-
-/// Fills `out` (YUV420P or YUV422P10LE) from RGBA. Width and height must be even.
-fn fill_frame(out: &mut frame::Video, rgba: &[u8], w: usize, h: usize, format: Format) {
-    let (bits, sub_v) = match format {
-        Format::Mp4 => (8, 2),
-        Format::ProRes => (10, 1),
-    };
-    let wide = bits > 8;
-    // Full-resolution luma and half-width chroma (averaged over 2 × sub_v pixels).
-    let mut luma = vec![0u16; w * h];
-    let mut cb = vec![0u16; (w / 2) * (h / sub_v)];
-    let mut cr = vec![0u16; (w / 2) * (h / sub_v)];
-    luma.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, l) in row.iter_mut().enumerate() {
-            let p = (y * w + x) * 4;
-            *l = yuv(rgba[p], rgba[p + 1], rgba[p + 2], bits).0;
-        }
-    });
-    cb.par_chunks_mut(w / 2)
-        .zip(cr.par_chunks_mut(w / 2))
-        .enumerate()
-        .for_each(|(cy, (cbr, crr))| {
-            for cx in 0..w / 2 {
-                let (mut sb, mut sr, mut n) = (0u32, 0u32, 0u32);
-                for dy in 0..sub_v {
-                    for dx in 0..2 {
-                        let p = ((cy * sub_v + dy) * w + cx * 2 + dx) * 4;
-                        let (_, b, r) = yuv(rgba[p], rgba[p + 1], rgba[p + 2], bits);
-                        sb += b as u32;
-                        sr += r as u32;
-                        n += 1;
-                    }
-                }
-                cbr[cx] = ((sb + n / 2) / n) as u16;
-                crr[cx] = ((sr + n / 2) / n) as u16;
-            }
-        });
-    for (plane, data, pw) in [(0, &luma, w), (1, &cb, w / 2), (2, &cr, w / 2)] {
-        let stride = out.stride(plane);
-        let dst = out.data_mut(plane);
-        for (row, src) in data.chunks(pw).enumerate() {
-            if wide {
-                for (x, v) in src.iter().enumerate() {
-                    dst[row * stride + x * 2..][..2].copy_from_slice(&v.to_le_bytes());
-                }
-            } else {
-                for (x, v) in src.iter().enumerate() {
-                    dst[row * stride + x] = *v as u8;
-                }
-            }
+impl Writer {
+    fn new(path: &Path, kind: ContainerKind, lanes: usize) -> Self {
+        Writer {
+            path: path.to_path_buf(),
+            kind,
+            muxer: None,
+            streams: Vec::new(),
+            queues: vec![VecDeque::new(); lanes],
+            seen_first: vec![false; lanes],
+            done: vec![false; lanes],
         }
     }
+
+    fn push(&mut self, lane: usize, packet: Packet, encoders: &[Box<dyn Encoder>]) -> Result<()> {
+        self.seen_first[lane] = true;
+        self.queues[lane].push_back(packet);
+        self.release(encoders)
+    }
+
+    fn finish_lane(&mut self, lane: usize, encoders: &[Box<dyn Encoder>]) -> Result<()> {
+        self.done[lane] = true;
+        self.release(encoders)
+    }
+
+    /// Writes packets in decode-time order: the earliest queued one, once no lane that is still
+    /// running could produce an earlier one.
+    fn release(&mut self, encoders: &[Box<dyn Encoder>]) -> Result<()> {
+        if self.muxer.is_none() {
+            if !(0..self.queues.len()).all(|l| self.seen_first[l] || self.done[l]) {
+                return Ok(());
+            }
+            let mut m = create_muxer(
+                &self.path,
+                self.kind,
+                MuxOptions {
+                    faststart: true,
+                    metadata: Vec::new(),
+                },
+            )?;
+            for (lane, enc) in encoders.iter().enumerate() {
+                if self.seen_first[lane] {
+                    let params = enc.params();
+                    self.streams.push(m.add_stream(&params)?);
+                } else {
+                    self.streams.push(usize::MAX);
+                }
+            }
+            self.muxer = Some(m);
+        }
+        loop {
+            let waiting =
+                (0..self.queues.len()).any(|l| !self.done[l] && self.queues[l].is_empty());
+            if waiting {
+                return Ok(());
+            }
+            let next = (0..self.queues.len())
+                .filter_map(|l| {
+                    self.queues[l]
+                        .front()
+                        .map(|p| (l, p.dts.or(p.pts).map_or(0.0, |t| t.seconds())))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((lane, _)) = next else { return Ok(()) };
+            let mut packet = self.queues[lane].pop_front().expect("front exists");
+            packet.stream = self.streams[lane];
+            self.muxer
+                .as_mut()
+                .expect("started")
+                .write_packet(&packet)?;
+        }
+    }
+
+    fn close(mut self, encoders: &[Box<dyn Encoder>]) -> Result<()> {
+        let mut m = self
+            .muxer
+            .take()
+            .ok_or_else(|| Error::Other("nothing was encoded".into()))?;
+        for (lane, enc) in encoders.iter().enumerate() {
+            if let (Some(d), true) = (enc.params().info.duration, self.streams[lane] != usize::MAX)
+            {
+                m.set_duration(self.streams[lane], d)?;
+            }
+        }
+        m.finish()?;
+        Ok(())
+    }
+}
+
+fn drain(enc: &mut Box<dyn Encoder>) -> Result<Vec<Packet>> {
+    let mut out = Vec::new();
+    while let Some(p) = enc.receive()? {
+        out.push(p);
+    }
+    Ok(out)
+}
+
+fn rgba_frame(rgba: Vec<u8>, w: usize, h: usize) -> VideoFrame {
+    let mut f = VideoFrame::alloc(
+        w as u32,
+        h as u32,
+        PixelFormat::Rgba8,
+        ColourInfo::BT709_LIMITED,
+    );
+    if let ketkino_core::FrameData::Cpu(planes) = &mut f.data {
+        planes.0[0].data = rgba;
+        planes.0[0].stride = w * 4;
+    }
+    f
+}
+
+fn open_video(opts: &ExportOptions, spec: &VideoSpec) -> Result<Box<dyn Encoder>> {
+    Ok(match opts.format {
+        Format::Mp4 => {
+            let settings = EncoderSettings {
+                rate: RateControl::Cbr {
+                    kbps: opts.mbps * 1000,
+                },
+                gop: spec.frame_rate.num as u32 * 2,
+                hardware: true,
+                ..EncoderSettings::default()
+            };
+            match open_encoder(&CodecId::H264, &StreamSpec::Video(spec.clone()), &settings) {
+                Ok(e) => e,
+                Err(e) => {
+                    tracing::info!("hardware H.264 unavailable ({e}); using the software encoder");
+                    let soft = EncoderSettings {
+                        hardware: false,
+                        ..settings
+                    };
+                    open_encoder(&CodecId::H264, &StreamSpec::Video(spec.clone()), &soft)?
+                }
+            }
+        }
+        Format::ProRes => {
+            let settings = EncoderSettings {
+                profile: Some("hq".into()),
+                ..EncoderSettings::default()
+            };
+            open_encoder(
+                &CodecId::ProRes,
+                &StreamSpec::Video(spec.clone()),
+                &settings,
+            )?
+        }
+    })
 }
 
 /// Exports `comp` to `path`. `progress(done, total)` counts frames; `cancel()` is polled
@@ -142,99 +233,101 @@ pub fn export(
     progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<()> {
-    init();
     let reduce = u8::from(opts.half_size);
     let (w, h) = (
         (comp.width >> reduce) as usize & !1,
         (comp.height >> reduce) as usize & !1,
     );
-    let fps = comp.fps as i32;
-    let total = comp.frames;
-    let has_sound = comp.has_sound();
+    let fps = comp.fps as i64;
+    let rate = comp.sample_rate;
 
-    let mut octx = ff::format::output(&path)?;
-    let global_header = octx
-        .format()
-        .flags()
-        .contains(ff::format::Flags::GLOBAL_HEADER);
-
-    // Video encoder.
-    let (vname, pix) = match opts.format {
-        Format::Mp4 => ("h264_videotoolbox", Pixel::YUV420P),
-        Format::ProRes => ("prores_ks", Pixel::YUV422P10LE),
+    let spec = VideoSpec {
+        width: w as u32,
+        height: h as u32,
+        frame_rate: Rational::new(fps, 1),
+        sar: Rational::new(1, 1),
+        colour: ColourInfo::BT709_LIMITED,
     };
-    let vcodec = encoder::find_by_name(vname)
-        .ok_or_else(|| Error::Other(format!("this FFmpeg has no {vname} encoder")))?;
-    let mut venc = codec::context::Context::new_with_codec(vcodec)
-        .encoder()
-        .video()?;
-    venc.set_width(w as u32);
-    venc.set_height(h as u32);
-    venc.set_format(pix);
-    venc.set_time_base(Rational(1, fps));
-    venc.set_frame_rate(Some(Rational(fps, 1)));
-    venc.set_colorspace(ff::color::Space::BT709);
-    venc.set_color_range(ff::color::Range::MPEG);
-    if opts.format == Format::Mp4 {
-        venc.set_bit_rate(opts.mbps as usize * 1_000_000);
-        venc.set_gop(fps as u32 * 2);
-    }
-    if global_header {
-        venc.set_flags(codec::Flags::GLOBAL_HEADER);
-    }
-    let mut vopts = ff::Dictionary::new();
-    if opts.format == Format::ProRes {
-        vopts.set("profile", "3"); // HQ
-        vopts.set("vendor", "apl0");
-    }
-    let mut venc = venc.open_with(vopts)?;
-    let mut vstream = octx.add_stream(vcodec)?;
-    vstream.set_parameters(&venc);
-    vstream.set_time_base(Rational(1, fps));
-    let vindex = vstream.index();
-
-    // Audio encoder: stereo downmix at the DCP's rate.
-    let rate = comp.sample_rate as i32;
-    let mut audio = if has_sound {
-        let (aname, afmt) = match opts.format {
-            Format::Mp4 => ("aac", Sample::F32(SampleType::Planar)),
-            Format::ProRes => ("pcm_s24le", Sample::I32(SampleType::Packed)),
+    let mut encoders: Vec<Box<dyn Encoder>> = vec![open_video(opts, &spec)?];
+    let InputFormat::Video(pix) = encoders[0].input() else {
+        return Err(Error::Other("the video encoder takes no pictures".into()));
+    };
+    // Audio: stereo downmix at the DCP's rate.
+    let mut audio_in = None;
+    if comp.has_sound() {
+        let (codec, settings) = match opts.format {
+            Format::Mp4 => (
+                CodecId::Aac,
+                EncoderSettings {
+                    rate: RateControl::Cbr { kbps: 192 },
+                    ..EncoderSettings::default()
+                },
+            ),
+            Format::ProRes => (
+                CodecId::Pcm {
+                    bits: 24,
+                    float: false,
+                    big_endian: false,
+                    signed: true,
+                },
+                EncoderSettings::default(),
+            ),
         };
-        let acodec = encoder::find_by_name(aname)
-            .ok_or_else(|| Error::Other(format!("this FFmpeg has no {aname} encoder")))?;
-        let mut aenc = codec::context::Context::new_with_codec(acodec)
-            .encoder()
-            .audio()?;
-        aenc.set_rate(rate);
-        aenc.set_channel_layout(ChannelLayout::STEREO);
-        aenc.set_format(afmt);
-        aenc.set_time_base(Rational(1, rate));
-        if opts.format == Format::Mp4 {
-            aenc.set_bit_rate(192_000);
-        }
-        if global_header {
-            aenc.set_flags(codec::Flags::GLOBAL_HEADER);
-        }
-        let aenc = aenc.open()?;
-        let mut astream = octx.add_stream(acodec)?;
-        astream.set_parameters(&aenc);
-        astream.set_time_base(Rational(1, rate));
-        Some(AudioOut {
-            index: astream.index(),
-            frame_size: match aenc.frame_size() {
-                0 => 2000,
-                n => n as usize,
-            },
-            enc: aenc,
-            pending: Vec::new(),
-            written: 0,
-            format: afmt,
-        })
-    } else {
-        None
+        let enc = open_encoder(
+            &codec,
+            &StreamSpec::Audio(AudioSpec {
+                sample_rate: rate,
+                channels: 2,
+            }),
+            &settings,
+        )?;
+        let InputFormat::Audio(fmt) = enc.input() else {
+            return Err(Error::Other("the audio encoder takes no sound".into()));
+        };
+        audio_in = Some(fmt);
+        encoders.push(enc);
+    }
+    let kind = match opts.format {
+        Format::Mp4 => ContainerKind::Mp4,
+        Format::ProRes => ContainerKind::Mov,
     };
-    octx.write_header()?;
+    let mut out = Writer::new(path, kind, encoders.len());
+    let result = run(
+        comp,
+        opts,
+        &mut encoders,
+        &mut out,
+        pix,
+        audio_in,
+        (w, h),
+        reduce,
+        progress,
+        cancel,
+    );
+    match result {
+        Ok(()) => out.close(&encoders),
+        Err(e) => {
+            drop(out);
+            let _ = std::fs::remove_file(path);
+            Err(e)
+        }
+    }
+}
 
+#[allow(clippy::too_many_arguments)]
+fn run(
+    comp: &Composition,
+    opts: &ExportOptions,
+    encoders: &mut [Box<dyn Encoder>],
+    out: &mut Writer,
+    pix: PixelFormat,
+    audio_in: Option<SampleFormat>,
+    (w, h): (usize, usize),
+    reduce: u8,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<()> {
+    let total = comp.frames;
     let converter = DisplayConverter::new(Display::Rec709);
     let subs = if opts.burn_subtitles {
         comp.subtitles()
@@ -242,6 +335,11 @@ pub fn export(
         Default::default()
     };
     let decoder = OpenJpeg;
+    let conv = ConvertOptions {
+        format: pix,
+        ..ConvertOptions::default()
+    };
+    let mut audio_written: i64 = 0;
     const BATCH: u64 = 16;
     let mut start = 0;
     while start < total {
@@ -249,7 +347,7 @@ pub fn export(
             return Err(Error::Cancelled);
         }
         let end = (start + BATCH).min(total);
-        let decoded: Vec<Result<Vec<u8>>> = (start..end)
+        let decoded: Vec<Result<VideoFrame>> = (start..end)
             .into_par_iter()
             .map(|n| {
                 let cs = comp.picture_frame(n)?;
@@ -276,115 +374,48 @@ pub fn export(
                     }
                     rgba = cropped;
                 }
-                Ok(rgba)
+                Ok(ketkino_scale::convert(&rgba_frame(rgba, w, h), &conv)?)
             })
             .collect();
-        for (i, rgba) in decoded.into_iter().enumerate() {
+        for (i, yuv) in decoded.into_iter().enumerate() {
             let n = start + i as u64;
-            let rgba = rgba?;
-            let mut yuv = frame::Video::new(pix, w as u32, h as u32);
-            fill_frame(&mut yuv, &rgba, w, h, opts.format);
-            yuv.set_pts(Some(n as i64));
-            venc.send_frame(&yuv)?;
-            drain_video(&mut venc, &mut octx, vindex, fps)?;
-            if let Some(a) = &mut audio
+            let mut yuv = yuv?;
+            yuv.colour = ColourInfo::BT709_LIMITED;
+            encoders[0].send(Some(&Frame::Video(yuv)))?;
+            for p in drain(&mut encoders[0])? {
+                out.push(0, p, encoders)?;
+            }
+            if let Some(fmt) = audio_in
                 && let Some(samples) = comp.sound_frame(n)?
             {
-                a.push(&downmix(&samples, comp.channels as usize, 2));
-                a.encode(&mut octx, false)?;
+                let stereo = downmix(&samples, comp.channels as usize, 2);
+                let count = stereo.len() / 2;
+                let data: Vec<u8> = stereo.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let tb = Rational::new(1, comp.sample_rate as i64);
+                let frame = AudioFrame {
+                    format: SampleFormat::F32,
+                    layout: ChannelLayout::Stereo,
+                    sample_rate: comp.sample_rate,
+                    samples: count,
+                    pts: Some(Timestamp::new(audio_written, tb)),
+                    data,
+                };
+                audio_written += count as i64;
+                encoders[1].send(Some(&Frame::Audio(convert_samples(&frame, fmt))))?;
+                for p in drain(&mut encoders[1])? {
+                    out.push(1, p, encoders)?;
+                }
             }
         }
         start = end;
         progress(start, total);
     }
-    venc.send_eof()?;
-    drain_video(&mut venc, &mut octx, vindex, fps)?;
-    if let Some(a) = &mut audio {
-        a.encode(&mut octx, true)?;
-    }
-    octx.write_trailer()?;
-    Ok(())
-}
-
-fn drain_video(
-    enc: &mut encoder::Video,
-    octx: &mut ff::format::context::Output,
-    index: usize,
-    fps: i32,
-) -> Result<()> {
-    let mut packet = ff::Packet::empty();
-    while enc.receive_packet(&mut packet).is_ok() {
-        packet.set_stream(index);
-        let tb = octx
-            .stream(index)
-            .map_or(Rational(1, fps), |s| s.time_base());
-        packet.rescale_ts(Rational(1, fps), tb);
-        packet.write_interleaved(octx)?;
+    for lane in 0..encoders.len() {
+        encoders[lane].send(None)?;
+        for p in drain(&mut encoders[lane])? {
+            out.push(lane, p, encoders)?;
+        }
+        out.finish_lane(lane, encoders)?;
     }
     Ok(())
-}
-
-struct AudioOut {
-    index: usize,
-    frame_size: usize,
-    enc: encoder::Audio,
-    /// Interleaved stereo f32 waiting to fill a frame.
-    pending: Vec<f32>,
-    written: i64,
-    format: Sample,
-}
-
-impl AudioOut {
-    fn push(&mut self, stereo: &[f32]) {
-        self.pending.extend_from_slice(stereo);
-    }
-
-    fn encode(&mut self, octx: &mut ff::format::context::Output, flush: bool) -> Result<()> {
-        while self.pending.len() >= self.frame_size * 2 || (flush && !self.pending.is_empty()) {
-            let n = (self.pending.len() / 2).min(self.frame_size);
-            let chunk: Vec<f32> = self.pending.drain(..n * 2).collect();
-            let mut f = frame::Audio::new(self.format, n, ChannelLayout::STEREO);
-            f.set_rate(self.enc.rate());
-            f.set_pts(Some(self.written));
-            self.written += n as i64;
-            match self.format {
-                Sample::F32(_) => {
-                    for ch in 0..2 {
-                        let plane = f.plane_mut::<f32>(ch);
-                        for (i, s) in chunk.chunks(2).enumerate() {
-                            plane[i] = s[ch];
-                        }
-                    }
-                }
-                _ => {
-                    let plane = f.plane_mut::<i32>(0);
-                    for (i, s) in chunk.iter().enumerate() {
-                        // 24-bit PCM in the top bits of an i32 (pcm_s24le takes s32 input).
-                        plane[i] = ((s.clamp(-1.0, 1.0) * 8_388_607.0) as i32) << 8;
-                    }
-                }
-            }
-            self.enc.send_frame(&f)?;
-            self.drain(octx)?;
-        }
-        if flush {
-            self.enc.send_eof()?;
-            self.drain(octx)?;
-        }
-        Ok(())
-    }
-
-    fn drain(&mut self, octx: &mut ff::format::context::Output) -> Result<()> {
-        let mut packet = ff::Packet::empty();
-        let rate = self.enc.rate() as i32;
-        while self.enc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.index);
-            let tb = octx
-                .stream(self.index)
-                .map_or(Rational(1, rate), |s| s.time_base());
-            packet.rescale_ts(Rational(1, rate), tb);
-            packet.write_interleaved(octx)?;
-        }
-        Ok(())
-    }
 }

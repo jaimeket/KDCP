@@ -429,11 +429,12 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - [x] cancel and resume work: tested on ProRes (the resumed file is byte-identical to a
         one-pass file) and H.264 (joins at key frames), small and 4K.
 
-### Phase K6 — Remove FFmpeg from KDCP (≈3 days)
-- [ ] `kdcp-export` on Ketkino.
-- [ ] Remove `ffmpeg-next`, `cargo xtask ffmpeg`, the bundled dylibs, and the LGPL notice and
+### Phase K6 — Remove FFmpeg from KDCP (≈3 days) — done 2026-10-10 except the manual QA
+- [x] `kdcp-export` on Ketkino.
+- [x] Remove `ffmpeg-next`, `cargo xtask ffmpeg`, the bundled dylibs, and the LGPL notice and
       source offer; update `ATTRIBUTION.md`, `plan.md` §2.1/§2.3/§6 and the packaging.
-- [ ] The KDCP manual QA items that touch media (§10 of plan.md) pass on the new build.
+- [ ] The KDCP manual QA items that touch media (§10 of plan.md) pass on the new build: **not
+      run** (they need a person at the app).
 - **Acceptance:** `otool -L` on `KDCP.app` shows no libav* libraries; the DMG is smaller (size
   recorded); every KDCP test and oracle passes.
 
@@ -776,3 +777,9 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - **Checks:** `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and
     `cargo test --workspace` (761 passed, 33 ignored, among them the long acceptance runs, which
     are run with `--ignored`). KDCP's code was not touched; its `Cargo.lock` gained `serde` and `libc` (new Ketkino dependencies), and `kdcp-media` builds and passes its tests.
+- 2026-10-10 — **K6: FFmpeg is out of KDCP.** Details in plan.md §14. `kdcp-export` writes MP4
+  (H.264 hardware, software fallback; AAC) and MOV (ProRes 422 HQ; PCM) through Ketkino's encoders
+  and muxers, with packets interleaved by decode time. `otool -L KDCP.app` shows system libraries
+  only; DMG 25.5 → 16.7 MB; `cargo xtask ci` passes. The FFmpeg A/B decoder test and the Preferences
+  decoder switch are gone. **Open:** the manual QA of plan.md §10 (not run); the risk row "FFmpeg
+  A/B in KDCP stays until K6" no longer applies.

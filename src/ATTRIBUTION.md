@@ -62,6 +62,11 @@ The Inter Project Authors) and `assets/fonts/JetBrainsMono-Regular.ttf`
 Authors). The UI fonts. Licences: `assets/fonts/Inter-LICENSE.txt`,
 `assets/fonts/JetBrainsMono-LICENSE.txt`.
 
+## Ketkino (MIT)
+The media engine in `../ketkino`, compiled into the KDCP binary: demuxing, decoding, encoding and
+muxing of video and audio. Its own notices are in `Ketkino-MIT.txt` and
+`Ketkino-ATTRIBUTION.md`; the FilmCraft codec and container crates it vendors are MIT
+(`FilmCraft-MIT.txt`). No FFmpeg code is used or shipped.
+
 ## Planned bundled components (added when they land)
-- FFmpeg libraries (LGPL 2.1+, dynamically linked)
 - OpenJPEG (BSD 2-Clause)

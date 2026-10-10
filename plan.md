@@ -71,16 +71,16 @@ DCP-specific work is done by other libraries:
 
 | Job | DCP-o-matic uses | KDCP will use |
 |---|---|---|
-| Decode input video/audio | FFmpeg (libav*) | FFmpeg via the `ffmpeg-next` crate, behind a trait |
+| Decode input video/audio | FFmpeg (libav*) | **Ketkino** (our MIT media engine, `ketkino/`), behind a trait; FFmpeg was removed in K6 |
 | JPEG2000 encoding (DCI profile) | OpenJPEG (also grok or Kakadu) | OpenJPEG via `openjpeg-sys`, behind a trait |
 | MXF wrapping + AES encryption | asdcplib (C++) | **Our own pure-Rust `kdcp-mxf` crate** |
 | CPL/PKL/ASSETMAP XML, signing | libdcp + libxml++ + xmlsec + OpenSSL | **Our own `kdcp-dcp` + `kdcp-crypto`** (RustCrypto) |
-| Audio files | libsndfile | FFmpeg decode + `rubato` resample |
+| Audio files | libsndfile | Ketkino decode + `rubato` resample |
 | UI | wxWidgets | egui + eframe + wgpu |
 
 FFmpeg alone **cannot** make a compliant DCP. Its JPEG2000 encoder and MXF muxer don't produce
 DCI-profile codestreams, SMPTE 429 track files, encryption, or a signed CPL/PKL. So the advice
-is: **keep FFmpeg for decoding only**, and build the DCP layer ourselves in Rust.
+is: **use a media engine for decoding only**, and build the DCP layer ourselves in Rust. (Done: the engine is Ketkino and KDCP no longer links FFmpeg, see §14, 2026-10-10, K6.)
 
 For the future "FFmpeg in Rust" goal: FilmCraft already has pure-Rust (MIT/Apache) decoders for
 H.264, HEVC, ProRes, DNx, VP9, AV1, AAC and Opus. Because our decode layer is a trait
@@ -121,8 +121,9 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   distribution. We stay **clean-room** with respect to them: we read DCP-o-matic's manual and
   UI for behaviour, but never read and translate its source. asdcplib is BSD-style and OpenJPEG
   is BSD-2; we use them as oracles or libraries, and both are MIT-compatible.
-- Link FFmpeg **dynamically** and use an LGPL build (no `--enable-gpl`), so the MIT app can
-  ship it. Include FFmpeg's licence text and source offer in the app bundle.
+- KDCP ships **no FFmpeg** since K6: Ketkino is MIT and nothing in the bundle needs an LGPL
+  notice or source offer. (Before K6: a dynamically linked LGPL build.) Homebrew's FFmpeg is
+  still used by tests as an oracle and to make test clips; it is never linked or shipped.
 - Bundled fonts (Inter, JetBrains Mono) are OFL. Include their licence files.
 
 ### 2.4 Performance strategy
@@ -504,7 +505,7 @@ reorder buffer → [MXF picture writer] → hash
 |---|---|
 | UI | `egui`, `eframe` (wgpu backend), `egui_extras`, `egui_dock` (or our own dock), `rfd` (file dialogs) |
 | GPU | `wgpu` (comes through eframe); custom shaders for XYZ→RGB in the player |
-| FFmpeg | `ffmpeg-next` (dynamic link; system FFmpeg ≥ 6). Alternative if build pain: `ffmpeg-sidecar` (spawns the binary) |
+| Media decode and encode | Ketkino (path dependency, `ketkino/`). FFmpeg was removed in K6; the `ffmpeg` binary remains only as a test oracle |
 | JPEG2000 | `openjpeg-sys` (builds OpenJPEG from source, static) |
 | Image | `image`, `fast_image_resize` |
 | Audio | `rubato` (resample), `cpal` (playback), `hound` (WAV test I/O), `ebur128` (loudness) |
@@ -1357,6 +1358,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 | 2026-10-09 | Phase 2.5 re-scoped to a fast CPU encoder (≥2× OpenJPEG); GPU acceleration moved to Phase 8+ | User decision after the GPU spike measured slower than the CPU on the M1 |
 | 2026-10-08 | Backlog: QC report, re-encode/edit existing DCPs, Player extras (external subtitles, waveform, Blackmagic/10-bit output) | Gaps vs EasyDCP; user approved |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
+| 2026-10-10 | FFmpeg removed from KDCP (K6); `kdcp-export` and all decoding on Ketkino | Ketkino met the K3/K4 acceptance; one engine, no LGPL bundle, smaller DMG |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -1696,3 +1698,16 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   FFmpeg for what it can't decode. Editor preview of 4K H.264 went from 46 to 182 fps. The earlier
   decision above ("no Rust rewrite of FFmpeg") is superseded by the user's request for Ketkino; the
   numbers and details are in ketkino.md §12.
+
+- 2026-10-10 — **K6: FFmpeg removed from KDCP.** `kdcp-export` now encodes with Ketkino (H.264 on
+  VideoToolbox with a software fallback, AAC; ProRes 422 HQ with 24-bit PCM; MP4 and MOV with fast
+  start); `kdcp-media` lost its FFmpeg backend, `DecoderChoice`, `KDCP_DECODER` and the Preferences
+  "Decoder" row (old preference files still load: unknown keys are ignored); `ffmpeg-next`, `cargo
+  xtask ffmpeg`, the bundled dylibs, `FFmpeg-LGPL.txt` and the `ATTRIBUTION.md` line are gone.
+  The A/B decoder test (`media_ab.rs`) was deleted; the others run on Ketkino only. The `ffmpeg`
+  binary stays as a test oracle and clip maker (`KDCP_FFMPEG`). **Measured:** `otool -L` on
+  `KDCP.app` lists system libraries only (0 libav*, `Contents/Frameworks` empty); DMG 25.5 MB →
+  16.7 MB, app 55 MB → 40 MB. `cargo xtask ci` (fmt, clippy `-D warnings`, all tests) passes; the
+  export tests read the file back with Ketkino's demuxer and decode it with ffmpeg without errors.
+  **Not done:** the media items of the §10 manual QA need a person at the app and were not run.
+  Earlier entries and checked boxes above that mention FFmpeg describe what was true then.

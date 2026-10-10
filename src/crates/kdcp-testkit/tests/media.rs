@@ -1,12 +1,12 @@
-//! kdcp-media against real FFmpeg-encoded clips, through both backends (same expectations).
+//! kdcp-media against real FFmpeg-encoded clips, through Ketkino.
 
-/// Both decoders, each of which must pass every test below.
-fn backends() -> [(&'static str, &'static dyn MediaBackend); 2] {
-    [("ffmpeg", &FfmpegBackend), ("ketkino", &KetkinoBackend)]
+/// The decoders under test.
+fn backends() -> [(&'static str, &'static dyn MediaBackend); 1] {
+    [("ketkino", &KetkinoBackend)]
 }
 
 use kdcp_core::Rational;
-use kdcp_media::{FfmpegBackend, KetkinoBackend, MediaBackend, StreamSelection};
+use kdcp_media::{KetkinoBackend, MediaBackend, StreamSelection};
 use kdcp_testkit::{ClipSpec, Tool, generate_clip, require};
 
 #[test]

@@ -1,5 +1,4 @@
-//! `cargo xtask ffmpeg` and `cargo xtask package`: an LGPL FFmpeg, then `dist/KDCP.app` and a
-//! `.dmg` (plan Phase 7).
+//! `cargo xtask package`: `dist/KDCP.app` and a `.dmg` (plan Phase 7).
 //!
 //! The app bundle is self-contained: every non-system dynamic library the binary needs is
 //! copied into `Contents/Frameworks` and the references are rewritten with `install_name_tool`
@@ -13,22 +12,11 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const FFMPEG_VERSION: &str = "9.0.2";
-
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .canonicalize()
         .expect("workspace root")
-}
-
-pub fn ffmpeg_prefix() -> PathBuf {
-    std::env::var_os("KDCP_FFMPEG_LGPL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                .join(".local/kdcp-tools/ffmpeg-lgpl")
-        })
 }
 
 fn run(cmd: &mut Command) -> anyhow::Result<()> {
@@ -48,74 +36,14 @@ fn output(cmd: &mut Command) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Downloads and builds an LGPL-only FFmpeg shared library set (no x264/x265, no GPL parts)
-/// into [`ffmpeg_prefix`]. Homebrew's FFmpeg is GPL, which an MIT app must not ship.
-pub fn ffmpeg() -> anyhow::Result<()> {
-    let prefix = ffmpeg_prefix();
-    if prefix.join("lib/libavcodec.dylib").exists() {
-        eprintln!("an LGPL FFmpeg is already in {}", prefix.display());
-        return Ok(());
-    }
-    let work = std::env::temp_dir().join("kdcp-ffmpeg-build");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work)?;
-    let tar = work.join("ffmpeg.tar.xz");
-    run(Command::new("curl")
-        .args(["-fsSL", "-o"])
-        .arg(&tar)
-        .arg(format!(
-            "https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz"
-        )))?;
-    run(Command::new("tar").arg("xf").arg(&tar).arg("-C").arg(&work))?;
-    let src = work.join(format!("ffmpeg-{FFMPEG_VERSION}"));
-    run(Command::new("./configure")
-        .current_dir(&src)
-        .arg(format!("--prefix={}", prefix.display()))
-        .args([
-            "--enable-shared",
-            "--disable-static",
-            "--disable-programs",
-            "--disable-doc",
-            "--disable-debug",
-            "--disable-gpl",
-            "--disable-nonfree",
-            "--disable-autodetect",
-            "--enable-zlib",
-            "--enable-iconv",
-            "--enable-videotoolbox",
-            "--enable-pic",
-            "--extra-libs=-liconv",
-        ]))?;
-    let jobs = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    run(Command::new("make")
-        .current_dir(&src)
-        .arg(format!("-j{jobs}")))?;
-    run(Command::new("make").current_dir(&src).arg("install"))?;
-    let _ = std::fs::remove_dir_all(&work);
-    eprintln!(
-        "LGPL FFmpeg {FFMPEG_VERSION} installed in {}",
-        prefix.display()
-    );
-    Ok(())
-}
-
 pub fn package() -> anyhow::Result<()> {
     let root = root();
-    let prefix = ffmpeg_prefix();
-    if !prefix.join("lib/libavcodec.dylib").exists() {
-        bail!(
-            "no LGPL FFmpeg in {}: run `cargo xtask ffmpeg` first (Homebrew's FFmpeg is GPL and must not be bundled)",
-            prefix.display()
-        );
-    }
     let version = env!("CARGO_PKG_VERSION");
     let target_dir = root.join("target/package");
-    // 1. Build against the LGPL FFmpeg.
+    // 1. Build.
     run(Command::new(env!("CARGO"))
         .current_dir(&root)
         .env("CARGO_TARGET_DIR", &target_dir)
-        .env("PKG_CONFIG_PATH", prefix.join("lib/pkgconfig"))
-        .env("PKG_CONFIG_LIBDIR", prefix.join("lib/pkgconfig"))
         .args(["build", "--release", "-p", "kdcp"]))?;
     let binary = target_dir.join("release/kdcp");
 
@@ -143,13 +71,23 @@ pub fn package() -> anyhow::Result<()> {
     std::fs::create_dir_all(&licences)?;
     std::fs::copy(root.join("LICENSE"), licences.join("KDCP-MIT.txt"))?;
     std::fs::copy(root.join("ATTRIBUTION.md"), licences.join("ATTRIBUTION.md"))?;
+    // Ketkino is linked into the binary; its notices and FilmCraft's travel with it.
+    let ketkino = root.join("../ketkino");
+    std::fs::copy(ketkino.join("LICENSE"), licences.join("Ketkino-MIT.txt"))?;
+    std::fs::copy(
+        ketkino.join("ATTRIBUTION.md"),
+        licences.join("Ketkino-ATTRIBUTION.md"),
+    )?;
+    std::fs::copy(
+        ketkino.join("vendor/LICENSE-MIT"),
+        licences.join("FilmCraft-MIT.txt"),
+    )?;
     for f in std::fs::read_dir(root.join("assets/fonts"))? {
         let p = f?.path();
         if p.extension().is_some_and(|e| e == "txt") {
             std::fs::copy(&p, licences.join(p.file_name().expect("file name")))?;
         }
     }
-    std::fs::write(licences.join("FFmpeg-LGPL.txt"), ffmpeg_notice())?;
 
     // 3. Bundle the dynamic libraries.
     bundle_libraries(&macos.join("kdcp"), &frameworks)?;
@@ -259,12 +197,7 @@ fn resolve(dep: &str, from: &Path) -> anyhow::Result<PathBuf> {
     let p = if let Some(rest) = dep.strip_prefix("@loader_path/") {
         from.parent().unwrap_or(Path::new("/")).join(rest)
     } else if let Some(rest) = dep.strip_prefix("@rpath/") {
-        let prefix = ffmpeg_prefix().join("lib").join(rest);
-        if prefix.exists() {
-            prefix
-        } else {
-            PathBuf::from("/opt/homebrew/lib").join(rest)
-        }
+        PathBuf::from("/opt/homebrew/lib").join(rest)
     } else {
         PathBuf::from(dep)
     };
@@ -321,21 +254,5 @@ fn info_plist(version: &str) -> String {
 </dict>
 </plist>
 "#
-    )
-}
-
-fn ffmpeg_notice() -> String {
-    format!(
-        "KDCP bundles FFmpeg {FFMPEG_VERSION} shared libraries (libavcodec, libavformat, libavutil,\n\
-         libswscale, libswresample, libavfilter, libavdevice) under the GNU LGPL version 2.1 or later.\n\n\
-         They were built without any GPL or non-free component:\n\
-           ./configure --enable-shared --disable-static --disable-programs --disable-gpl\n\
-             --disable-nonfree --disable-autodetect --enable-zlib --enable-iconv\n\
-             --enable-videotoolbox --enable-pic --extra-libs=-liconv\n\n\
-         Source: https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz, unmodified. `cargo xtask ffmpeg`\n\
-         in the KDCP repository rebuilds exactly these libraries. You can replace the libraries in\n\
-         Contents/Frameworks with your own build of the same version (the app is ad-hoc signed;\n\
-         re-sign it with `codesign --force --deep --sign - KDCP.app`).\n\n\
-         FFmpeg licence: https://ffmpeg.org/legal.html\n"
     )
 }

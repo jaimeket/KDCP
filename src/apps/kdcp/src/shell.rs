@@ -98,7 +98,6 @@ impl Shell {
         kdcp_ui::fonts::install(egui_ctx);
         let brand = BrandTextures::load(egui_ctx, tokens.accent);
         let prefs = Preferences::load(&config_dir);
-        crate::dialogs::apply_decoder(&prefs.decoder);
         let engine = Arc::new(LocalEngine::new(
             Arc::new(PipelineRunner {
                 config_dir: config_dir.clone(),
