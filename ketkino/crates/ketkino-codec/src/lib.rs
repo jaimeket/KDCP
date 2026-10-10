@@ -66,9 +66,22 @@ pub fn open_decoder(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
 }
 
 pub fn open_decoder_with(stream: &StreamInfo, policy: HwPolicy) -> Result<Box<dyn Decoder>> {
+    open_decoder_opts(stream, DecoderOptions { hw: policy, gpu_surfaces: false })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecoderOptions {
+    pub hw: HwPolicy,
+    /// Hardware decoders hand out GPU surfaces (`FrameData::Surface`) instead of CPU copies, for
+    /// callers that convert on the GPU. Software decoders always produce CPU frames.
+    pub gpu_surfaces: bool,
+}
+
+pub fn open_decoder_opts(stream: &StreamInfo, opts: DecoderOptions) -> Result<Box<dyn Decoder>> {
+    let policy = opts.hw;
     let env_off = std::env::var("KETKINO_HW").is_ok_and(|v| v.trim() == "0");
     if policy != HwPolicy::Off && !(env_off && policy == HwPolicy::Auto) && hw::hw_stream(stream).is_some() {
-        match hw::HwDecoder::open(stream) {
+        match hw::HwDecoder::open(stream, opts.gpu_surfaces) {
             Ok(d) => return Ok(Box::new(d)),
             Err(e) if policy == HwPolicy::Required => return Err(e),
             Err(e) => log::info!("no hardware decoder for {} ({e}); using software", stream.codec.name()),

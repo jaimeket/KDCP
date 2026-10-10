@@ -30,13 +30,23 @@ pub(crate) fn hw_stream(s: &StreamInfo) -> Option<HwStream> {
     if s.extradata.is_empty() {
         return None;
     }
-    Some(HwStream { codec, extradata: s.extradata.clone(), width: v.width, height: v.height, time_base: s.time_base, colour: v.colour, sar: v.sar })
+    Some(HwStream {
+        codec,
+        extradata: s.extradata.clone(),
+        width: v.width,
+        height: v.height,
+        time_base: s.time_base,
+        colour: v.colour,
+        sar: v.sar,
+        surfaces: false,
+    })
 }
 
 impl HwDecoder {
     /// Opens a hardware session, or says why not.
-    pub fn open(s: &StreamInfo) -> Result<Self> {
-        let hs = hw_stream(s).ok_or_else(|| Error::unsupported("the hardware path doesn't apply to this stream"))?;
+    pub fn open(s: &StreamInfo, surfaces: bool) -> Result<Self> {
+        let mut hs = hw_stream(s).ok_or_else(|| Error::unsupported("the hardware path doesn't apply to this stream"))?;
+        hs.surfaces = surfaces;
         Ok(HwDecoder { hw: Some(VtDecoder::new(&hs)?), software: None, replay: Some(Vec::new()), stream: s.clone() })
     }
 

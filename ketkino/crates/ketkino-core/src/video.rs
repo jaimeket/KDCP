@@ -21,8 +21,11 @@ pub enum FrameData {
 
 /// A hardware-resident frame. Implemented in `ketkino-hw`.
 pub trait HwSurface: Send + Sync + std::fmt::Debug {
-    /// Copies the pixels to CPU memory.
+    /// Copies the pixels to CPU memory, in the layout of the frame's `format`.
     fn download(&self) -> crate::Result<Planes>;
+
+    /// For the crates that know the concrete type (the GPU importer).
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +87,14 @@ impl VideoFrame {
         let mut v = Vec::new();
         self.write_raw(&mut v);
         v
+    }
+
+    /// The same frame with its pixels in CPU memory (a copy for hardware surfaces).
+    pub fn to_cpu(&self) -> crate::Result<VideoFrame> {
+        match &self.data {
+            FrameData::Cpu(_) => Ok(self.clone()),
+            FrameData::Surface(s) => Ok(VideoFrame { data: FrameData::Cpu(s.download()?), ..self.clone() }),
+        }
     }
 
     pub fn cpu_planes(&self) -> Option<&Planes> {

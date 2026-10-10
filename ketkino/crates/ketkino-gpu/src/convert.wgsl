@@ -1,44 +1,42 @@
 // YUV to RGB, one invocation per pair of pixels. Mirrors ketkino-scale's CPU path operation for
-// operation, so the two agree to within one 16-bit code value.
+// operation, so the two agree to within one 16-bit code value. Planes are textures (uploaded from
+// CPU frames, or VideoToolbox surfaces imported without a copy).
 
 struct P {
     w: u32, h: u32, ssx: u32, ssy: u32,
     shift: u32, wide: u32, biplanar: u32, siting: u32,
-    y_stride: u32, c_stride: u32, cw: u32, ch: u32,
-    out_fmt: u32, identity: u32, out_stride: u32, grey: u32,
+    cw: u32, ch: u32, out_fmt: u32, identity: u32,
+    out_stride: u32, grey: u32, pad0: u32, pad1: u32,
     y_off: f32, y_scale: f32, c_off: f32, c_scale: f32,
     rv: f32, gu: f32, gv: f32, bu: f32,
-    peak: f32, pad0: u32, pad1: u32, pad2: u32,
+    peak: f32, pad2: u32, pad3: u32, pad4: u32,
 }
 
 @group(0) @binding(0) var<uniform> p: P;
-@group(0) @binding(1) var<storage, read> yb: array<u32>;
-@group(0) @binding(2) var<storage, read> ub: array<u32>;
-@group(0) @binding(3) var<storage, read> vb: array<u32>;
+@group(0) @binding(1) var yt: texture_2d<f32>;
+@group(0) @binding(2) var ut: texture_2d<f32>;
+@group(0) @binding(3) var vt: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read_write> outb: array<u32>;
+@group(0) @binding(5) var outt: texture_storage_2d<rgba8unorm, write>;
 
-fn code(word: u32, byte_off: u32) -> f32 {
+// A normalised texel back to its code value (exact for 8- and 16-bit unorm).
+fn code(v: f32) -> f32 {
     if (p.wide == 1u) {
-        return f32(((word >> ((byte_off & 2u) * 8u)) & 0xffffu) >> p.shift);
+        return f32(u32(round(v * 65535.0)) >> p.shift);
     }
-    return f32((word >> ((byte_off & 3u) * 8u)) & 0xffu);
+    return round(v * 255.0);
 }
-
-fn bps() -> u32 { return 1u + p.wide; }
 
 fn luma(x: u32, y: u32) -> f32 {
-    let o = y * p.y_stride + x * bps();
-    return code(yb[o >> 2u], o);
+    return code(textureLoad(yt, vec2<u32>(x, y), 0).x);
 }
 
-// (U, V) code values of chroma sample (cx, cy).
 fn chroma_at(cx: u32, cy: u32) -> vec2<f32> {
     if (p.biplanar == 1u) {
-        let o = cy * p.c_stride + cx * 2u * bps();
-        return vec2<f32>(code(ub[o >> 2u], o), code(ub[(o + bps()) >> 2u], o + bps()));
+        let t = textureLoad(ut, vec2<u32>(cx, cy), 0);
+        return vec2<f32>(code(t.x), code(t.y));
     }
-    let o = cy * p.c_stride + cx * bps();
-    return vec2<f32>(code(ub[o >> 2u], o), code(vb[o >> 2u], o));
+    return vec2<f32>(code(textureLoad(ut, vec2<u32>(cx, cy), 0).x), code(textureLoad(vt, vec2<u32>(cx, cy), 0).x));
 }
 
 // Chroma column cx at luma row y, blended vertically (chroma sits between luma rows).
@@ -95,8 +93,9 @@ fn q(v: f32) -> u32 {
     return u32(clamp(v, 0.0, p.peak) + 0.5);
 }
 
+// Packed output in a buffer (read back by the CPU).
 @compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn to_buffer(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x0 = gid.x * 2u;
     let y = gid.y;
     if (x0 >= p.w || y >= p.h) { return; }
@@ -109,13 +108,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var r1 = 0u; var g1 = 0u; var b1 = 0u;
     if (two) { r1 = q(c1.x); g1 = q(c1.y); b1 = q(c1.z); }
     if (p.out_fmt == 0u) {
-        // Rgb48: three words per pixel pair.
         let o = row + gid.x * 3u;
         outb[o] = r0 | (g0 << 16u);
         outb[o + 1u] = b0 | (r1 << 16u);
         if (two) { outb[o + 2u] = g1 | (b1 << 16u); }
     } else if (p.out_fmt == 1u) {
-        // Rgba64: opaque alpha.
         let o = row + x0 * 2u;
         outb[o] = r0 | (g0 << 16u);
         outb[o + 1u] = b0 | (65535u << 16u);
@@ -124,9 +121,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             outb[o + 3u] = b1 | (65535u << 16u);
         }
     } else {
-        // Rgba8.
         let o = row + x0;
         outb[o] = r0 | (g0 << 8u) | (b0 << 16u) | (255u << 24u);
         if (two) { outb[o + 1u] = r1 | (g1 << 8u) | (b1 << 16u) | (255u << 24u); }
+    }
+}
+
+// RGBA8 straight into a texture (for display: nothing goes back to the CPU).
+@compute @workgroup_size(16, 16)
+fn to_texture(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x0 = gid.x * 2u;
+    let y = gid.y;
+    if (x0 >= p.w || y >= p.h) { return; }
+    let c0 = rgb_at(x0, y);
+    textureStore(outt, vec2<u32>(x0, y), vec4<f32>(vec3<f32>(vec3<u32>(q(c0.x), q(c0.y), q(c0.z))) / 255.0, 1.0));
+    if (x0 + 1u < p.w) {
+        let c1 = rgb_at(x0 + 1u, y);
+        textureStore(outt, vec2<u32>(x0 + 1u, y), vec4<f32>(vec3<f32>(vec3<u32>(q(c1.x), q(c1.y), q(c1.z))) / 255.0, 1.0));
     }
 }

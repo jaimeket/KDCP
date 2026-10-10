@@ -353,8 +353,9 @@ impl Session {
                     if let Some(i) = self.in_flight.iter().position(|&x| x == p.pts) {
                         self.in_flight.swap_remove(i);
                     }
-                    let f = copy_out(&p, &self.stream)?;
-                    let at = self.pending.partition_point(|x| x.pts.map_or(0, |t| t.value) <= p.pts);
+                    let pts = p.pts;
+                    let f = make_frame(p, &self.stream)?;
+                    let at = self.pending.partition_point(|x| x.pts.map_or(0, |t| t.value) <= pts);
                     self.pending.insert(at, f);
                 }
                 Output::Failed(e) => return Err(Error::Invalid(e)),
@@ -405,11 +406,10 @@ impl Drop for Locked<'_> {
     }
 }
 
-/// Copies a decoded biplanar buffer into a CPU frame, cropped to the stream's picture size.
-fn copy_out(p: &Picture, stream: &HwStream) -> Result<VideoFrame> {
-    let pb: &CVImageBuffer = &p.buffer;
+/// The layout of a decoded buffer: our pixel format and whether it is full range.
+fn layout_of(pb: &CVImageBuffer) -> Result<(PixelFormat, bool)> {
     let fmt = CVPixelBufferGetPixelFormatType(pb);
-    let (format, full) = match &fmt.to_be_bytes() {
+    let l = match &fmt.to_be_bytes() {
         b"420v" => (PixelFormat::Nv12, false),
         b"420f" => (PixelFormat::Nv12, true),
         b"x420" => (PixelFormat::P010, false),
@@ -423,9 +423,52 @@ fn copy_out(p: &Picture, stream: &HwStream) -> Result<VideoFrame> {
     if CVPixelBufferGetPlaneCount(pb) != 2 {
         return Err(Error::invalid("decoded picture isn't biplanar"));
     }
-    let (bw, bh) = (CVPixelBufferGetWidth(pb) as u32, CVPixelBufferGetHeight(pb) as u32);
-    let (w, h) = (stream.width.min(bw), stream.height.min(bh));
-    // SAFETY: `pb` is valid for this call (we hold a retain).
+    Ok(l)
+}
+
+/// A decoded picture left where VideoToolbox put it (an IOSurface-backed `CVPixelBuffer`). The
+/// GPU reads it without a copy (see `ketkino_hw::metal`); [`HwSurface::download`] copies it out.
+pub struct VtSurface {
+    pub(crate) buffer: CFRetained<CVImageBuffer>,
+    pub(crate) format: PixelFormat,
+    /// The picture size (the buffer may be larger: coded size before cropping).
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+// SAFETY: a CVPixelBuffer is reference counted and immutable once decoded; reading it from any
+// thread is allowed (CoreVideo locks the base address per call).
+unsafe impl Send for VtSurface {}
+// SAFETY: as above; `&VtSurface` only allows reads.
+unsafe impl Sync for VtSurface {}
+
+impl std::fmt::Debug for VtSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VtSurface({:?} {}x{})", self.format, self.width, self.height)
+    }
+}
+
+impl VtSurface {
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+impl ketkino_core::HwSurface for VtSurface {
+    fn download(&self) -> Result<Planes> {
+        download(&self.buffer, self.format, self.width, self.height)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Copies a locked biplanar buffer's picture area into tightly packed planes.
+fn download(pb: &CVImageBuffer, format: PixelFormat, w: u32, h: u32) -> Result<Planes> {
+    // SAFETY: `pb` is valid for this call (the caller holds a retain).
     if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly) } != 0 {
         return Err(Error::invalid("cannot lock the decoded picture"));
     }
@@ -450,22 +493,25 @@ fn copy_out(p: &Picture, stream: &HwStream) -> Result<VideoFrame> {
         planes.push(Plane { data: out, stride: row_bytes });
     }
     drop(lock);
+    Ok(Planes(planes))
+}
+
+/// A frame for a decoded picture: a surface, or a CPU copy.
+fn make_frame(p: Picture, stream: &HwStream) -> Result<VideoFrame> {
+    let (format, full) = layout_of(&p.buffer)?;
+    let (bw, bh) = (CVPixelBufferGetWidth(&p.buffer) as u32, CVPixelBufferGetHeight(&p.buffer) as u32);
+    let (w, h) = (stream.width.min(bw), stream.height.min(bh));
     let mut colour: ColourInfo = stream.colour;
     if full {
         colour.range = ColourRange::Full;
     } else if colour.range == ColourRange::Unspecified {
         colour.range = ColourRange::Limited;
     }
-    Ok(VideoFrame {
-        width: w,
-        height: h,
-        format,
-        colour,
-        pts: Some(Timestamp::new(p.pts, stream.time_base)),
-        duration: None,
-        sar: stream.sar,
-        interlaced: false,
-        top_field_first: false,
-        data: FrameData::Cpu(Planes(planes)),
-    })
+    let pts = Some(Timestamp::new(p.pts, stream.time_base));
+    let data = if stream.surfaces {
+        FrameData::Surface(std::sync::Arc::new(VtSurface { buffer: p.buffer, format, width: w, height: h }))
+    } else {
+        FrameData::Cpu(download(&p.buffer, format, w, h)?)
+    };
+    Ok(VideoFrame { width: w, height: h, format, colour, pts, duration: None, sar: stream.sar, interlaced: false, top_field_first: false, data })
 }

@@ -1,6 +1,6 @@
 //! A demuxer and a decoder joined for one stream, with exact-frame seeking.
 
-use crate::{Decoder, Frame, HwPolicy, open_decoder_with};
+use crate::{Decoder, DecoderOptions, Frame, HwPolicy, open_decoder_opts};
 use ketkino_core::{Error, Result, Timestamp};
 use ketkino_format::{Demuxer, SeekMode, StreamInfo};
 use std::collections::VecDeque;
@@ -30,8 +30,12 @@ impl StreamReader {
     }
 
     pub fn with_policy(demux: Box<dyn Demuxer>, stream: usize, policy: HwPolicy) -> Result<Self> {
+        Self::with_options(demux, stream, DecoderOptions { hw: policy, gpu_surfaces: false })
+    }
+
+    pub fn with_options(demux: Box<dyn Demuxer>, stream: usize, opts: DecoderOptions) -> Result<Self> {
         let info = demux.info().streams.get(stream).cloned().ok_or_else(|| Error::invalid("no such stream"))?;
-        let dec = open_decoder_with(&info, policy)?;
+        let dec = open_decoder_opts(&info, opts)?;
         Ok(StreamReader { demux, dec, stream: info, ready: VecDeque::new(), drained: false, last_seek_discarded: 0 })
     }
 

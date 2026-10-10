@@ -3,8 +3,13 @@
 //! software.
 
 mod annexb;
+#[cfg(all(target_os = "macos", feature = "wgpu"))]
+pub mod metal;
 #[cfg(target_os = "macos")]
 mod vt;
+
+#[cfg(target_os = "macos")]
+pub use vt::VtSurface;
 
 use ketkino_core::{ColourInfo, Packet, Rational, Result, VideoFrame};
 
@@ -28,10 +33,14 @@ pub struct HwStream {
     /// Colour the container reports; VideoToolbox's own tags override unspecified fields.
     pub colour: ColourInfo,
     pub sar: Rational,
+    /// Hand frames out as GPU-ready surfaces (`FrameData::Surface`) instead of copying them to
+    /// CPU memory.
+    pub surfaces: bool,
 }
 
-/// A VideoToolbox decoder. Frames come out in display order, with their pixels copied to CPU
-/// memory in the layout VideoToolbox produced (`Nv12`, `P010`, `Nv16` or `P210`).
+/// A VideoToolbox decoder. Frames come out in display order, in the layout VideoToolbox produced
+/// (`Nv12`, `P010`, `Nv16` or `P210`): copied to CPU memory, or left in place as surfaces when
+/// [`HwStream::surfaces`] is set.
 pub struct VtDecoder {
     #[cfg(target_os = "macos")]
     inner: vt::Session,

@@ -17,5 +17,11 @@ pollster = { workspace = true }
 bytemuck = { workspace = true }
 log = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+ketkino-hw = { path = "../ketkino-hw" }
+
 [dev-dependencies]
 ketkino-testkit = { path = "../ketkino-testkit" }
+ketkino-codec = { path = "../ketkino-codec" }
+ketkino-format = { path = "../ketkino-format" }
+wgpu = { workspace = true }
