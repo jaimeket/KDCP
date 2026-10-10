@@ -1,0 +1,159 @@
+# Ketkino test corpus (ketkino.md §8). Files go to $KETKINO_CORPUS or
+# ~/.local/kdcp-tools/ketkino-corpus and are never committed.
+#
+# kind = "url"      download `url`, check `sha256` of the download; if `unzip`, extract it.
+# kind = "generate" make the file with ffmpeg: `args` are the arguments between "-y" and the output
+#                   path. Output differs a little between ffmpeg builds, so these have no hash.
+# kind = "truncate" copy `from` and keep only the first `bytes` bytes (damaged-file set).
+
+# --- Conformance (JVT, H.264) ---
+[[file]]
+name = "jvt/BA1_Sony_D"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/BA1_Sony_D.zip"
+sha256 = "399eae2eb03f82fc291bdc4fe9cedd110b40a96368ffe1e1bcf9ff6436fa9df7"
+unzip = true
+
+[[file]]
+name = "jvt/BA_MW_D"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/BA_MW_D.zip"
+sha256 = "f85d0c1e6a8317ecff19bf11d1496b327ee11e391de27453031062ea62241843"
+unzip = true
+
+[[file]]
+name = "jvt/AUD_MW_E"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/AUD_MW_E.zip"
+sha256 = "ecaed4a05d02c8ffc0ec7dd02a640f87ba9d9f8c2dab3273ef1d6da3d7f8568e"
+unzip = true
+
+[[file]]
+name = "jvt/CABA1_Sony_D"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CABA1_Sony_D.zip"
+sha256 = "9726f1c1012daef198c98810a88a7776a33159c1bc8daa6e557b55959db50ead"
+unzip = true
+
+[[file]]
+name = "jvt/PPH10I1_Panasonic_A"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/Professional_profiles/PPH10I1_Panasonic_A.zip"
+sha256 = "5bc720fd8e152fa9c1e10645b3bfddb0e32c74dad68bb6145922353a60f1beb0"
+unzip = true
+
+[[file]]
+name = "jvt/PPCV444I4_Mitsubishi_A"
+kind = "url"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/Professional_profiles/PPCV444I4_Mitsubishi_A.zip"
+sha256 = "efb23464b231f0b875a9b04f06ac6622a1a162d7d4bd08690fb3b05073d49f26"
+unzip = true
+
+# --- Generated video (bench set: 1080p and 2160p, the sizes KDCP sees) ---
+[[file]]
+name = "gen/h264_1080p.mp4"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=5", "-vf", "noise=alls=12:allf=t+u", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+
+[[file]]
+name = "gen/h264_2160p.mov"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=2", "-vf", "noise=alls=12:allf=t+u", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p"]
+
+[[file]]
+name = "gen/h264_1080p_422_10.mov"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=2", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv422p10le"]
+
+[[file]]
+name = "gen/hevc_1080p.mp4"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=5", "-vf", "noise=alls=12:allf=t+u", "-c:v", "libx265", "-crf", "24", "-preset", "fast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+
+[[file]]
+name = "gen/hevc_2160p_main10.mp4"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=2", "-vf", "noise=alls=12:allf=t+u", "-c:v", "libx265", "-crf", "26", "-preset", "fast", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+
+[[file]]
+name = "gen/prores_hq_1080p.mov"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=4", "-vf", "noise=alls=12:allf=t+u", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le"]
+
+[[file]]
+name = "gen/prores_4444_1080p.mov"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=2", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"]
+
+[[file]]
+name = "gen/dnxhr_hq_1080p.mxf"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=3", "-c:v", "dnxhd", "-profile:v", "dnxhr_hq", "-pix_fmt", "yuv422p"]
+
+[[file]]
+name = "gen/mpeg2_1080i.ts"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=4", "-c:v", "mpeg2video", "-b:v", "25M", "-vf", "setfield=tff", "-flags", "+ildct+ilme", "-pix_fmt", "yuv420p"]
+
+[[file]]
+name = "gen/vp9_1080p.webm"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=3", "-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "8"]
+
+[[file]]
+name = "gen/mjpeg_720p.mov"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=2", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj422p"]
+
+# VFR "phone" clip: frames dropped at irregular intervals, with 2 audio channels.
+[[file]]
+name = "gen/vfr_phone.mp4"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-vf", "select='not(mod(n\\,7))+not(mod(n\\,5))',setpts=N/30/TB*1.7", "-fps_mode", "vfr", "-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]
+
+# --- Generated audio ---
+[[file]]
+name = "gen/pcm24_51.wav"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=3", "-af", "pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0", "-c:a", "pcm_s24le"]
+
+[[file]]
+name = "gen/aac_stereo.m4a"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-c:a", "aac", "-b:a", "192k"]
+
+[[file]]
+name = "gen/flac_stereo.flac"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=3", "-c:a", "flac"]
+
+[[file]]
+name = "gen/mp3_stereo.mp3"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=220:sample_rate=44100:duration=3", "-c:a", "libmp3lame", "-b:a", "192k"]
+
+[[file]]
+name = "gen/opus_stereo.mkv"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000:duration=3", "-c:a", "libopus", "-b:a", "128k"]
+
+# --- Damaged files ---
+[[file]]
+name = "nasty/h264_truncated.mp4"
+kind = "truncate"
+from = "gen/h264_1080p.mp4"
+bytes = 150000
+
+[[file]]
+name = "nasty/prores_truncated.mov"
+kind = "truncate"
+from = "gen/prores_hq_1080p.mov"
+bytes = 700000

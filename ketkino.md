@@ -326,14 +326,13 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 ## 9. Phased roadmap
 
 ### Phase K0 — Bootstrap, baseline, decisions (≈2 days)
-- [~] `ketkino/` workspace: MIT licence, `ATTRIBUTION.md`, lints (`unsafe_code = "deny"`, only
+- [x] `ketkino/` workspace: MIT licence, `ATTRIBUTION.md`, lints (`unsafe_code = "deny"`, only
       `ketkino-hw` allows it per module), CI script, and `xtask` with `bench` and `fetch-corpus`.
-      *(Done except the CI script; `xtask bench` and `fetch-corpus` are stubs.)*
 - [x] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
       their own tests must pass inside our workspace.
 - [x] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
-- [ ] Corpus manifest (about 40 files to start) and `fetch-corpus`.
-- [ ] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
+- [~] Corpus manifest (about 40 files to start) and `fetch-corpus`. *(24 entries so far; see log.)*
+- [~] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
       fps per codec and resolution in the log; these replace any guessed targets in §6.
 - **Acceptance:** the workspace builds clean; the baseline table is in the log; FilmCraft's
   tests pass in our tree.
@@ -480,3 +479,21 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   `KETKINO_<TOOL>` env vars or PATH/Homebrew lookup). **Still to do for K0:** the corpus manifest and
   `fetch-corpus`, `xtask bench`, the baseline fps table (FFmpeg vs FilmCraft decoders), and a CI
   script. K0's acceptance isn't met until the baseline is in this log.
+- 2026-10-10 — **K0 corpus and baseline.** `ketkino/testdata/corpus.toml` has 24 entries: 6 JVT
+  conformance zips (SHA-256 checked), 16 files made by ffmpeg (H.264, HEVC 8/10-bit, ProRes HQ/4444,
+  DNxHR, MPEG-2 1080i, VP9, MJPEG, VFR phone clip, and PCM/AAC/FLAC/MP3/Opus audio) and 2 truncated
+  files. `cargo xtask fetch-corpus` fetches all of it to `~/.local/kdcp-tools/ketkino-corpus` (435 MB);
+  `scripts/ci.sh` runs fmt, clippy and tests. **Baseline on this M1 (8 cores), release builds.**
+  FFmpeg 9.0.2 (Homebrew, software decode, via `cargo xtask bench`; short clips, so start-up pulls
+  the numbers down a little): H.264 1080p 451 fps, H.264 2160p 35 (a 2 s clip, likely start-up
+  bound; re-measure on a longer one), HEVC 1080p 408, HEVC 2160p Main10 64, ProRes HQ 1080p 167,
+  DNxHR HQ 1080p 774, MPEG-2 1080i 1069, VP9 1080p 455. FilmCraft's own perf tests (raw streams, no
+  container, 8 threads): H.264 1080p 384 fps (1 thread 96), HEVC 1080p 221, HEVC 2160p Main10 76,
+  ProRes HQ 1080p 214 (prores_ks HQ 406), DNxHR HQ 1080p 178, DNxHR SQ 2160p 55, MPEG-2 1080i 734,
+  VP9 1080p 191 / 2160p 54, AV1 1080p 70-137 (1 thread 42-51; better than the ~4 fps the §2.1 table
+  quotes, which looks stale). **Reading:** FilmCraft is behind FFmpeg on H.264 (384 vs 451), HEVC
+  (221 vs 408), DNxHR (178 vs 774) and VP9 (191 vs 455); it's ahead of FFmpeg's prores_ks only in
+  ProRes decode speed against the §6 target (214 vs ≥120). The §6 targets for H.264 (≥400) and
+  HEVC aren't met yet; not changed, as the two sets aren't measured the same way. Not yet done: a
+  like-for-like FilmCraft column in `cargo xtask bench` (needs the K1 demuxers), more corpus
+  entries (HEVC/AV1/VP9 conformance, ProRes samples, Blender clips) and a longer 4K clip.
