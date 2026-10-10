@@ -295,3 +295,40 @@ args = ["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=2", 
 name = "gen/pcm24_stereo.aiff"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=2", "-ac", "2", "-c:a", "pcm_s24be", "-f", "aiff"]
+
+# --- Still images and sequences (8 frames each, 320x180) ---
+[[file]]
+name = "images/png8/f_0001.png"
+output = "images/png8/f_%04d.png"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.5", "-pix_fmt", "rgb24", "-start_number", "1"]
+
+[[file]]
+name = "images/png16/f_0001.png"
+output = "images/png16/f_%04d.png"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.25", "-pix_fmt", "rgb48be", "-start_number", "1"]
+
+[[file]]
+name = "images/tiff16/f_0001.tif"
+output = "images/tiff16/f_%04d.tif"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.25", "-pix_fmt", "rgb48le", "-start_number", "1"]
+
+[[file]]
+name = "images/jpeg/f_0001.jpg"
+output = "images/jpeg/f_%04d.jpg"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.25", "-q:v", "2", "-pix_fmt", "yuvj420p", "-start_number", "1"]
+
+[[file]]
+name = "images/dpx10/f_0001.dpx"
+output = "images/dpx10/f_%04d.dpx"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.25", "-pix_fmt", "gbrp10le", "-start_number", "1"]
+
+[[file]]
+name = "images/dpx16/f_0001.dpx"
+output = "images/dpx16/f_%04d.dpx"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=0.25", "-pix_fmt", "rgb48le", "-start_number", "1"]

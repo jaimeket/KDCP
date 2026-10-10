@@ -15,6 +15,7 @@ ketkino-format = { path = "../ketkino-format" }
 ketkino-hw = { path = "../ketkino-hw" }
 log = { workspace = true }
 claxon = { workspace = true }
+image = { workspace = true }
 puremp3 = { workspace = true }
 lewton = { workspace = true }
 filmcraft-h264 = { workspace = true }
@@ -30,3 +31,4 @@ filmcraft-mpeg2v = { workspace = true }
 
 [dev-dependencies]
 ketkino-testkit = { path = "../ketkino-testkit" }
+ketkino-scale = { path = "../ketkino-scale" }

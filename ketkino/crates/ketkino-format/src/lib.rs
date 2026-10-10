@@ -5,6 +5,7 @@
 mod aiff;
 mod annexb;
 mod flac;
+mod image;
 mod mkv;
 mod mp3;
 mod mp4;
@@ -14,6 +15,7 @@ mod ogg;
 mod probe;
 mod wav;
 
+pub use image::{open_sequence, sequence_files};
 pub use ogg::xiph_lace;
 pub use probe::{ContainerKind, sniff};
 
@@ -108,6 +110,17 @@ impl Demuxer for Guarded {
     }
 }
 
+/// Opens a file or, for a numbered still image (`shot_0001.png`), the sequence it starts, at 24 fps.
+/// Use [`open_sequence`] for another frame rate.
+pub fn open_path(path: &std::path::Path) -> Result<Box<dyn Demuxer>> {
+    let source: Arc<dyn ByteSource> = Arc::new(ketkino_core::FileSource::open(path)?);
+    if matches!(sniff(source.as_ref())?, ContainerKind::Png | ContainerKind::Jpeg | ContainerKind::Tiff | ContainerKind::Dpx) {
+        let d = ketkino_core::guard("image sequence", || open_sequence(path, Rational::new(24, 1)).map(|d| Box::new(d) as Box<dyn Demuxer>))?;
+        return Ok(Box::new(Guarded(d)));
+    }
+    open(source)
+}
+
 /// Opens a demuxer, picking the container from the content.
 pub fn open(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
     let d = ketkino_core::guard("demuxer", || open_unguarded(source))?;
@@ -124,6 +137,10 @@ fn open_unguarded(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
         ContainerKind::Flac => Ok(Box::new(flac::FlacDemuxer::open(source)?)),
         ContainerKind::Aiff => Ok(Box::new(aiff::AiffDemuxer::open(source)?)),
         ContainerKind::Ogg => Ok(Box::new(ogg::OggDemuxer::open(source)?)),
+        ContainerKind::Png | ContainerKind::Jpeg | ContainerKind::Tiff | ContainerKind::Dpx => {
+            // A single image: one frame at 24 fps.
+            Ok(Box::new(image::ImageDemuxer::from_sources(sniff(source.as_ref())?, vec![source], Rational::new(24, 1))?))
+        }
         ContainerKind::Wav => Ok(Box::new(wav::WavDemuxer::open(source)?)),
         ContainerKind::AnnexB => Ok(Box::new(annexb::AnnexBDemuxer::open(source)?)),
         other => Err(ketkino_core::Error::unsupported(format!("{} demuxing isn't implemented yet", other.name()))),

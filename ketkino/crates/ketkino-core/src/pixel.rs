@@ -15,6 +15,8 @@ pub enum PixelFormat {
     Yuv420p12,
     Yuv422p12,
     Yuv444p12,
+    /// 4:4:4 with an alpha plane (ProRes 4444): Y, U, V, then A, all 12-bit in 16.
+    Yuva444p12,
     /// Biplanar 4:2:0 as VideoToolbox emits it.
     Nv12,
     P010,
@@ -37,7 +39,7 @@ impl PixelFormat {
         match self {
             Gray8 | Yuv420p8 | Yuv422p8 | Yuv444p8 | Nv12 | Nv16 | Rgb8 | Rgba8 => 8,
             Yuv420p10 | Yuv422p10 | Yuv444p10 | P010 | P210 => 10,
-            Yuv420p12 | Yuv422p12 | Yuv444p12 => 12,
+            Yuv420p12 | Yuv422p12 | Yuv444p12 | Yuva444p12 => 12,
             Gray16 | Rgb48 | Rgba64 | RgbaF16 => 16,
         }
     }
@@ -48,7 +50,7 @@ impl PixelFormat {
     }
 
     pub fn has_alpha(self) -> bool {
-        matches!(self, PixelFormat::Rgba8 | PixelFormat::Rgba64 | PixelFormat::RgbaF16)
+        matches!(self, PixelFormat::Rgba8 | PixelFormat::Rgba64 | PixelFormat::RgbaF16 | PixelFormat::Yuva444p12)
     }
 
     /// Number of memory planes.
@@ -57,6 +59,7 @@ impl PixelFormat {
         match self {
             Gray8 | Gray16 | Rgb8 | Rgba8 | Rgb48 | Rgba64 | RgbaF16 => 1,
             Nv12 | P010 | Nv16 | P210 => 2,
+            Yuva444p12 => 4,
             _ => 3,
         }
     }

@@ -43,6 +43,7 @@ bytemuck = { version = "1", features = ["derive"] }
 claxon = "0.4"
 puremp3 = "0.1"
 lewton = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }
 
 # foundation
 thiserror = "2"

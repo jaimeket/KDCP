@@ -331,21 +331,21 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 - [x] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
       their own tests must pass inside our workspace.
 - [x] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
-- [~] Corpus manifest (about 40 files to start) and `fetch-corpus`. *(28 entries so far; see log.)*
+- [x] Corpus manifest (about 40 files to start) and `fetch-corpus`. *(about 75 entries)*
 - [x] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
       fps per codec and resolution in the log; these replace any guessed targets in §6.
 - **Acceptance:** the workspace builds clean; the baseline table is in the log; FilmCraft's
   tests pass in our tree.
 
 ### Phase K1 — Demux and software decode (≈1–2 weeks)
-- [~] `ketkino-format`: *(done: MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, WAV/BWF, Annex B; not yet: Ogg, AIFF, FLAC, MP3, image sequences)*
+- [x] `ketkino-format`: *(MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, WAV/BWF, AIFF, Ogg, FLAC, MP3, Annex B, PNG/JPEG/TIFF/DPX stills and numbered sequences; AVI is in "Later")*
   - `Demuxer` adapters for MP4/MOV, MKV/WebM, MXF, MPEG-TS/PS, Ogg, WAV/AIFF/BWF and image
     sequences;
   - probing by content, not extension;
   - timecode tracks;
   - edit lists;
   - VFR timestamps.
-- [~] `ketkino-codec`: *(done: H.264, HEVC, ProRes, DNxHD/HR, MPEG-2, VP9, AV1, AAC, Opus, AC-3, PCM; not yet: MJPEG, MP3, FLAC, Vorbis, images)* `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
+- [x] `ketkino-codec`: *(H.264, HEVC, ProRes incl. alpha, DNxHD/HR, MPEG-2, VP9, AV1, MJPEG, PNG, TIFF, DPX, AAC, Opus, Vorbis, FLAC, MP3, AC-3, PCM; EXR, E-AC-3, DTS and H.264 beyond 8-bit 4:2:0 are not done, see the log)* `Decoder` adapters for every decoder in §4 "Must have"; MP3 and FLAC via
       MIT/Apache crates (e.g. `symphonia` parts) or clean-room code.
 - [x] Seeking: exact-frame seeks (key frame + decode forward), GOP-aware, with the cost recorded.
 - [x] `ketkino probe [--json]`, with output comparable field by field with ffprobe.
@@ -612,3 +612,39 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - **Not yet:** ProRes/DNxHR on the GPU (the base M1 has no ProRes engine; both are intra and
     slice-parallel, so they are the next real GPU opportunity), HDR tone mapping, the 30-minute
     leak run, and K3 (KDCP on Ketkino).
+- 2026-10-10 — **K1 closed (with the exceptions below).**
+  - **New containers:** FLAC (frames found by chaining CRC-8-checked headers whose sample numbers
+    continue), MP3 (chained headers, ID3v2, Xing/Info and the LAME tag for delay and padding), Ogg
+    (Opus with exact RFC 7845 timing, Vorbis, FLAC in Ogg), AIFF/AIFF-C PCM, still images (PNG,
+    JPEG, TIFF, DPX) and numbered sequences (`open_path`, `open_sequence`).
+  - **New decoders:** FLAC (`claxon`, Apache-2.0), MP3 (`puremp3`, MIT/CC0), Vorbis (`lewton`,
+    MIT/Apache), MJPEG/PNG/TIFF (the `image` crate), DPX (written from SMPTE 268M: 8/10/12/16-bit,
+    packed or padded, RGB/RGBA/luma), and ProRes 4444 alpha (new `Yuva444p12`; `ketkino-scale` turns it
+    into RGBA, alpha within 15/65535 of swscale's).
+  - **Against ffmpeg:** FLAC (native and in Ogg) and AIFF 16/24-bit **bit-exact**; PNG, 16-bit PNG,
+    TIFF and 16-bit DPX bit-exact; 10-bit DPX identical to swscale's conversion; Vorbis 133 dB,
+    Opus 139.5 dB and MP3 126 dB SNR (MP3 inside the first and last two frames: ffmpeg has no bit
+    reservoir to start with and handles the padded last frame differently); JPEG 39 dB and Motion
+    JPEG 46 dB PSNR (chroma upsampling differs). `probe` matches ffprobe on 88 files.
+  - **Timeline fixes this exposed (in `StreamReader`, so every audio codec gets them):** audio
+    frames are made contiguous when the container's timestamps agree within a tick (Matroska counts
+    in milliseconds), encoder delay is trimmed exactly, and anything past the stream's duration
+    (edit-list or LAME padding) is cut. AAC in MP4, MP3 and Opus/Vorbis in Ogg now match ffmpeg's
+    sample counts exactly.
+  - **Robustness:** every demuxer and decoder runs inside `ketkino_core::guard`, which turns a
+    panic into an error and counts it (`caught_panics()`), so a bug triggered by a damaged file
+    fails that file, not the app. The mutation fuzzer (`ketkino-codec/tests/fuzz.rs`, seeds in
+    `fuzz/` and the small real files) flips bits, hits headers, truncates, zeroes, saturates and
+    duplicates, with a 20 s hang deadline and a 1.5 GB heap cap, and fails on any caught panic.
+    **A 15-minute run covered 3.7 million mutated inputs across 24 seeds with no failure** (the
+    one-hour per demuxer target isn't met in wall-clock terms; CI runs a 150-case pass per seed).
+    It found and fixed: an AV1 worker thread that died on a corrupt reference size and hung every
+    waiting frame (worker panics are now errors, and the out-of-range scaled prediction is
+    skipped). The vendored AV1 decoder still *panics inside workers* on some corrupt streams
+    (`frame.rs:84` slice bounds); this is memory-safe and now reported as a decode error, but the
+    root cause is open.
+  - **Not done, and why:** **EXR** needs half-float pixel formats (`RgbaF16` exists but isn't
+    wired through `ketkino-scale`); **H.264 High 10 / 4:2:2 / 4:4:4** needs a wider FilmCraft
+    decoder (VideoToolbox covers 4:2:0 10-bit but declines 4:2:2 on this chip); **E-AC-3, DTS,
+    APV, MP2 and MPEG-1 layer I audio** decode; **Opus in MP4** (`dOps`) isn't read; **MKV Opus end
+    trimming** (`DiscardPadding`) isn't applied, so it runs up to one packet long.

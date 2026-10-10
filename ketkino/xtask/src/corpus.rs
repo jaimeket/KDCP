@@ -23,6 +23,8 @@ pub struct Entry {
     args: Vec<String>,
     from: Option<String>,
     bytes: Option<u64>,
+    /// For `generate`: the real output (a pattern such as `seq/f_%04d.png`) when `name` is just the first file.
+    output: Option<String>,
     /// Part of the `bench` set.
     #[serde(default)]
     pub bench: bool,
@@ -114,6 +116,10 @@ fn make(e: &Entry, dir: &Path, target: &Path) -> Result<(), String> {
         }
         "generate" => {
             let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found (needed to generate files)")?;
+            if let Some(pattern) = &e.output {
+                run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&e.args).arg(dir.join(pattern)))?;
+                return if target.exists() { Ok(()) } else { Err("the output pattern didn't produce the named file".into()) };
+            }
             let tmp = target.with_file_name(format!("tmp-{}", target.file_name().unwrap().to_string_lossy()));
             run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&e.args).arg(&tmp))?;
             std::fs::rename(&tmp, target).map_err(|e| e.to_string())

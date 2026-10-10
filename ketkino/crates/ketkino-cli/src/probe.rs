@@ -1,15 +1,13 @@
 //! `ketkino probe`: stream and container info, with ffprobe's field names where they exist so
 //! the two can be compared field by field.
 
-use ketkino_core::{ByteSource, ColourMatrix, ColourPrimaries, ColourRange, FileSource, Rational, Result, StreamKind, TransferFunction};
+use ketkino_core::{ColourMatrix, ColourPrimaries, ColourRange, Rational, Result, StreamKind, TransferFunction};
 use ketkino_format::{MediaInfo, StreamInfo};
 use serde_json::{Map, Value, json};
 use std::path::Path;
-use std::sync::Arc;
 
 pub fn probe_file(path: &Path) -> Result<MediaInfo> {
-    let src: Arc<dyn ByteSource> = Arc::new(FileSource::open(path)?);
-    Ok(ketkino_format::open(src)?.info().clone())
+    Ok(ketkino_format::open_path(path)?.info().clone())
 }
 
 fn ratio(r: Rational) -> String {

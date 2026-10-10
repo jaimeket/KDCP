@@ -270,6 +270,8 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
                     ]
                 }
                 PixelFormat::Gray8 | PixelFormat::Gray16 => vec![Chan { w, h, raw: Some(view(0, w, 1, 0)), scaled: Vec::new() }],
+                // Alpha is the fourth plane, full size.
+                PixelFormat::Yuva444p12 => (0..4).map(|i| Chan { w, h, raw: Some(view(i, w, 1, 0)), scaled: Vec::new() }).collect(),
                 _ => (0..3)
                     .map(|i| {
                         let (pw, ph) = if i == 0 { (w, h) } else { (cw, ch) };
@@ -302,6 +304,9 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
         || Scratch::new(dw, cw_scratch),
         |s, (y, row)| {
             chans[0].row(y, &mut s.a);
+            if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
+                chans[3].row(y, &mut s.alpha);
+            }
             match &mode {
                 Mode::Yuv(k) if chans.len() == 1 => {
                     // Grey: neutral chroma.
@@ -359,7 +364,11 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
                     }
                 }
             }
-            if alpha_out && !(matches!(mode, Mode::Rgb { .. }) && chans.len() > 3) {
+            if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
+                // Source alpha is full range at the source depth.
+                let g = peak / ((1u32 << fmt.bit_depth()) - 1) as f32;
+                s.alpha.iter_mut().for_each(|v| *v *= g);
+            } else if alpha_out && !(matches!(mode, Mode::Rgb { .. }) && chans.len() > 3) {
                 s.alpha.fill(peak);
             }
             write_row(row, s, dw, out_ch, wide_out, peak, alpha_out);

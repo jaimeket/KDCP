@@ -63,3 +63,35 @@ fn yuv_to_rgb48_matches_swscale() {
         assert!(db >= floor, "{name}: {db:.1} dB");
     }
 }
+
+/// ProRes 4444 carries alpha; the converted RGBA must match swscale's, alpha included.
+#[test]
+fn yuva_alpha_matches_swscale() {
+    require_tool!(Tool::Ffmpeg);
+    use ketkino_scale::ChromaSiting::Centre;
+    let name = "fuzz/prores4444.mov";
+    let Some(f) = first_frame(name) else { return };
+    assert_eq!(f.format, PixelFormat::Yuva444p12);
+    let ours = convert(
+        &f,
+        &ConvertOptions {
+            format: PixelFormat::Rgba64,
+            matrix: Some(ColourMatrix::Bt709),
+            range: Some(ColourRange::Limited),
+            siting: Centre,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .write_raw_vec();
+    let vf = "scale=flags=bilinear+accurate_rnd+full_chroma_int:in_color_matrix=bt709:in_range=tv:out_range=pc";
+    let theirs = ffmpeg_rawvideo_vf(&corpus_dir().join(name), vf, "rgba64le", Some(1)).unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    let (a, b) = (to16(&ours), to16(&theirs));
+    let alpha = |v: &[u16]| v.as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>();
+    let (aa, ab) = (alpha(&a), alpha(&b));
+    let worst = aa.iter().zip(&ab).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+    eprintln!("alpha: worst difference {worst} of 65535; colour PSNR {:.1} dB", psnr_u16(&a, &b, 65535));
+    assert!(worst <= 40, "alpha differs by {worst}");
+    assert!(psnr_u16(&a, &b, 65535) >= 45.0);
+}

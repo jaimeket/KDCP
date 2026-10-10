@@ -12,6 +12,7 @@ mod flac;
 mod h264;
 mod hevc;
 mod hw;
+mod image;
 mod mp3;
 mod mpeg2;
 mod opus;
@@ -127,6 +128,7 @@ fn open_software_unguarded(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
         CodecId::Mpeg2Video | CodecId::Mpeg1Video => Ok(Box::new(mpeg2::Mpeg2Decoder::new(stream)?)),
         CodecId::Flac => Ok(Box::new(flac::FlacDecoder::new(stream)?)),
         CodecId::Mp3 => Ok(Box::new(mp3::Mp3Decoder::new(stream)?)),
+        CodecId::Png | CodecId::Tiff | CodecId::Dpx | CodecId::Mjpeg => Ok(Box::new(image::ImageDecoder::new(stream)?)),
         CodecId::Vorbis => Ok(Box::new(vorbis::VorbisDecoder::new(stream)?)),
         CodecId::Aac => Ok(Box::new(aac::AacDecoder::new(stream)?)),
         CodecId::Opus => Ok(Box::new(opus::OpusDecoder::new(stream)?)),

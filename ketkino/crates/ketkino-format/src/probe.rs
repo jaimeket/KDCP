@@ -16,6 +16,11 @@ pub enum ContainerKind {
     Mp3,
     /// H.264 or HEVC Annex B elementary stream.
     AnnexB,
+    /// A still image (or a numbered sequence of them).
+    Png,
+    Jpeg,
+    Tiff,
+    Dpx,
     Unknown,
 }
 
@@ -35,6 +40,10 @@ impl ContainerKind {
             ContainerKind::Flac => "flac",
             ContainerKind::Mp3 => "mp3",
             ContainerKind::AnnexB => "annexb",
+            ContainerKind::Png => "png",
+            ContainerKind::Jpeg => "jpeg",
+            ContainerKind::Tiff => "tiff",
+            ContainerKind::Dpx => "dpx",
             ContainerKind::Unknown => "unknown",
         }
     }
@@ -68,6 +77,18 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
     }
     if h.len() >= 12 && &h[..4] == b"FORM" && (&h[8..12] == b"AIFF" || &h[8..12] == b"AIFC") {
         return Aiff;
+    }
+    if h.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Png;
+    }
+    if h.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Jpeg;
+    }
+    if h.starts_with(&[b'I', b'I', 42, 0]) || h.starts_with(&[b'M', b'M', 0, 42]) {
+        return Tiff;
+    }
+    if h.starts_with(b"SDPX") || h.starts_with(b"XPDS") {
+        return Dpx;
     }
     if h.starts_with(b"OggS") {
         return Ogg;

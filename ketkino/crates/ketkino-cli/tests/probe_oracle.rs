@@ -40,10 +40,12 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
         Value::String(s) => s.clone(),
         o => o.to_string(),
     };
+    // Stills carry no timing or colour tags: we assume 24 fps and sRGB, ffprobe 25 fps and nothing.
+    let still = label.starts_with("images/");
     // Raw elementary streams have no time base; we assume 1/25, ffmpeg uses 1/1200000.
     let raw = matches!(theirs.get("time_base").and_then(Value::as_str), Some("1/1200000" | "1/14112000"));
     for &k in EXACT {
-        if raw && k == "time_base" {
+        if (raw || still) && k == "time_base" {
             continue;
         }
         // ffprobe's audio nb_frames sometimes counts samples (AIFF); ours counts packets.
@@ -57,6 +59,9 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
         }
     }
     for &k in COLOUR {
+        if still {
+            break;
+        }
         if let Some(a) = ours.get(k) {
             let b = theirs.get(k).map(text).unwrap_or_default();
             // BT.601 can be signalled as either smpte170m or bt470bg.
@@ -67,6 +72,9 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
         }
     }
     for (k, tol) in [("duration", 0.02), ("avg_frame_rate", 0.01)] {
+        if still {
+            break;
+        }
         if let (Some(a), Some(b)) = (ours.get(k).and_then(num), theirs.get(k).and_then(num))
             && (a - b).abs() > tol * if k == "avg_frame_rate" { b.abs().max(1.0) } else { 1.0 }
         {

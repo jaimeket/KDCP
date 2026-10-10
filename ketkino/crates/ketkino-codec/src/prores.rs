@@ -27,12 +27,12 @@ impl Decoder for ProResDecoder {
             (fc::ChromaFormat::Yuv422, 10) => PixelFormat::Yuv422p10,
             (fc::ChromaFormat::Yuv422, 12) => PixelFormat::Yuv422p12,
             (fc::ChromaFormat::Yuv444, 10) => PixelFormat::Yuv444p10,
+            (fc::ChromaFormat::Yuv444, 12) if f.alpha.is_some() => PixelFormat::Yuva444p12,
             (fc::ChromaFormat::Yuv444, 12) => PixelFormat::Yuv444p12,
             (c, d) => return Err(Error::unsupported(format!("ProRes {c:?} at {d} bits"))),
         };
         let cw = f.chroma.chroma_width(f.width) as usize;
         let colour = ColourInfo::from_h273(f.color.primaries as u16, f.color.transfer as u16, f.color.matrix as u16, Some(false));
-        // Alpha (4444) isn't carried yet: PixelFormat has no YUVA layouts. The colour planes decode as usual.
         self.out.push_back(Frame::Video(VideoFrame {
             width: f.width,
             height: f.height,
@@ -43,11 +43,15 @@ impl Decoder for ProResDecoder {
             sar: Rational::new(1, 1),
             interlaced: f.interlace != fc::Interlace::Progressive,
             top_field_first: f.interlace == fc::Interlace::TopFieldFirst,
-            data: FrameData::Cpu(Planes(vec![
-                u16_plane(&f.y, f.width as usize, f.bit_depth),
-                u16_plane(&f.cb, cw, f.bit_depth),
-                u16_plane(&f.cr, cw, f.bit_depth),
-            ])),
+            data: FrameData::Cpu(Planes({
+                let mut planes = vec![u16_plane(&f.y, f.width as usize, f.bit_depth), u16_plane(&f.cb, cw, f.bit_depth), u16_plane(&f.cr, cw, f.bit_depth)];
+                if format == PixelFormat::Yuva444p12
+                    && let Some(a) = &f.alpha
+                {
+                    planes.push(u16_plane(a, f.width as usize, f.bit_depth));
+                }
+                planes
+            })),
         }));
         Ok(())
     }

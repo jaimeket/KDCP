@@ -179,10 +179,23 @@ fn mutated_files_never_panic_hang_or_balloon() {
     let mut seeds: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with("tmp-")).collect();
     seeds.sort();
     seeds.extend(
-        ["chromium/bear-av1.mp4", "chromium/bear-av1.webm", "gen/flac_stereo.flac", "gen/mp3_stereo.mp3"]
-            .map(|n| corpus_dir().join(n))
-            .into_iter()
-            .filter(|p| p.exists()),
+        [
+            "chromium/bear-av1.mp4",
+            "chromium/bear-av1.webm",
+            "gen/flac_stereo.flac",
+            "gen/mp3_stereo.mp3",
+            "gen/vorbis_stereo.ogg",
+            "gen/opus_stereo.opus",
+            "gen/flac_in_ogg.oga",
+            "gen/pcm16_stereo.aiff",
+            "images/png8/f_0001.png",
+            "images/tiff16/f_0001.tif",
+            "images/jpeg/f_0001.jpg",
+            "images/dpx10/f_0001.dpx",
+        ]
+        .map(|n| corpus_dir().join(n))
+        .into_iter()
+        .filter(|p| p.exists()),
     );
     let total: f64 = std::env::var("KETKINO_FUZZ_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let per_seed = if total > 0.0 { Duration::from_secs_f64(total / seeds.len() as f64) } else { Duration::ZERO };

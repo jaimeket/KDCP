@@ -1,10 +1,9 @@
 //! `ketkino decode`: decode one stream, optionally to raw bytes.
 
 use ketkino_codec::{Frame, HwPolicy, StreamReader};
-use ketkino_core::{ByteSource, Error, FileSource, Result, StreamKind};
+use ketkino_core::{Error, Result, StreamKind};
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 pub struct DecodeReport {
@@ -16,8 +15,7 @@ pub struct DecodeReport {
 /// Decodes `stream` (default: the first video stream, else the first audio stream) and writes the
 /// raw frames to `out` if given. Time covers demuxing and decoding, plus the write if any.
 pub fn decode_file(path: &Path, stream: Option<usize>, out: Option<&Path>, hw: HwPolicy) -> Result<DecodeReport> {
-    let src: Arc<dyn ByteSource> = Arc::new(FileSource::open(path)?);
-    let demux = ketkino_format::open(src)?;
+    let demux = ketkino_format::open_path(path)?;
     let index = match stream {
         Some(i) => i,
         None => {
