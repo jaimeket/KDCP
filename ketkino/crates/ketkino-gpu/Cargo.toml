@@ -13,6 +13,7 @@ workspace = true
 ketkino-core = { path = "../ketkino-core" }
 ketkino-scale = { path = "../ketkino-scale" }
 wgpu = { workspace = true }
+libc = "0.2"
 pollster = { workspace = true }
 bytemuck = { workspace = true }
 log = { workspace = true }

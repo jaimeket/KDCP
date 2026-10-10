@@ -319,14 +319,8 @@ impl Session {
                 let mut info = VTDecodeInfoFlags(0);
                 // SAFETY: the session and sample buffer are valid (VideoToolbox retains the sample
                 // buffer for as long as it needs it); the frame refcon is unused.
-                let status = unsafe {
-                    self.session.decode_frame(
-                        &buffer,
-                        VTDecodeFrameFlags::Frame_EnableAsynchronousDecompression | VTDecodeFrameFlags::Frame_EnableTemporalProcessing,
-                        std::ptr::null_mut(),
-                        &mut info,
-                    )
-                };
+                let status =
+                    unsafe { self.session.decode_frame(&buffer, VTDecodeFrameFlags::Frame_EnableAsynchronousDecompression, std::ptr::null_mut(), &mut info) };
                 if status != 0 {
                     return Err(Error::Invalid(format!("VTDecompressionSessionDecodeFrame failed ({status})")));
                 }

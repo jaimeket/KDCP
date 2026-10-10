@@ -55,7 +55,21 @@ pub struct GpuConverter {
     to_texture: wgpu::ComputePipeline,
     #[cfg(target_os = "macos")]
     importer: Option<ketkino_hw::metal::MetalImporter>,
+    /// Output buffers waiting to be reused (allocating 50 MB per 4K frame is slow).
+    pool: std::sync::Mutex<Vec<wgpu::Buffer>>,
     pub adapter_name: String,
+}
+
+/// A conversion submitted to the GPU; [`GpuConverter::finish`] waits for it and returns the frame.
+/// Keeping a few in flight overlaps the GPU work and the copy out with decoding the next frames.
+pub struct PendingFrame {
+    out: wgpu::Buffer,
+    /// Staging copy, when the output buffer itself can't be mapped.
+    readback: Option<wgpu::Buffer>,
+    index: wgpu::SubmissionIndex,
+    rx: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    meta: VideoFrame,
+    stride: usize,
 }
 
 impl GpuConverter {
@@ -67,7 +81,9 @@ impl GpuConverter {
         )
         .ok()?;
         let adapter_name = adapter.get_info().name;
-        let features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+        // 16-bit textures for 10/12-bit planes; mappable storage buffers so results are read where
+        // the GPU wrote them (unified memory: no staging copy).
+        let features = adapter.features() & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("ketkino-gpu"),
             required_features: features,
@@ -103,6 +119,7 @@ impl GpuConverter {
             to_texture,
             #[cfg(target_os = "macos")]
             importer,
+            pool: std::sync::Mutex::new(Vec::new()),
             adapter_name,
             device,
             queue,
@@ -257,6 +274,22 @@ impl GpuConverter {
     /// Converts `src` as `ketkino_scale::convert` would, returning a CPU frame. Supports YUV and
     /// grey sources (CPU or hardware frames), no scaling, and `Rgb48`, `Rgba64` or `Rgba8` output.
     pub fn convert(&self, src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
+        let p = self.submit(src, opts)?;
+        self.finish(p)
+    }
+
+    fn take_buffer(&self, size: u64, mappable: bool) -> wgpu::Buffer {
+        let mut pool = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(i) = pool.iter().position(|b| b.size() == size) {
+            return pool.swap_remove(i);
+        }
+        let usage =
+            if mappable { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC };
+        self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("out"), size, usage, mapped_at_creation: false })
+    }
+
+    /// Starts a conversion to a CPU frame without waiting for it.
+    pub fn submit(&self, src: &VideoFrame, opts: &ConvertOptions) -> Result<PendingFrame> {
         let out_fmt = match opts.format {
             PixelFormat::Rgb48 => 0,
             PixelFormat::Rgba64 => 1,
@@ -267,59 +300,35 @@ impl GpuConverter {
         // Rows are padded to whole words so neighbouring rows never share one.
         let out_stride = (w as usize * [6usize, 8, 4][out_fmt as usize]).next_multiple_of(4);
         let params = self.params(src, opts, out_fmt, out_stride as u32)?;
-        let timing = std::env::var_os("KETKINO_GPU_TIMING").is_some();
-        let t0 = std::time::Instant::now();
         let source = self.source(src)?;
         let out_size = (out_stride * h as usize).max(4) as u64;
-        let d = &self.device;
-        let outb = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("out"),
-            size: out_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
+        let mappable = self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+        let out = self.take_buffer(out_size, mappable);
+        let readback = (!mappable).then(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: out_size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        let readback = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: out_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind = self.bind(&self.to_buffer, &params, &source, outb.as_entire_binding());
-        let t_upload = t0.elapsed();
-        let mut enc = d.create_command_encoder(&Default::default());
+        let bind = self.bind(&self.to_buffer, &params, &source, out.as_entire_binding());
+        let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.to_buffer);
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(2).div_ceil(16), h.div_ceil(16), 1);
         }
-        if timing {
-            self.queue.submit([enc.finish()]);
-            self.wait()?;
-            enc = d.create_command_encoder(&Default::default());
+        if let Some(rb) = &readback {
+            enc.copy_buffer_to_buffer(&out, 0, rb, 0, out_size);
         }
-        let t_compute = t0.elapsed();
-        enc.copy_buffer_to_buffer(&outb, 0, &readback, 0, out_size);
-        self.queue.submit([enc.finish()]);
+        let index = self.queue.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
-        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        readback.as_ref().unwrap_or(&out).slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.wait()?;
-        rx.recv().map_err(|e| Error::invalid(e.to_string()))?.map_err(|e| Error::invalid(format!("GPU readback failed: {e}")))?;
-        let data = readback.slice(..).get_mapped_range().map_err(|e| Error::invalid(format!("GPU readback failed: {e}")))?[..out_stride * h as usize].to_vec();
-        readback.unmap();
-        if timing {
-            let t = t0.elapsed();
-            eprintln!(
-                "gpu convert {w}x{h}: upload {:.2} ms, compute {:.2} ms, readback {:.2} ms, total {:.2} ms",
-                t_upload.as_secs_f64() * 1e3,
-                (t_compute - t_upload).as_secs_f64() * 1e3,
-                (t - t_compute).as_secs_f64() * 1e3,
-                t.as_secs_f64() * 1e3
-            );
-        }
-        Ok(VideoFrame {
+        let meta = VideoFrame {
             width: w,
             height: h,
             format: opts.format,
@@ -329,8 +338,28 @@ impl GpuConverter {
             sar: src.sar,
             interlaced: src.interlaced,
             top_field_first: src.top_field_first,
-            data: FrameData::Cpu(Planes(vec![Plane { data, stride: out_stride }])),
-        })
+            data: FrameData::Cpu(Planes(Vec::new())),
+        };
+        Ok(PendingFrame { out, readback, index, rx, meta, stride: out_stride })
+    }
+
+    /// Waits for a submitted conversion and copies the result out.
+    pub fn finish(&self, p: PendingFrame) -> Result<VideoFrame> {
+        self.device
+            .poll(wgpu::PollType::Wait { submission_index: Some(p.index), timeout: None })
+            .map_err(|e| Error::invalid(format!("GPU poll failed: {e}")))?;
+        p.rx.recv().map_err(|e| Error::invalid(e.to_string()))?.map_err(|e| Error::invalid(format!("GPU readback failed: {e}")))?;
+        let mapped_buf = p.readback.as_ref().unwrap_or(&p.out);
+        let len = p.stride * p.meta.height as usize;
+        let data = {
+            let mapped = mapped_buf.slice(..).get_mapped_range().map_err(|e| Error::invalid(format!("GPU readback failed: {e}")))?;
+            mapped[..len].to_vec()
+        };
+        mapped_buf.unmap();
+        self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(p.out);
+        let mut f = p.meta;
+        f.data = FrameData::Cpu(Planes(vec![Plane { data, stride: p.stride }]));
+        Ok(f)
     }
 
     /// Converts `src` to an `Rgba8Unorm` texture that stays on the GPU (for display). The work is

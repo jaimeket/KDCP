@@ -752,6 +752,7 @@ dependencies = [
  "ketkino-hw",
  "ketkino-scale",
  "ketkino-testkit",
+ "libc",
  "log",
  "pollster",
  "wgpu",

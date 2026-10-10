@@ -8,7 +8,13 @@ use ketkino_testkit::corpus_dir;
 use std::sync::Arc;
 
 fn diff16(a: &[u8], b: &[u8]) -> u32 {
-    a.as_chunks::<2>().0.iter().zip(b.as_chunks::<2>().0).map(|(x, y)| (u16::from_le_bytes(*x) as i32 - u16::from_le_bytes(*y) as i32).unsigned_abs()).max().unwrap_or(0)
+    a.as_chunks::<2>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<2>().0)
+        .map(|(x, y)| (u16::from_le_bytes(*x) as i32 - u16::from_le_bytes(*y) as i32).unsigned_abs())
+        .max()
+        .unwrap_or(0)
 }
 
 #[test]

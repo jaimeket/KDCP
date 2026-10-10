@@ -193,3 +193,17 @@ args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=1", "-c:v
 name = "gen/clean_prores_422.mov"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=1", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le"]
+
+# --- Realistic 4K for pipeline benchmarks: 10 s at about 40 Mbit/s (what cameras and editors hand
+# over), encoded with the hardware encoder so generating them is quick ---
+[[file]]
+name = "gen/h264_2160p_10s.mp4"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=10", "-c:v", "h264_videotoolbox", "-b:v", "40M", "-profile:v", "high", "-pix_fmt", "yuv420p"]
+
+[[file]]
+name = "gen/hevc_2160p10_10s.mp4"
+kind = "generate"
+bench = true
+args = ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=10", "-c:v", "hevc_videotoolbox", "-b:v", "40M", "-profile:v", "main10", "-pix_fmt", "p010le", "-tag:v", "hvc1"]
