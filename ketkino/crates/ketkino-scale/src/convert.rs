@@ -30,11 +30,22 @@ pub struct ConvertOptions {
     pub matrix: Option<ColourMatrix>,
     /// Overrides the frame's own range.
     pub range: Option<ColourRange>,
+    /// For YUV output: the range written. Default: the source's, or limited for RGB sources.
+    pub out_range: Option<ColourRange>,
 }
 
 impl Default for ConvertOptions {
     fn default() -> Self {
-        ConvertOptions { siting: ChromaSiting::Left, crop: None, format: PixelFormat::Rgb48, size: None, filter: Filter::Bicubic, matrix: None, range: None }
+        ConvertOptions {
+            siting: ChromaSiting::Left,
+            crop: None,
+            out_range: None,
+            format: PixelFormat::Rgb48,
+            size: None,
+            filter: Filter::Bicubic,
+            matrix: None,
+            range: None,
+        }
     }
 }
 
@@ -135,12 +146,11 @@ pub struct Coeffs {
     pub identity: bool,
 }
 
-/// The constants for converting `frame` with `opts`: the matrix and range come from the options,
-/// else the frame; when the frame doesn't say, BT.2020 primaries pick BT.2020, a height of 720 or
-/// more picks BT.709 and anything smaller BT.601; the range defaults to limited.
-pub fn yuv_coeffs(frame: &VideoFrame, opts: &ConvertOptions) -> Coeffs {
+/// The matrix used for `frame`: the option's, else the frame's, else a guess from the primaries
+/// and the height.
+pub fn resolve_matrix(frame: &VideoFrame, opts: &ConvertOptions) -> ColourMatrix {
     let matrix = opts.matrix.unwrap_or(frame.colour.matrix);
-    let matrix = if matrix != ColourMatrix::Unspecified {
+    if matrix != ColourMatrix::Unspecified {
         matrix
     } else if frame.colour.primaries == ColourPrimaries::Bt2020 {
         ColourMatrix::Bt2020Ncl
@@ -148,7 +158,14 @@ pub fn yuv_coeffs(frame: &VideoFrame, opts: &ConvertOptions) -> Coeffs {
         ColourMatrix::Bt709
     } else {
         ColourMatrix::Bt601
-    };
+    }
+}
+
+/// The constants for converting `frame` with `opts`: the matrix and range come from the options,
+/// else the frame; when the frame doesn't say, BT.2020 primaries pick BT.2020, a height of 720 or
+/// more picks BT.709 and anything smaller BT.601; the range defaults to limited.
+pub fn yuv_coeffs(frame: &VideoFrame, opts: &ConvertOptions) -> Coeffs {
+    let matrix = resolve_matrix(frame, opts);
     let range = match opts.range.unwrap_or(frame.colour.range) {
         ColourRange::Unspecified => ColourRange::Limited,
         r => r,
@@ -235,7 +252,8 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     let FrameData::Cpu(planes) = &src.data else {
         return Err(Error::invalid("convert needs a CPU frame; download the hardware surface first"));
     };
-    if !matches!(opts.format, PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb48 | PixelFormat::Rgba64) {
+    let planar_yuv_out = opts.format.is_yuv() && opts.format.plane_count() == 3;
+    if !planar_yuv_out && !matches!(opts.format, PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb48 | PixelFormat::Rgba64) {
         return Err(Error::unsupported(format!("converting to {:?}", opts.format)));
     }
     let fmt = src.format;
@@ -315,82 +333,91 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     let alpha_out = opts.format.has_alpha();
     let wide_out = opts.format.bytes_per_sample() == 2;
     let out_ch = opts.format.channels_in_plane(0);
-    let peak = if wide_out { 65535.0f32 } else { 255.0 };
+    let rgb_peak = if wide_out { 65535.0f32 } else { 255.0 };
     let stride = dw * out_ch * opts.format.bytes_per_sample();
-    let mut data = vec![0u8; stride * dh];
     let cw_scratch = chans.get(1).map_or(dw, |c| c.w).max(dw);
 
+    // Row `y` as R, G, B in `0..=peak` (and alpha) in `s`.
+    let compute = |y: usize, s: &mut Scratch, peak: f32| {
+        chans[0].row(y, &mut s.a);
+        if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
+            chans[3].row(y, &mut s.alpha);
+        }
+        match &mode {
+            Mode::Yuv(k) if chans.len() == 1 => {
+                // Grey: neutral chroma.
+                s.b.fill(k.c_off);
+                s.c.fill(k.c_off);
+            }
+            Mode::Yuv(_) => {
+                let Scratch { b, c, t1, t2, .. } = s;
+                chroma_row(&chans[1], y, ssx, ssy, opts.siting, t1, t2, b);
+                chroma_row(&chans[2], y, ssx, ssy, opts.siting, t1, t2, c);
+            }
+            Mode::Rgb { .. } => {
+                chans[1].row(y, &mut s.b);
+                chans[2].row(y, &mut s.c);
+                if chans.len() > 3 {
+                    chans[3].row(y, &mut s.alpha);
+                }
+            }
+        }
+        // To 0..peak.
+        match &mode {
+            Mode::Yuv(k) if k.identity && chans.len() > 1 => {
+                // Planes are G, B, R.
+                let (ys, yo) = (k.y_scale * peak, k.y_off);
+                for i in 0..dw {
+                    let g = (s.a[i] - yo) * ys;
+                    let b = (s.b[i] - yo) * ys;
+                    let r = (s.c[i] - yo) * ys;
+                    s.a[i] = r;
+                    s.b[i] = g;
+                    s.c[i] = b;
+                }
+            }
+            Mode::Yuv(k) => {
+                let ys = k.y_scale * peak;
+                let cs = k.c_scale * peak;
+                for i in 0..dw {
+                    let y = (s.a[i] - k.y_off) * ys;
+                    let u = (s.b[i] - k.c_off) * cs;
+                    let v = (s.c[i] - k.c_off) * cs;
+                    s.a[i] = y + k.rv * v;
+                    s.b[i] = y - k.gu * u - k.gv * v;
+                    s.c[i] = y + k.bu * u;
+                }
+            }
+            Mode::Rgb { in_max } => {
+                let g = peak / in_max;
+                for i in 0..dw {
+                    s.a[i] *= g;
+                    s.b[i] *= g;
+                    s.c[i] *= g;
+                }
+                if chans.len() > 3 {
+                    s.alpha.iter_mut().for_each(|v| *v *= g);
+                }
+            }
+        }
+        if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
+            // Source alpha is full range at the source depth.
+            let g = peak / ((1u32 << fmt.bit_depth()) - 1) as f32;
+            s.alpha.iter_mut().for_each(|v| *v *= g);
+        } else if alpha_out && !(matches!(mode, Mode::Rgb { .. }) && chans.len() > 3) {
+            s.alpha.fill(peak);
+        }
+    };
+
+    if opts.format.is_yuv() {
+        return yuv_out(src, opts, dw, dh, cw_scratch, &compute);
+    }
+    let peak = rgb_peak;
+    let mut data = vec![0u8; stride * dh];
     data.par_chunks_mut(stride).enumerate().for_each_init(
         || Scratch::new(dw, cw_scratch),
         |s, (y, row)| {
-            chans[0].row(y, &mut s.a);
-            if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
-                chans[3].row(y, &mut s.alpha);
-            }
-            match &mode {
-                Mode::Yuv(k) if chans.len() == 1 => {
-                    // Grey: neutral chroma.
-                    s.b.fill(k.c_off);
-                    s.c.fill(k.c_off);
-                }
-                Mode::Yuv(_) => {
-                    let Scratch { b, c, t1, t2, .. } = s;
-                    chroma_row(&chans[1], y, ssx, ssy, opts.siting, t1, t2, b);
-                    chroma_row(&chans[2], y, ssx, ssy, opts.siting, t1, t2, c);
-                }
-                Mode::Rgb { .. } => {
-                    chans[1].row(y, &mut s.b);
-                    chans[2].row(y, &mut s.c);
-                    if chans.len() > 3 {
-                        chans[3].row(y, &mut s.alpha);
-                    }
-                }
-            }
-            // To 0..peak.
-            match &mode {
-                Mode::Yuv(k) if k.identity && chans.len() > 1 => {
-                    // Planes are G, B, R.
-                    let (ys, yo) = (k.y_scale * peak, k.y_off);
-                    for i in 0..dw {
-                        let g = (s.a[i] - yo) * ys;
-                        let b = (s.b[i] - yo) * ys;
-                        let r = (s.c[i] - yo) * ys;
-                        s.a[i] = r;
-                        s.b[i] = g;
-                        s.c[i] = b;
-                    }
-                }
-                Mode::Yuv(k) => {
-                    let ys = k.y_scale * peak;
-                    let cs = k.c_scale * peak;
-                    for i in 0..dw {
-                        let y = (s.a[i] - k.y_off) * ys;
-                        let u = (s.b[i] - k.c_off) * cs;
-                        let v = (s.c[i] - k.c_off) * cs;
-                        s.a[i] = y + k.rv * v;
-                        s.b[i] = y - k.gu * u - k.gv * v;
-                        s.c[i] = y + k.bu * u;
-                    }
-                }
-                Mode::Rgb { in_max } => {
-                    let g = peak / in_max;
-                    for i in 0..dw {
-                        s.a[i] *= g;
-                        s.b[i] *= g;
-                        s.c[i] *= g;
-                    }
-                    if chans.len() > 3 {
-                        s.alpha.iter_mut().for_each(|v| *v *= g);
-                    }
-                }
-            }
-            if chans.len() > 3 && matches!(mode, Mode::Yuv(_)) {
-                // Source alpha is full range at the source depth.
-                let g = peak / ((1u32 << fmt.bit_depth()) - 1) as f32;
-                s.alpha.iter_mut().for_each(|v| *v *= g);
-            } else if alpha_out && !(matches!(mode, Mode::Rgb { .. }) && chans.len() > 3) {
-                s.alpha.fill(peak);
-            }
+            compute(y, s, peak);
             write_row(row, s, dw, out_ch, wide_out, peak, alpha_out);
         },
     );
@@ -407,6 +434,113 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
         interlaced: src.interlaced,
         top_field_first: src.top_field_first,
         data: FrameData::Cpu(Planes(vec![Plane { data, stride }])),
+    })
+}
+
+/// Planar YUV output: rows come out as RGB in `0..=1`, go to Y'CbCr with the matrix, and chroma
+/// is averaged down to the output's subsampling (box filter vertically, siting-aware horizontally).
+fn yuv_out(
+    src: &VideoFrame,
+    opts: &ConvertOptions,
+    dw: usize,
+    dh: usize,
+    scratch_w: usize,
+    compute: &(dyn Fn(usize, &mut Scratch, f32) + Sync),
+) -> Result<VideoFrame> {
+    let fmt = opts.format;
+    let (ssx, ssy) = fmt.chroma_shift();
+    // An RGB source says "identity", which isn't a matrix to encode YUV with: use the option, else
+    // the usual guess by size (the same rule as for untagged YUV).
+    let matrix = if src.format.is_yuv() {
+        resolve_matrix(src, opts)
+    } else {
+        match opts.matrix {
+            Some(m) if m != ColourMatrix::Identity && m != ColourMatrix::Unspecified => m,
+            _ => resolve_matrix(
+                &VideoFrame { colour: ColourInfo { matrix: ColourMatrix::Unspecified, ..src.colour }, ..src.clone() },
+                &ConvertOptions { matrix: None, ..opts.clone() },
+            ),
+        }
+    };
+    let (kr, kb) = match matrix {
+        ColourMatrix::Bt601 => (0.299f32, 0.114f32),
+        ColourMatrix::Bt2020Ncl => (0.2627, 0.0593),
+        _ => (0.2126, 0.0722),
+    };
+    let kg = 1.0 - kr - kb;
+    let (ku, kv) = (0.5 / (1.0 - kb), 0.5 / (1.0 - kr));
+    let src_range = match opts.range.unwrap_or(src.colour.range) {
+        ColourRange::Unspecified => ColourRange::Limited,
+        r => r,
+    };
+    let out_range = opts.out_range.unwrap_or(if src.format.is_yuv() { src_range } else { ColourRange::Limited });
+    let depth = fmt.bit_depth() as u32;
+    let wide = depth > 8;
+    let (cw, ch) = (dw.div_ceil(1 << ssx), dh.div_ceil(1 << ssy));
+    let maxv = ((1u32 << depth) - 1) as f32;
+    let sc = (1u32 << (depth - 8)) as f32;
+    let (y_off, y_span, c_off, c_span) =
+        if out_range == ColourRange::Full { (0.0, maxv, (1u32 << (depth - 1)) as f32, maxv) } else { (16.0 * sc, 219.0 * sc, 128.0 * sc, 224.0 * sc) };
+    let bps = if wide { 2 } else { 1 };
+    let (ystride, cstride) = (dw * bps, cw * bps);
+    let mut planes = [vec![0u8; ystride * dh], vec![0u8; cstride * ch], vec![0u8; cstride * ch]];
+    let group = 1usize << ssy;
+    let centre = opts.siting == ChromaSiting::Centre;
+    let put = |out: &mut [u8], i: usize, v: f32| {
+        let q = (v.clamp(0.0, maxv) + 0.5) as u16;
+        if wide {
+            out[i * 2..i * 2 + 2].copy_from_slice(&q.to_le_bytes());
+        } else {
+            out[i] = q as u8;
+        }
+    };
+    let [py, pu, pv] = &mut planes;
+    py.par_chunks_mut(ystride * group).zip(pu.par_chunks_mut(cstride)).zip(pv.par_chunks_mut(cstride)).enumerate().for_each_init(
+        || (Scratch::new(dw, scratch_w), Scratch::new(dw, scratch_w), vec![0f32; dw], vec![0f32; dw]),
+        |(s0, s1, cu, cv), (g, ((yrows, urow), vrow))| {
+            let rows = yrows.len() / ystride;
+            cu.fill(0.0);
+            cv.fill(0.0);
+            for r in 0..rows {
+                let s = if r == 0 { &mut *s0 } else { &mut *s1 };
+                compute(g * group + r, s, 1.0);
+                let yrow = &mut yrows[r * ystride..(r + 1) * ystride];
+                for x in 0..dw {
+                    let (rr, gg, bb) = (s.a[x], s.b[x], s.c[x]);
+                    let y = kr * rr + kg * gg + kb * bb;
+                    put(yrow, x, y_off + y_span * y);
+                    cu[x] += ku * (bb - y) / rows as f32;
+                    cv[x] += kv * (rr - y) / rows as f32;
+                }
+            }
+            for i in 0..cw {
+                let at = |v: &[f32], x: usize| v[x.min(dw - 1)];
+                let (u, v) = if ssx == 0 {
+                    (cu[i], cv[i])
+                } else if centre {
+                    (0.5 * (at(cu, 2 * i) + at(cu, 2 * i + 1)), 0.5 * (at(cv, 2 * i) + at(cv, 2 * i + 1)))
+                } else {
+                    let l = (2 * i).saturating_sub(1);
+                    (0.25 * at(cu, l) + 0.5 * at(cu, 2 * i) + 0.25 * at(cu, 2 * i + 1), 0.25 * at(cv, l) + 0.5 * at(cv, 2 * i) + 0.25 * at(cv, 2 * i + 1))
+                };
+                put(urow, i, c_off + c_span * u);
+                put(vrow, i, c_off + c_span * v);
+            }
+        },
+    );
+    let colour = ColourInfo { matrix, range: out_range, ..src.colour };
+    let [dy, du, dv] = planes;
+    Ok(VideoFrame {
+        width: dw as u32,
+        height: dh as u32,
+        format: fmt,
+        colour,
+        pts: src.pts,
+        duration: src.duration,
+        sar: src.sar,
+        interlaced: src.interlaced,
+        top_field_first: src.top_field_first,
+        data: FrameData::Cpu(Planes(vec![Plane { data: dy, stride: ystride }, Plane { data: du, stride: cstride }, Plane { data: dv, stride: cstride }])),
     })
 }
 

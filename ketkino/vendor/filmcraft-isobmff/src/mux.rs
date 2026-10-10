@@ -541,6 +541,14 @@ impl<W: Write + Seek> Mp4Writer<W> {
         Ok(self.tracks.len() - 1)
     }
 
+    /// ketkino: replaces a track's edit list (e.g. once the real length is known, to cut encoder padding).
+    pub fn set_edits(&mut self, track: usize, edits: Vec<Edit>) -> Result<()> {
+        let t = self.tracks.get_mut(track).ok_or(Error::NoSuchTrack(track))?;
+        t.cfg.edits = edits;
+        t.cfg.media_start = None;
+        Ok(())
+    }
+
     /// Add a QuickTime timecode track referenced by `video_track`. Its single sample (the start
     /// frame number) is written at finish, spanning the video track's duration.
     pub fn add_timecode_track(&mut self, video_track: usize, tc: TimecodeConfig, start_frame: u32) -> Result<usize> {

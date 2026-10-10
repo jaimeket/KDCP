@@ -267,9 +267,8 @@ impl<W: Write + Seek> MkvWriter<W> {
         let data = if spec.codec_id == "V_PRORES" && data.get(4..8) == Some(b"icpf") { &data[8..] } else { data };
         let scale = self.opts.timestamp_scale as i64;
         let stored_ns = pts_ns + spec.codec_delay_ns as i64;
-        if stored_ns < 0 {
-            return Err(Error::Invalid("negative timestamp".into()));
-        }
+        // ketkino: negative times are allowed (AAC priming, B-frame lead-in): the cluster's own
+        // timestamp stays >= 0 and blocks carry a negative offset from it, as FFmpeg's muxer writes.
         let ts = (stored_ns + scale / 2) / scale;
         let dur_end = pts_ns + duration_ns.or(spec.default_duration_ns).unwrap_or(0) as i64;
         self.end_ns = self.end_ns.max(dur_end).max(pts_ns);
@@ -281,14 +280,14 @@ impl<W: Write + Seek> MkvWriter<W> {
             None => true,
             Some(cts) => {
                 let long = stored_ns - self.cluster_start_ns >= self.opts.cluster_duration_ns as i64;
-                (long && (!self.has_video || (is_video && keyframe))) || ts - cts > 30_000 || ts < cts
+                (long && (!self.has_video || (is_video && keyframe))) || ts - cts > 30_000 || ts - cts < -30_000
             }
         };
         if start_new {
             self.flush_cluster()?;
-            self.cluster_ts = Some(ts);
+            self.cluster_ts = Some(ts.max(0));
             self.cluster_start_ns = stored_ns;
-            el_uint(&mut self.cluster, TIMESTAMP, ts as u64);
+            el_uint(&mut self.cluster, TIMESTAMP, ts.max(0) as u64);
         }
         let cts = self.cluster_ts.unwrap_or(0);
         // cue: video keyframes, or the first frame of each track per cluster when there is no video
@@ -296,7 +295,7 @@ impl<W: Write + Seek> MkvWriter<W> {
             self.cued_tracks_in_cluster[track] = true;
             let pos = self.w.stream_position()? - self.segment_data_start;
             if self.cues.last().is_none_or(|c| c.2 != pos || c.1 != track as u64 + 1) {
-                self.cues.push((ts as u64, track as u64 + 1, pos));
+                self.cues.push((ts.max(0) as u64, track as u64 + 1, pos));
             }
         }
         if lacing && explicit_dur.is_none() {

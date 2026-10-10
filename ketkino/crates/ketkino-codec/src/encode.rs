@@ -1,0 +1,664 @@
+//! Encoders: the `Encoder` trait (the same send/receive shape as decoders), the settings an
+//! encoder app needs, and adapters over the FilmCraft encoders and the PCM writer.
+//!
+//! Video encoders want one pixel format ([`Encoder::input_video`]); the caller converts to it
+//! (`ketkino-scale`). Frames must arrive in presentation order at a constant rate: the encoder
+//! numbers them itself.
+
+use crate::Frame;
+use crate::audio_util::aac_order;
+use ketkino_core::{AudioFrame, CodecId, ColourInfo, Error, Packet, PixelFormat, Rational, Result, SampleFormat, StreamKind, Timestamp, VideoFrame};
+use ketkino_format::{AudioInfo, StreamInfo, StreamParams, VideoInfo};
+use std::collections::VecDeque;
+
+/// What to aim for.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum RateControl {
+    /// The codec's usual choice (its profile's nominal rate for ProRes and DNxHR, CRF 23 for H.264).
+    #[default]
+    Default,
+    /// Constant quality (H.264: CRF, 0 to 51, lower is better; AAC: VBR quality 1.0 to 5.0).
+    Quality(f32),
+    /// Constant bitrate, kbit/s.
+    Cbr { kbps: u32 },
+    /// Variable bitrate: average and peak, kbit/s.
+    Vbr { target_kbps: u32, max_kbps: u32 },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EncoderSettings {
+    /// Codec-specific flavour: H.264 `baseline|main|high`; ProRes `proxy|lt|standard|hq|4444|4444xq`;
+    /// DNxHR `lb|sq|hq|hqx|444`; PCM `s16|s24|s32|f32`.
+    pub profile: Option<String>,
+    pub rate: RateControl,
+    /// Distance between key frames, in frames (0: the codec's choice).
+    pub gop: u32,
+    /// Consecutive B-frames (H.264: 0 to 3).
+    pub bframes: u8,
+    /// H.264 speed/quality trade-off: `speed|balanced|quality`.
+    pub preset: Option<String>,
+    /// Worker threads (0: all cores).
+    pub threads: usize,
+    /// H.264 level times ten (41 = 4.1); `None`: the lowest that fits.
+    pub level: Option<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VideoSpec {
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: Rational,
+    pub sar: Rational,
+    /// Written into the stream and the container (and the HDR static metadata, if any).
+    pub colour: ColourInfo,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioSpec {
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+#[derive(Clone, Debug)]
+pub enum StreamSpec {
+    Video(VideoSpec),
+    Audio(AudioSpec),
+}
+
+/// The frames an encoder accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputFormat {
+    Video(PixelFormat),
+    Audio(SampleFormat),
+}
+
+pub trait Encoder: Send {
+    /// Describes the stream for a muxer. Complete once the encoder has produced its first packet
+    /// (the extradata and start offset of some codecs are only known then), and its `duration`
+    /// is filled in after the end of the stream has been sent.
+    fn params(&self) -> StreamParams;
+    fn input(&self) -> InputFormat;
+    /// Feeds a frame, or `None` to finish. `Frame::Video` for video encoders, `Frame::Audio` for audio.
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()>;
+    fn receive(&mut self) -> Result<Option<Packet>>;
+}
+
+/// Opens an encoder for `codec`.
+pub fn open_encoder(codec: &CodecId, spec: &StreamSpec, settings: &EncoderSettings) -> Result<Box<dyn Encoder>> {
+    match (codec, spec) {
+        (CodecId::H264, StreamSpec::Video(v)) => Ok(Box::new(H264Encoder::new(v, settings)?)),
+        (CodecId::ProRes, StreamSpec::Video(v)) => Ok(Box::new(ProResEncoder::new(v, settings)?)),
+        (CodecId::Dnxhd, StreamSpec::Video(v)) => Ok(Box::new(DnxEncoder::new(v, settings)?)),
+        (CodecId::Aac, StreamSpec::Audio(a)) => Ok(Box::new(AacEncoder::new(a, settings)?)),
+        (CodecId::Pcm { .. }, StreamSpec::Audio(a)) => Ok(Box::new(PcmEncoder::new(codec, a, settings)?)),
+        (other, _) => Err(Error::unsupported(format!("no encoder for {}", other.name()))),
+    }
+}
+
+fn frame_tb(v: &VideoSpec) -> Rational {
+    Rational::new(v.frame_rate.den, v.frame_rate.num.max(1))
+}
+
+fn video_info(v: &VideoSpec, codec: CodecId, tag: Option<String>, extradata: Vec<u8>) -> StreamInfo {
+    StreamInfo {
+        index: 0,
+        kind: StreamKind::Video,
+        codec,
+        codec_tag: tag,
+        time_base: frame_tb(v),
+        duration: None,
+        packets: None,
+        extradata,
+        language: None,
+        video: Some(VideoInfo {
+            width: v.width,
+            height: v.height,
+            sar: v.sar,
+            avg_frame_rate: v.frame_rate,
+            colour: v.colour,
+            interlaced_tff: None,
+            rotation: 0,
+        }),
+        audio: None,
+        start_timecode: None,
+    }
+}
+
+fn want_video(f: Option<&Frame>, format: PixelFormat, size: (u32, u32)) -> Result<Option<&VideoFrame>> {
+    match f {
+        None => Ok(None),
+        Some(Frame::Video(v)) if v.format == format && (v.width, v.height) == size => Ok(Some(v)),
+        Some(Frame::Video(v)) => {
+            Err(Error::invalid(format!("the encoder takes {format:?} {}x{}, got {:?} {}x{}", size.0, size.1, v.format, v.width, v.height)))
+        }
+        Some(Frame::Audio(_)) => Err(Error::invalid("audio frame sent to a video encoder")),
+    }
+}
+
+fn u16_samples(plane: &ketkino_core::Plane, w: usize, h: usize) -> Vec<u16> {
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let row = &plane.data[y * plane.stride..y * plane.stride + w * 2];
+        out.extend(row.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+    }
+    out
+}
+
+// ------------------------------------------------------------------ H.264
+
+pub struct H264Encoder {
+    enc: filmcraft_h264enc::Encoder,
+    spec: VideoSpec,
+    next: i64,
+    out: VecDeque<Packet>,
+    first_dts: Option<i64>,
+    first_pts: Option<i64>,
+}
+
+impl H264Encoder {
+    pub fn new(v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        use filmcraft_h264enc as fc;
+        if v.frame_rate.num <= 0 {
+            return Err(Error::invalid("frame rate needed"));
+        }
+        let mut c = fc::EncoderConfig::new(v.width, v.height, v.frame_rate.num as u32, v.frame_rate.den.max(1) as u32);
+        c.profile = match s.profile.as_deref() {
+            Some("baseline") => fc::Profile::Baseline,
+            Some("main") => fc::Profile::Main,
+            Some("high") | None => fc::Profile::High,
+            Some(p) => return Err(Error::invalid(format!("unknown H.264 profile {p}"))),
+        };
+        c.preset = match s.preset.as_deref() {
+            Some("speed") => fc::Preset::Speed,
+            Some("quality") => fc::Preset::Quality,
+            Some("balanced") | None => fc::Preset::Balanced,
+            Some(p) => return Err(Error::invalid(format!("unknown H.264 preset {p}"))),
+        };
+        c.rate = match s.rate {
+            RateControl::Default => fc::RateControl::Crf(23.0),
+            RateControl::Quality(q) => fc::RateControl::Crf(q),
+            RateControl::Cbr { kbps } => fc::RateControl::Cbr { kbps },
+            RateControl::Vbr { target_kbps, max_kbps } => fc::RateControl::Vbr { target_kbps, max_kbps },
+        };
+        if s.gop > 0 {
+            c.keyint = s.gop;
+        }
+        c.bframes = s.bframes.min(3);
+        c.threads = s.threads;
+        c.level = s.level;
+        c.format = fc::PacketFormat::LengthPrefixed;
+        let (p, t, m) = v.colour.to_h273();
+        c.color = fc::ColorConfig { primaries: p as u8, transfer: t as u8, matrix: m as u8, full_range: v.colour.range == ketkino_core::ColourRange::Full };
+        c.sar = (v.sar.num.max(1) as u16, v.sar.den.max(1) as u16);
+        if let Some(m) = v.colour.mastering {
+            let mut b = [0u8; 24];
+            let words = [
+                m.primaries[0][0],
+                m.primaries[0][1],
+                m.primaries[1][0],
+                m.primaries[1][1],
+                m.primaries[2][0],
+                m.primaries[2][1],
+                m.white_point[0],
+                m.white_point[1],
+            ];
+            for (i, w) in words.iter().enumerate() {
+                b[i * 2..i * 2 + 2].copy_from_slice(&w.to_be_bytes());
+            }
+            b[16..20].copy_from_slice(&m.max_luminance.to_be_bytes());
+            b[20..24].copy_from_slice(&m.min_luminance.to_be_bytes());
+            c.mastering_display = Some(b);
+        }
+        c.content_light = v.colour.max_cll;
+        let enc = fc::Encoder::new(c).map_err(|e| Error::Invalid(format!("H.264 encoder: {e}")))?;
+        Ok(H264Encoder { enc, spec: v.clone(), next: 0, out: VecDeque::new(), first_dts: None, first_pts: None })
+    }
+
+    fn queue(&mut self, packets: Vec<filmcraft_h264enc::Packet>) {
+        let tb = frame_tb(&self.spec);
+        for p in packets {
+            self.first_dts.get_or_insert(p.dts);
+            self.first_pts.get_or_insert(p.pts);
+            let mut o = Packet::new(0, p.data);
+            o.pts = Some(Timestamp::new(p.pts, tb));
+            o.dts = Some(Timestamp::new(p.dts, tb));
+            o.duration = Some(Timestamp::new(1, tb));
+            o.keyframe = p.keyframe;
+            self.out.push_back(o);
+        }
+    }
+}
+
+impl Encoder for H264Encoder {
+    fn params(&self) -> StreamParams {
+        let mut info = video_info(&self.spec, CodecId::H264, Some("avc1".into()), self.enc.avcc());
+        info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
+        // Decoding starts before presentation by the reorder delay.
+        let start_offset = match (self.first_dts, self.first_pts) {
+            (Some(d), Some(p)) => (p - d).max(-d).max(0),
+            _ => self.enc.delay() as i64,
+        };
+        StreamParams { info, start_offset }
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Video(PixelFormat::Yuv420p8)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        match want_video(frame, PixelFormat::Yuv420p8, (self.spec.width, self.spec.height))? {
+            Some(v) => {
+                let planes = v.cpu_planes().ok_or_else(|| Error::invalid("the encoder needs a CPU frame"))?;
+                let yuv = filmcraft_h264enc::YuvFrame {
+                    y: &planes.0[0].data,
+                    u: &planes.0[1].data,
+                    v: &planes.0[2].data,
+                    y_stride: planes.0[0].stride,
+                    uv_stride: planes.0[1].stride,
+                };
+                let pts = self.next;
+                self.next += 1;
+                let packets = self.enc.try_encode(&yuv, pts).map_err(|e| Error::Invalid(format!("H.264 encode: {e}")))?;
+                self.queue(packets);
+            }
+            None => {
+                let packets = self.enc.flush();
+                self.queue(packets);
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ----------------------------------------------------------------- ProRes
+
+pub struct ProResEncoder {
+    enc: filmcraft_prores::Encoder,
+    spec: VideoSpec,
+    profile: filmcraft_prores::Profile,
+    format: PixelFormat,
+    next: i64,
+    out: VecDeque<Packet>,
+}
+
+impl ProResEncoder {
+    pub fn new(v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        use filmcraft_prores as fc;
+        let profile = match s.profile.as_deref() {
+            Some("proxy") => fc::Profile::Proxy,
+            Some("lt") => fc::Profile::Lt,
+            Some("standard") => fc::Profile::Standard,
+            Some("hq") | None => fc::Profile::Hq,
+            Some("4444") => fc::Profile::P4444,
+            Some("4444xq") => fc::Profile::P4444Xq,
+            Some(p) => return Err(Error::invalid(format!("unknown ProRes profile {p}"))),
+        };
+        let mut c = fc::EncoderConfig::new(profile, v.width, v.height);
+        let (p, t, m) = v.colour.to_h273();
+        c.color = fc::ColorInfo { primaries: p as u8, transfer: t as u8, matrix: m as u8 };
+        c.threads = s.threads != 1;
+        if let RateControl::Cbr { kbps } | RateControl::Vbr { target_kbps: kbps, .. } = s.rate {
+            // Bits per macroblock from a bitrate.
+            let mbs = (v.width.div_ceil(16) * v.height.div_ceil(16)) as f64;
+            let per_frame = kbps as f64 * 1000.0 * v.frame_rate.den as f64 / v.frame_rate.num.max(1) as f64;
+            c.bits_per_mb = Some((per_frame / mbs).round().max(1.0) as u32);
+        }
+        let format = if profile.chroma() == fc::ChromaFormat::Yuv444 { PixelFormat::Yuva444p12 } else { PixelFormat::Yuv422p10 };
+        Ok(ProResEncoder { enc: fc::Encoder::with_config(c), spec: v.clone(), profile, format, next: 0, out: VecDeque::new() })
+    }
+}
+
+impl Encoder for ProResEncoder {
+    fn params(&self) -> StreamParams {
+        let tag = String::from_utf8_lossy(&self.profile.fourcc()).into_owned();
+        let mut info = video_info(&self.spec, CodecId::ProRes, Some(tag), Vec::new());
+        info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
+        StreamParams::new(info)
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Video(self.format)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        let Some(v) = want_video(frame, self.format, (self.spec.width, self.spec.height))? else { return Ok(()) };
+        let planes = v.cpu_planes().ok_or_else(|| Error::invalid("the encoder needs a CPU frame"))?;
+        let (w, h) = (v.width as usize, v.height as usize);
+        let chroma = self.profile.chroma();
+        let cw = chroma.chroma_width(v.width) as usize;
+        let depth = v.format.bit_depth();
+        let mut f = filmcraft_prores::Frame::new(v.width, v.height, chroma, depth, v.format == PixelFormat::Yuva444p12);
+        f.y = u16_samples(&planes.0[0], w, h);
+        f.cb = u16_samples(&planes.0[1], cw, h);
+        f.cr = u16_samples(&planes.0[2], cw, h);
+        if v.format == PixelFormat::Yuva444p12 {
+            f.alpha = Some(u16_samples(&planes.0[3], w, h));
+        }
+        let data = self.enc.encode(&f).map_err(|e| Error::Invalid(format!("ProRes encode: {e}")))?;
+        let tb = frame_tb(&self.spec);
+        let mut p = Packet::new(0, data);
+        p.pts = Some(Timestamp::new(self.next, tb));
+        p.dts = p.pts;
+        p.duration = Some(Timestamp::new(1, tb));
+        p.keyframe = true;
+        self.next += 1;
+        self.out.push_back(p);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ------------------------------------------------------------------- DNxHR
+
+pub struct DnxEncoder {
+    enc: filmcraft_dnx::Encoder,
+    spec: VideoSpec,
+    format: PixelFormat,
+    next: i64,
+    out: VecDeque<Packet>,
+}
+
+impl DnxEncoder {
+    pub fn new(v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        use filmcraft_dnx as fc;
+        let profile = match s.profile.as_deref() {
+            Some("lb") => fc::Profile::Lb,
+            Some("sq") => fc::Profile::Sq,
+            Some("hq") | None => fc::Profile::Hq,
+            Some("hqx") => fc::Profile::Hqx,
+            Some("444") => fc::Profile::R444,
+            Some(p) => return Err(Error::invalid(format!("unknown DNxHR profile {p}"))),
+        };
+        let mut c = fc::EncoderConfig::new(profile, v.width, v.height);
+        c.par = (v.sar.num.max(0) as u16, v.sar.den.max(0) as u16);
+        if v.colour.primaries == ketkino_core::ColourPrimaries::Bt2020 {
+            c.color_volume = fc::ColorVolume::Bt2020Ncl;
+        }
+        let format = match (profile, c.bit_depth) {
+            (fc::Profile::R444, 10) => PixelFormat::Yuv444p10,
+            (fc::Profile::R444, _) => PixelFormat::Yuv444p12,
+            (fc::Profile::Hqx, 10) => PixelFormat::Yuv422p10,
+            (fc::Profile::Hqx, _) => PixelFormat::Yuv422p12,
+            _ => PixelFormat::Yuv422p8,
+        };
+        let enc = fc::Encoder::with_config(c).map_err(|e| Error::Invalid(format!("DNxHR encoder: {e}")))?;
+        Ok(DnxEncoder { enc, spec: v.clone(), format, next: 0, out: VecDeque::new() })
+    }
+}
+
+impl Encoder for DnxEncoder {
+    fn params(&self) -> StreamParams {
+        let mut info = video_info(&self.spec, CodecId::Dnxhd, Some("AVdh".into()), Vec::new());
+        info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
+        StreamParams::new(info)
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Video(self.format)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        let Some(v) = want_video(frame, self.format, (self.spec.width, self.spec.height))? else { return Ok(()) };
+        let planes = v.cpu_planes().ok_or_else(|| Error::invalid("the encoder needs a CPU frame"))?;
+        let (w, h) = (v.width as usize, v.height as usize);
+        let cfg = self.enc.config();
+        let chroma = cfg.chroma();
+        let (cw, ch) = (chroma.chroma_width(v.width) as usize, chroma.chroma_height(v.height) as usize);
+        let mut f = filmcraft_dnx::Frame::new(v.width, v.height, chroma, v.format.bit_depth(), false);
+        let get = |pl: &ketkino_core::Plane, w: usize, h: usize| -> Vec<u16> {
+            if v.format.bytes_per_sample() == 1 {
+                (0..h).flat_map(|y| pl.data[y * pl.stride..y * pl.stride + w].iter().map(|&b| b as u16)).collect()
+            } else {
+                u16_samples(pl, w, h)
+            }
+        };
+        f.y = get(&planes.0[0], w, h);
+        f.cb = get(&planes.0[1], cw, ch);
+        f.cr = get(&planes.0[2], cw, ch);
+        let data = self.enc.encode(&f).map_err(|e| Error::Invalid(format!("DNxHR encode: {e}")))?;
+        let tb = frame_tb(&self.spec);
+        let mut p = Packet::new(0, data);
+        p.pts = Some(Timestamp::new(self.next, tb));
+        p.dts = p.pts;
+        p.duration = Some(Timestamp::new(1, tb));
+        p.keyframe = true;
+        self.next += 1;
+        self.out.push_back(p);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ----------------------------------------------------------------------- AAC
+
+pub struct AacEncoder {
+    enc: filmcraft_aac::Encoder,
+    spec: AudioSpec,
+    /// Samples (per channel) sent in, to say how long the audible part is.
+    total_in: u64,
+    next_au: i64,
+    out: VecDeque<Packet>,
+}
+
+impl AacEncoder {
+    pub fn new(a: &AudioSpec, s: &EncoderSettings) -> Result<Self> {
+        use filmcraft_aac as fc;
+        let ch = a.channels as usize;
+        let cfg = match s.rate {
+            RateControl::Quality(q) => fc::EncoderConfig::vbr(a.sample_rate, ch, q.clamp(1.0, 5.0)),
+            RateControl::Cbr { kbps } | RateControl::Vbr { target_kbps: kbps, .. } => fc::EncoderConfig::cbr(a.sample_rate, ch, kbps * 1000),
+            RateControl::Default => fc::EncoderConfig::cbr(a.sample_rate, ch, 64_000 * ch.clamp(1, 8) as u32 / if ch > 2 { 2 } else { 1 }),
+        };
+        let enc = fc::Encoder::new(cfg).map_err(|e| Error::Invalid(format!("AAC encoder: {e}")))?;
+        Ok(AacEncoder { enc, spec: a.clone(), total_in: 0, next_au: 0, out: VecDeque::new() })
+    }
+
+    fn queue(&mut self, aus: Vec<Vec<u8>>) {
+        let tb = Rational::new(1, self.spec.sample_rate as i64);
+        let priming = self.enc.priming_samples() as i64;
+        for au in aus {
+            let mut p = Packet::new(0, au);
+            // The first access unit is the priming: it starts before the audible time zero.
+            p.pts = Some(Timestamp::new(self.next_au * 1024 - priming, tb));
+            p.dts = p.pts;
+            p.duration = Some(Timestamp::new(1024, tb));
+            p.keyframe = true;
+            self.next_au += 1;
+            self.out.push_back(p);
+        }
+    }
+}
+
+impl Encoder for AacEncoder {
+    fn params(&self) -> StreamParams {
+        let tb = Rational::new(1, self.spec.sample_rate as i64);
+        let info = StreamInfo {
+            index: 0,
+            kind: StreamKind::Audio,
+            codec: CodecId::Aac,
+            codec_tag: Some("mp4a".into()),
+            time_base: tb,
+            duration: Some(Timestamp::new(self.total_in as i64, tb)),
+            packets: None,
+            extradata: self.enc.audio_specific_config(),
+            language: None,
+            video: None,
+            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: None }),
+            start_timecode: None,
+        };
+        StreamParams { info, start_offset: self.enc.priming_samples() as i64 }
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Audio(SampleFormat::F32)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        match frame {
+            None => {
+                let aus = self.enc.flush();
+                self.queue(aus);
+            }
+            Some(Frame::Audio(a)) => {
+                if a.format != SampleFormat::F32 || a.layout.channels() != self.spec.channels || a.sample_rate != self.spec.sample_rate {
+                    return Err(Error::invalid("the AAC encoder takes f32 audio at the stream's rate and channel count"));
+                }
+                let ch = a.layout.channels() as usize;
+                let planes: Vec<Vec<f32>> =
+                    (0..ch).map(|c| a.data.as_chunks::<4>().0.iter().skip(c).step_by(ch).map(|b| f32::from_le_bytes(*b)).collect()).collect();
+                // To AAC's channel order: input channel `i` goes where `aac_order` takes it from.
+                let order = aac_order(ch);
+                let mut aac: Vec<Vec<f32>> = vec![Vec::new(); ch];
+                for (i, &src) in order.iter().enumerate() {
+                    aac[src] = planes[i].clone();
+                }
+                let refs: Vec<&[f32]> = aac.iter().map(Vec::as_slice).collect();
+                self.total_in += a.samples as u64;
+                let aus = self.enc.encode(&refs);
+                self.queue(aus);
+            }
+            Some(Frame::Video(_)) => return Err(Error::invalid("video frame sent to an audio encoder")),
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}
+
+// ----------------------------------------------------------------------- PCM
+
+pub struct PcmEncoder {
+    codec: CodecId,
+    spec: AudioSpec,
+    format: SampleFormat,
+    total: u64,
+    out: VecDeque<Packet>,
+}
+
+impl PcmEncoder {
+    pub fn new(codec: &CodecId, a: &AudioSpec, s: &EncoderSettings) -> Result<Self> {
+        let (bits, float, big_endian, signed) = match codec {
+            CodecId::Pcm { bits, float, big_endian, signed } => (*bits, *float, *big_endian, *signed),
+            _ => return Err(Error::invalid("not a PCM codec")),
+        };
+        // `profile` can force a depth when the codec id left it open (`pcm_s24le` is explicit).
+        let _ = s;
+        let format = match (bits, float) {
+            (8, false) => SampleFormat::U8,
+            (16, false) => SampleFormat::S16,
+            (24, false) => SampleFormat::S24,
+            (32, false) => SampleFormat::S32,
+            (32, true) => SampleFormat::F32,
+            (64, true) => SampleFormat::F64,
+            _ => return Err(Error::unsupported(format!("{bits}-bit PCM (float: {float})"))),
+        };
+        if big_endian && bits > 8 {
+            return Err(Error::unsupported("big-endian PCM output (containers here take little-endian)"));
+        }
+        let _ = signed;
+        Ok(PcmEncoder { codec: codec.clone(), spec: a.clone(), format, total: 0, out: VecDeque::new() })
+    }
+}
+
+/// `a` in another sample format (same layout, rate and time).
+pub fn convert_samples(a: &AudioFrame, to: SampleFormat) -> AudioFrame {
+    if a.format == to {
+        return a.clone();
+    }
+    let mut data = Vec::with_capacity(a.samples * a.layout.channels() as usize * to.bytes());
+    for b in a.data.chunks_exact(a.format.bytes()) {
+        from_f64(to_f64(b, a.format), to, &mut data);
+    }
+    AudioFrame { format: to, data, ..a.clone() }
+}
+
+/// One sample as a float in -1..1 (or the integer scaled).
+fn to_f64(b: &[u8], f: SampleFormat) -> f64 {
+    match f {
+        SampleFormat::U8 => (b[0] as f64 - 128.0) / 128.0,
+        SampleFormat::S16 => i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0,
+        SampleFormat::S24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f64 / 8_388_608.0,
+        SampleFormat::S32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 2_147_483_648.0,
+        SampleFormat::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+        SampleFormat::F64 => f64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])),
+    }
+}
+
+fn from_f64(v: f64, f: SampleFormat, out: &mut Vec<u8>) {
+    let scaled = |bits: u32| (v.clamp(-1.0, 1.0 - 1.0 / (1u64 << (bits - 1)) as f64) * (1u64 << (bits - 1)) as f64).round();
+    match f {
+        SampleFormat::U8 => out.push((v.clamp(-1.0, 127.0 / 128.0) * 128.0 + 128.0).round() as u8),
+        SampleFormat::S16 => out.extend_from_slice(&(scaled(16) as i16).to_le_bytes()),
+        SampleFormat::S24 => out.extend_from_slice(&(scaled(24) as i32).to_le_bytes()[..3]),
+        SampleFormat::S32 => out.extend_from_slice(&(scaled(32) as i32).to_le_bytes()),
+        SampleFormat::F32 => out.extend_from_slice(&(v as f32).to_le_bytes()),
+        SampleFormat::F64 => out.extend_from_slice(&v.to_le_bytes()),
+    }
+}
+
+impl Encoder for PcmEncoder {
+    fn params(&self) -> StreamParams {
+        let tb = Rational::new(1, self.spec.sample_rate as i64);
+        let bits = (self.format.bytes() * 8) as u16;
+        StreamParams::new(StreamInfo {
+            index: 0,
+            kind: StreamKind::Audio,
+            codec: self.codec.clone(),
+            codec_tag: None,
+            time_base: tb,
+            duration: Some(Timestamp::new(self.total as i64, tb)),
+            packets: None,
+            extradata: Vec::new(),
+            language: None,
+            video: None,
+            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: Some(bits) }),
+            start_timecode: None,
+        })
+    }
+
+    fn input(&self) -> InputFormat {
+        InputFormat::Audio(self.format)
+    }
+
+    fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        let Some(frame) = frame else { return Ok(()) };
+        let Frame::Audio(a) = frame else { return Err(Error::invalid("video frame sent to an audio encoder")) };
+        if a.layout.channels() != self.spec.channels || a.sample_rate != self.spec.sample_rate {
+            return Err(Error::invalid("audio doesn't match the encoder's rate and channel count"));
+        }
+        let tb = Rational::new(1, self.spec.sample_rate as i64);
+        let data = if a.format == self.format {
+            a.data.clone()
+        } else {
+            let mut out = Vec::with_capacity(a.samples * a.layout.channels() as usize * self.format.bytes());
+            for b in a.data.chunks_exact(a.format.bytes()) {
+                from_f64(to_f64(b, a.format), self.format, &mut out);
+            }
+            out
+        };
+        let mut p = Packet::new(0, data);
+        p.pts = Some(Timestamp::new(self.total as i64, tb));
+        p.dts = p.pts;
+        p.duration = Some(Timestamp::new(a.samples as i64, tb));
+        p.keyframe = true;
+        self.total += a.samples as u64;
+        self.out.push_back(p);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Packet>> {
+        Ok(self.out.pop_front())
+    }
+}

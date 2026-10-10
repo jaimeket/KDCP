@@ -11,12 +11,14 @@ mod mkv;
 mod mp3;
 mod mp4;
 mod mpegts;
+mod mux;
 mod mxf;
 mod ogg;
 mod probe;
 mod wav;
 
 pub use image::{open_sequence, sequence_files};
+pub use mux::{MkvMuxer, Mp4Muxer, MuxOptions, Muxer, StreamParams, WavMuxer, container_for_extension, create as create_muxer};
 pub use ogg::xiph_lace;
 pub use probe::{ContainerKind, sniff};
 

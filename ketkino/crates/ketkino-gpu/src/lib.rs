@@ -582,7 +582,7 @@ impl GpuConverter {
         let source = self.source(src)?;
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut prof = Profiler::new(&self.device);
-        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, &opts));
+        let floats = (params.float_src == 1).then(|| self.record_resample(&mut enc, &mut prof, src, &source, &params, opts));
         let out_size = (out_stride * h as usize).max(4) as u64;
         let mappable = self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let out = self.take_buffer(out_size, mappable);

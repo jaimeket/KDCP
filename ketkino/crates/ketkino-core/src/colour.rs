@@ -130,7 +130,52 @@ impl ColourInfo {
         c
     }
 
+    /// ITU-T H.273 code points `(primaries, transfer, matrix)`, 2 for "unspecified".
+    pub fn to_h273(&self) -> (u16, u16, u16) {
+        let p = match self.primaries {
+            ColourPrimaries::Bt709 => 1,
+            ColourPrimaries::Bt470bg => 5,
+            ColourPrimaries::Smpte170m => 6,
+            ColourPrimaries::Bt2020 => 9,
+            ColourPrimaries::DciP3 => 11,
+            ColourPrimaries::DisplayP3 => 12,
+            ColourPrimaries::Unspecified => 2,
+        };
+        let t = match self.transfer {
+            TransferFunction::Bt709 => 1,
+            TransferFunction::Gamma22 => 4,
+            TransferFunction::Gamma28 => 5,
+            TransferFunction::Linear => 8,
+            TransferFunction::Srgb => 13,
+            TransferFunction::Pq => 16,
+            TransferFunction::Hlg => 18,
+            TransferFunction::Unspecified => 2,
+        };
+        let m = match self.matrix {
+            ColourMatrix::Identity => 0,
+            ColourMatrix::Bt709 => 1,
+            ColourMatrix::Bt601 => 6,
+            ColourMatrix::Bt2020Ncl => 9,
+            ColourMatrix::Unspecified => 2,
+        };
+        (p, t, m)
+    }
+
     pub fn is_hdr(&self) -> bool {
         matches!(self.transfer, TransferFunction::Pq | TransferFunction::Hlg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h273_round_trips() {
+        for (p, t, m) in [(1, 1, 1), (9, 16, 9), (9, 18, 9), (6, 1, 6), (2, 2, 2)] {
+            let c = ColourInfo::from_h273(p, t, m, None);
+            let (p2, t2, m2) = c.to_h273();
+            assert_eq!((p2, t2, m2), (p, if t == 1 && p == 6 { 1 } else { t }, m));
+        }
     }
 }

@@ -737,6 +737,7 @@ dependencies = [
  "ketkino-codec",
  "ketkino-core",
  "ketkino-format",
+ "ketkino-scale",
  "ketkino-testkit",
  "serde_json",
 ]
@@ -751,6 +752,7 @@ dependencies = [
  "filmcraft-av1",
  "filmcraft-dnx",
  "filmcraft-h264",
+ "filmcraft-h264enc",
  "filmcraft-hevc",
  "filmcraft-mpeg2v",
  "filmcraft-opus",

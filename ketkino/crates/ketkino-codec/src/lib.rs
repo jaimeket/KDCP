@@ -8,6 +8,7 @@ mod ac3;
 mod audio_util;
 mod av1;
 mod dnx;
+mod encode;
 mod flac;
 mod h264;
 mod hevc;
@@ -26,6 +27,10 @@ mod vp9;
 use ketkino_core::{AudioFrame, CodecId, Error, Packet, Result, Timestamp, VideoFrame};
 use ketkino_format::StreamInfo;
 
+pub use encode::{
+    AacEncoder, AudioSpec, DnxEncoder, Encoder, EncoderSettings, H264Encoder, InputFormat, PcmEncoder, ProResEncoder, RateControl, StreamSpec, VideoSpec,
+    convert_samples, open_encoder,
+};
 pub use media_reader::MediaReader;
 pub use reader::StreamReader;
 

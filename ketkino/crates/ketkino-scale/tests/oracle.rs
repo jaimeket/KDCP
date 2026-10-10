@@ -95,3 +95,31 @@ fn yuva_alpha_matches_swscale() {
     assert!(worst <= 40, "alpha differs by {worst}");
     assert!(psnr_u16(&a, &b, 65535) >= 45.0);
 }
+
+/// RGB to YUV against swscale (chroma filters differ: it box-filters, we follow the siting).
+#[test]
+fn rgb_to_yuv_matches_swscale() {
+    require_tool!(Tool::Ffmpeg);
+    let Some(rgb) = first_frame("images/png8/f_0001.png") else { return };
+    let path = corpus_dir().join("images/png8/f_0001.png");
+    for (fmt, pix, floor) in
+        [(PixelFormat::Yuv444p10, "yuv444p10le", 55.0), (PixelFormat::Yuv422p10, "yuv422p10le", 45.0), (PixelFormat::Yuv420p8, "yuv420p", 40.0)]
+    {
+        let ours = convert(
+            &rgb,
+            &ConvertOptions { format: fmt, matrix: Some(ColourMatrix::Bt709), siting: ketkino_scale::ChromaSiting::Centre, ..Default::default() },
+        )
+        .unwrap();
+        let vf = "scale=flags=bilinear+accurate_rnd+full_chroma_int:in_range=pc:out_color_matrix=bt709:out_range=tv";
+        let theirs = ffmpeg_rawvideo_vf(&path, vf, pix, Some(1)).unwrap();
+        let ours = ours.write_raw_vec();
+        assert_eq!(ours.len(), theirs.len(), "{fmt:?}");
+        let db = if fmt.bytes_per_sample() == 2 {
+            psnr_u16(&to16(&ours), &to16(&theirs), (1 << fmt.bit_depth()) - 1)
+        } else {
+            ketkino_testkit::psnr_u8(&ours, &theirs)
+        };
+        eprintln!("rgb -> {fmt:?}: {db:.1} dB vs swscale");
+        assert!(db >= floor, "{fmt:?}: {db:.1} dB");
+    }
+}
