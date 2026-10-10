@@ -11,6 +11,7 @@ description = "KDCP: the single app (GUI by default, CLI with subcommands)."
 kdcp-core.workspace = true
 kdcp-project.workspace = true
 kdcp-pipeline.workspace = true
+kdcp-media.workspace = true
 kdcp-dcp.workspace = true
 kdcp-kdm.workspace = true
 kdcp-crypto.workspace = true

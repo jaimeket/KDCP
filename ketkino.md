@@ -371,10 +371,10 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   forced off.
 
 ### Phase K3 — KDCP on Ketkino (≈1 week)
-- [ ] `KetkinoBackend` in `kdcp-media`, the decoder preference, and an env override.
-- [ ] The A/B corpus suite in `kdcp-testkit` (§7.2) and DCP oracle runs with both backends.
-- [ ] Editor preview on the GPU path (decode → GPU fit/scale → texture).
-- [ ] Ketkino becomes the default; FFmpeg stays as a fallback feature until K6.
+- [x] `KetkinoBackend` in `kdcp-media`, the decoder preference, and an env override.
+- [x] The A/B corpus suite in `kdcp-testkit` (§7.2) and DCP oracle runs with both backends.
+- [x] Editor preview on the GPU path (decode → GPU fit/scale → texture). *(Ends in a small CPU image rather than a texture; see the log.)*
+- [x] Ketkino becomes the default; FFmpeg stays as a fallback feature until K6.
 - **Acceptance:**
   - every KDCP test passes with Ketkino as the default;
   - DCPs from both backends pass all three oracles;
@@ -648,3 +648,51 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
     decoder (VideoToolbox covers 4:2:0 10-bit but declines 4:2:2 on this chip); **E-AC-3, DTS,
     APV, MP2 and MPEG-1 layer I audio** are not decoded; **Opus in MP4** (`dOps`) isn't read; **MKV Opus end
     trimming** (`DiscardPadding`) isn't applied, so it runs up to one packet long.
+- 2026-10-10 — **K3 done: KDCP runs on Ketkino.**
+  - **`KetkinoBackend`** (`kdcp-media/src/ketkino.rs`) implements `MediaBackend`. `open_movie` /
+    `open_movie_preview` pick the decoder: Preferences → Media → Decoder (Ketkino or FFmpeg) and
+    `KDCP_DECODER=auto|ketkino|ffmpeg`. `auto` (the default) is Ketkino with FFmpeg for anything
+    it can't open *or decode*: opening decodes the first frame, so a stream that only fails at its
+    first packet (an H.264 profile FilmCraft lacks) still falls back. The pipeline's examine, audio
+    and video code all go through these. `KDCP_GPU=0` turns the GPU conversion off,
+    `KDCP_CHROMA=left` picks the spec's chroma siting.
+  - **Chroma siting decision, taken provisionally:** Ketkino converts with chroma *centred*, as
+    swscale does, so DCPs stay continuous with the ones FFmpeg made. `KDCP_CHROMA=left` gives the
+    spec-correct left siting. Say so if you'd rather make left the default.
+  - **New in `ketkino-codec`:** `MediaReader` (one demuxer feeding the decoders of several streams
+    with a queue each, so a file is read once; `Demuxer::select` lets MP4, MXF, TS and Ogg skip
+    reading the streams nobody wants), with `StreamReader` now a one-stream wrapper over it.
+  - **SPS colour:** an MP4/MKV without a `colr` box still has its colour description in the SPS VUI;
+    `ketkino-format` now reads it (the A/B suite found the "unspecified" mismatch). JPEG tracks are
+    full range.
+  - **Crop in conversion** (`ConvertOptions.crop`, CPU and GPU, within one code value of each
+    other), which lets the Editor ask for "this part of the frame at this size" and get it from the
+    decoder: **new `MediaSource::next_video_fitted` and `skip_video`**, `kdcp_image::place::
+    plan_preview` / `finish_preview` (the geometry of `prepare_frame_preview` without touching
+    pixels), and `Reader::fitted` in the pipeline. Hardware-decoded frames are converted, cropped
+    and scaled on the GPU without a CPU copy; software-decoded ones on the CPU.
+  - **Acceptance, measured on this M1:**
+    - *Every KDCP test passes with Ketkino as the default:* all 62 test binaries of the workspace
+      pass with `KDCP_DECODER=ketkino` (strict, no fallback) and with the default; the `pipeline`,
+      `media` and `media_ab` suites also pass with `KDCP_DECODER=ffmpeg`.
+    - *DCPs from both backends pass all three oracles:* the `pipeline` suite (plain, encrypted,
+      4K multi-reel, subtitles, Interop, version files, 3D) runs our verifier, ClairMeta and
+      dcpverify on the DCPs; it passes on Ketkino (strict) and on FFmpeg.
+    - *A/B suite* (`kdcp-testkit/tests/media_ab.rs`): 27 corpus files, probed info equal (size, rate,
+      SAR, range, codec, duration, audio layout), the first frames within 36 dB and with equal
+      times, a seek, and whole-stream audio at >= 55 dB SNR: **0 differences**. It found: stream
+      colour read from the container only (fixed), JPEG range (fixed). And one thing in FFmpeg's
+      favour of nobody: after seeking to 1.6 s in `mpeg2_1080i.ts`, FFmpeg lands on 1.92 s while
+      Ketkino lands on 1.6 s.
+    - ***Editor preview of a 4K H.264 source, `preview_bench` on Tears of Steel 4K, scaled to 1280:***
+      **FFmpeg 45.8 fps -> Ketkino 181.9 fps** (target >= 48); 76.7 fps with the GPU off. Decoding
+      to RGB48 alone: 23.0 -> 89.6 fps; the full-size `Previewer::frame`: 12.5 -> 20.9 fps.
+    - ***Making a 4K DCP*** (243 frames of Tears of Steel, scope, 150 Mbit/s, all cores, cold
+      cache): 28.8 s with FFmpeg, 27.0-29.2 s with Ketkino. The J2K encoder is the bottleneck, as
+      planned; Ketkino's gain is the CPU it leaves for it (user time 176 s -> 154-162 s, about a
+      tenth less), which shows up as wall time only where the decoder was in the way.
+  - **Not done in K3:** the preview still ends as a small CPU image (fades, placement and burned
+    subtitles are CPU code on the already-small picture), not a GPU texture handed to egui: moving
+    those stages to the GPU is the remaining step if the Editor's frame time ever needs it (it is
+    now 5.5 ms of decode and conversion at 4K). The Player and Batch modes use the same decode path
+    and weren't measured separately.

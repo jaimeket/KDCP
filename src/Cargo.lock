@@ -2814,6 +2814,7 @@ dependencies = [
  "kdcp-export",
  "kdcp-image",
  "kdcp-kdm",
+ "kdcp-media",
  "kdcp-mode-batch",
  "kdcp-mode-editor",
  "kdcp-mode-kdm",

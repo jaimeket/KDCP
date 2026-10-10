@@ -6,7 +6,9 @@ use std::path::Path;
 use kdcp_core::Rational;
 use kdcp_image::Rgb16Image;
 use ketkino_codec::{DecoderOptions, Frame, HwPolicy, MediaReader};
-use ketkino_core::{AudioFrame, ColourMatrix, ColourRange, PixelFormat, SampleFormat, StreamKind, Timestamp};
+use ketkino_core::{
+    AudioFrame, ColourMatrix, ColourRange, PixelFormat, SampleFormat, StreamKind, Timestamp,
+};
 use ketkino_format::{ContainerKind, StreamInfo};
 use ketkino_scale::{ChromaSiting, ConvertOptions, Filter};
 
@@ -70,7 +72,9 @@ struct VideoLane {
 }
 
 fn rational(r: ketkino_core::Rational) -> Option<Rational> {
-    (r.den > 0 && r.num > 0).then(|| Rational::new(r.num, r.den).ok()).flatten()
+    (r.den > 0 && r.num > 0)
+        .then(|| Rational::new(r.num, r.den).ok())
+        .flatten()
 }
 
 fn container_name(k: ContainerKind) -> &'static str {
@@ -80,7 +84,9 @@ fn container_name(k: ContainerKind) -> &'static str {
         ContainerKind::MpegTs => "mpegts",
         ContainerKind::MpegPs => "mpeg",
         ContainerKind::AnnexB => "h264",
-        ContainerKind::Png | ContainerKind::Jpeg | ContainerKind::Tiff | ContainerKind::Dpx => "image2",
+        ContainerKind::Png | ContainerKind::Jpeg | ContainerKind::Tiff | ContainerKind::Dpx => {
+            "image2"
+        }
         other => other.name(),
     }
 }
@@ -111,7 +117,10 @@ fn seconds(t: Timestamp) -> f64 {
 
 impl KetkinoSource {
     pub fn open(path: &Path, select: StreamSelection) -> Result<Self> {
-        let open_err = |m: String| Error::Open { path: path.to_path_buf(), message: m };
+        let open_err = |m: String| Error::Open {
+            path: path.to_path_buf(),
+            message: m,
+        };
         let demux = ketkino_format::open_path(path).map_err(|e| open_err(e.to_string()))?;
         let mi = demux.info().clone();
 
@@ -120,7 +129,11 @@ impl KetkinoSource {
             .streams
             .iter()
             .filter(|s| s.kind == StreamKind::Video && s.video.is_some())
-            .max_by_key(|s| s.video.as_ref().map_or(0, |v| v.width as u64 * v.height as u64));
+            .max_by_key(|s| {
+                s.video
+                    .as_ref()
+                    .map_or(0, |v| v.width as u64 * v.height as u64)
+            });
         let video_info = video_stream.and_then(|s| {
             let v = s.video.as_ref()?;
             Some(VideoInfo {
@@ -134,13 +147,23 @@ impl KetkinoSource {
                 full_range: v.colour.range == ColourRange::Full,
             })
         });
-        let audio_streams: Vec<&StreamInfo> = mi.streams.iter().filter(|s| s.kind == StreamKind::Audio && s.audio.is_some()).collect();
+        let audio_streams: Vec<&StreamInfo> = mi
+            .streams
+            .iter()
+            .filter(|s| s.kind == StreamKind::Audio && s.audio.is_some())
+            .collect();
         let audio_info: Vec<AudioStreamInfo> = audio_streams
             .iter()
             .enumerate()
             .map(|(n, s)| {
                 let a = s.audio.as_ref().expect("filtered");
-                AudioStreamInfo { index: n, codec: s.codec.name(), channels: a.channels, sample_rate: a.sample_rate, layout: layout_name(a.channels) }
+                AudioStreamInfo {
+                    index: n,
+                    codec: s.codec.name(),
+                    channels: a.channels,
+                    sample_rate: a.sample_rate,
+                    layout: layout_name(a.channels),
+                }
             })
             .collect();
 
@@ -148,7 +171,10 @@ impl KetkinoSource {
         let video = match (select.video, video_stream) {
             (true, Some(s)) => {
                 wanted.push(s.index);
-                Some(VideoLane { stream: s.index, time_base: s.time_base })
+                Some(VideoLane {
+                    stream: s.index,
+                    time_base: s.time_base,
+                })
             }
             _ => None,
         };
@@ -157,8 +183,12 @@ impl KetkinoSource {
             s.index
         });
         // Hardware-decoded frames stay on the GPU and are converted there; software-decoded ones are CPU frames.
-        let opts = DecoderOptions { hw: HwPolicy::Auto, gpu_surfaces: gpu().is_some() };
-        let mut reader = MediaReader::new(demux, &wanted, opts).map_err(|e| open_err(e.to_string()))?;
+        let opts = DecoderOptions {
+            hw: HwPolicy::Auto,
+            gpu_surfaces: gpu().is_some(),
+        };
+        let mut reader =
+            MediaReader::new(demux, &wanted, opts).map_err(|e| open_err(e.to_string()))?;
         reader.lenient = true;
 
         let info = MediaInfo {
@@ -168,7 +198,11 @@ impl KetkinoSource {
             video: video_info,
             audio: audio_info,
         };
-        let convert = ConvertOptions { format: PixelFormat::Rgb48, siting: chroma_siting(), ..Default::default() };
+        let convert = ConvertOptions {
+            format: PixelFormat::Rgb48,
+            siting: chroma_siting(),
+            ..Default::default()
+        };
         // Decode the first frame now: some streams only show they can't be decoded (a profile
         // Ketkino lacks) at their first packet, and opening must fail then, so callers can fall back.
         let mut prime = |stream: Option<usize>| -> Result<Option<Frame>> {
@@ -179,13 +213,26 @@ impl KetkinoSource {
         };
         let primed_video = prime(video.as_ref().map(|v| v.stream))?;
         let primed_audio = prime(audio)?;
-        Ok(KetkinoSource { info, reader, video, audio, discard_before: None, convert, primed_video, primed_audio })
+        Ok(KetkinoSource {
+            info,
+            reader,
+            video,
+            audio,
+            discard_before: None,
+            convert,
+            primed_video,
+            primed_audio,
+        })
     }
 }
 
 impl KetkinoSource {
     /// Converts on the GPU when the frame is a hardware surface, else on the CPU.
-    fn to_rgb(&self, f: &ketkino_core::VideoFrame, opts: &ConvertOptions) -> Result<ketkino_core::VideoFrame> {
+    fn to_rgb(
+        &self,
+        f: &ketkino_core::VideoFrame,
+        opts: &ConvertOptions,
+    ) -> Result<ketkino_core::VideoFrame> {
         let on_gpu = matches!(f.data, ketkino_core::FrameData::Surface(_));
         let r = match (on_gpu, gpu()) {
             (true, Some(g)) => g.convert(f, opts),
@@ -197,13 +244,20 @@ impl KetkinoSource {
 
     fn rgb16(&self, f: &ketkino_core::VideoFrame, opts: &ConvertOptions) -> Result<Rgb16Image> {
         let rgb = self.to_rgb(f, opts)?;
-        let planes = rgb.cpu_planes().ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
+        let planes = rgb
+            .cpu_planes()
+            .ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
         let (w, h) = (rgb.width as usize, rgb.height as usize);
         let plane = &planes.0[0];
         let mut data = Vec::with_capacity(w * h * 3);
         for y in 0..h {
             let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
-            data.extend(row.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+            data.extend(
+                row.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b)),
+            );
         }
         Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))
     }
@@ -221,25 +275,39 @@ impl MediaSource for KetkinoSource {
             .video
             .as_ref()
             .map(|v| v.time_base)
-            .or_else(|| self.audio.and_then(|a| self.reader.stream(a).ok().map(|s| s.time_base)))
+            .or_else(|| {
+                self.audio
+                    .and_then(|a| self.reader.stream(a).ok().map(|s| s.time_base))
+            })
             .unwrap_or(ketkino_core::Rational::new(1, 1000));
         let t = Timestamp::new((seconds / tb.as_f64()).round() as i64, tb);
-        self.reader.seek_raw(t).map_err(|e| Error::Decode(format!("seek: {e}")))?;
+        self.reader
+            .seek_raw(t)
+            .map_err(|e| Error::Decode(format!("seek: {e}")))?;
         (self.primed_video, self.primed_audio) = (None, None);
         // Keep frames that start within half a frame of the target, so a seek to a frame
         // boundary returns that frame despite timestamp rounding.
-        let half_frame = self.info.video.as_ref().map_or(0.0, |v| 0.5 / v.frame_rate.to_f64());
+        let half_frame = self
+            .info
+            .video
+            .as_ref()
+            .map_or(0.0, |v| 0.5 / v.frame_rate.to_f64());
         self.discard_before = Some(seconds - half_frame);
         Ok(())
     }
 
     fn next_video(&mut self) -> Result<Option<VideoFrame>> {
-        let Some(lane) = &self.video else { return Ok(None) };
+        let Some(lane) = &self.video else {
+            return Ok(None);
+        };
         let stream = lane.stream;
         loop {
             let next = match self.primed_video.take() {
                 Some(f) => Some(f),
-                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+                None => self
+                    .reader
+                    .next_frame(stream)
+                    .map_err(|e| Error::Decode(e.to_string()))?,
             };
             let Some(frame) = next else { return Ok(None) };
             let Frame::Video(f) = frame else { continue };
@@ -248,23 +316,34 @@ impl MediaSource for KetkinoSource {
                 continue;
             }
             let image = self.rgb16(&f, &self.convert)?;
-            return Ok(Some(VideoFrame { image, time_seconds: t }));
+            return Ok(Some(VideoFrame {
+                image,
+                time_seconds: t,
+            }));
         }
     }
 
     fn skip_video(&mut self) -> Result<bool> {
-        let Some(lane) = &self.video else { return Ok(false) };
+        let Some(lane) = &self.video else {
+            return Ok(false);
+        };
         let stream = lane.stream;
         loop {
             let next = match self.primed_video.take() {
                 Some(f) => Some(f),
-                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+                None => self
+                    .reader
+                    .next_frame(stream)
+                    .map_err(|e| Error::Decode(e.to_string()))?,
             };
             match next {
                 None => return Ok(false),
                 Some(Frame::Video(f)) => {
                     // Frames before a seek target don't count (the same rule as `next_video`).
-                    if self.discard_before.is_some_and(|d| f.pts.map_or(0.0, seconds) < d) {
+                    if self
+                        .discard_before
+                        .is_some_and(|d| f.pts.map_or(0.0, seconds) < d)
+                    {
                         continue;
                     }
                     return Ok(true);
@@ -275,12 +354,17 @@ impl MediaSource for KetkinoSource {
     }
 
     fn next_video_fitted(&mut self, req: FitRequest) -> Result<Option<VideoFrame>> {
-        let Some(lane) = &self.video else { return Ok(None) };
+        let Some(lane) = &self.video else {
+            return Ok(None);
+        };
         let stream = lane.stream;
         loop {
             let next = match self.primed_video.take() {
                 Some(f) => Some(f),
-                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+                None => self
+                    .reader
+                    .next_frame(stream)
+                    .map_err(|e| Error::Decode(e.to_string()))?,
             };
             let Some(frame) = next else { return Ok(None) };
             let Frame::Video(f) = frame else { continue };
@@ -291,18 +375,31 @@ impl MediaSource for KetkinoSource {
             let (x, y, w, h) = req.region;
             // Bilinear stretches over the source samples it covers (so it averages when scaling
             // down a lot), which is what a preview wants.
-            let opts = ConvertOptions { crop: Some((x, y, w, h)), size: Some(req.size), filter: Filter::Bilinear, ..self.convert.clone() };
+            let opts = ConvertOptions {
+                crop: Some((x, y, w, h)),
+                size: Some(req.size),
+                filter: Filter::Bilinear,
+                ..self.convert.clone()
+            };
             let image = self.rgb16(&f, &opts)?;
-            return Ok(Some(VideoFrame { image, time_seconds: t }));
+            return Ok(Some(VideoFrame {
+                image,
+                time_seconds: t,
+            }));
         }
     }
 
     fn next_audio(&mut self) -> Result<Option<AudioBlock>> {
-        let Some(stream) = self.audio else { return Ok(None) };
+        let Some(stream) = self.audio else {
+            return Ok(None);
+        };
         loop {
             let next = match self.primed_audio.take() {
                 Some(f) => Some(f),
-                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+                None => self
+                    .reader
+                    .next_frame(stream)
+                    .map_err(|e| Error::Decode(e.to_string()))?,
             };
             let Some(frame) = next else { return Ok(None) };
             let Frame::Audio(a) = frame else { continue };
@@ -333,8 +430,12 @@ fn to_f32(a: &AudioFrame) -> Vec<f32> {
         out.push(match a.format {
             SampleFormat::U8 => (b[0] as f32 - 128.0) / 128.0,
             SampleFormat::S16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-            SampleFormat::S24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
-            SampleFormat::S32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0,
+            SampleFormat::S24 => {
+                (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0
+            }
+            SampleFormat::S32 => {
+                i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0
+            }
             SampleFormat::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             SampleFormat::F64 => f64::from_le_bytes(b[..8].try_into().expect("8 bytes")) as f32,
         });
@@ -350,7 +451,9 @@ fn trim_audio(mut block: AudioBlock, start: f64) -> Option<AudioBlock> {
     }
     if block.time_seconds < start {
         let skip = ((start - block.time_seconds) * block.sample_rate as f64).round() as usize;
-        block.samples.drain(..skip.min(block.frames()) * block.channels as usize);
+        block
+            .samples
+            .drain(..skip.min(block.frames()) * block.channels as usize);
         block.time_seconds = start;
     }
     Some(block)

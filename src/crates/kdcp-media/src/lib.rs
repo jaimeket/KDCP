@@ -128,9 +128,12 @@ pub trait MediaSource: Send {
     /// needs. Decoders that can scale while converting (Ketkino, on the GPU where there is one)
     /// skip making the full-size RGB image; the default makes it and resizes.
     fn next_video_fitted(&mut self, req: FitRequest) -> Result<Option<VideoFrame>> {
-        let Some(f) = self.next_video()? else { return Ok(None) };
-        let image = kdcp_image::resize::resize_u16_region(&f.image, req.region, req.size.0, req.size.1)
-            .map_err(|e| Error::Decode(e.to_string()))?;
+        let Some(f) = self.next_video()? else {
+            return Ok(None);
+        };
+        let image =
+            kdcp_image::resize::resize_u16_region(&f.image, req.region, req.size.0, req.size.1)
+                .map_err(|e| Error::Decode(e.to_string()))?;
         Ok(Some(VideoFrame {
             image,
             time_seconds: f.time_seconds,

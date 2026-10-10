@@ -1690,3 +1690,9 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     LGPL FFmpeg linked dynamically already lets the MIT app ship. Revisit only if profiling shows
     decode itself limiting (e.g. 8K, ProRes 4444 4K): the next step would then be VideoToolbox
     hardware decode through FFmpeg, not a new decoder.
+- 2026-10-10 — **KDCP now decodes with Ketkino (ketkino.md K3).** `kdcp-media` has a
+  `KetkinoBackend`; `open_movie` / `open_movie_preview` choose between it and FFmpeg
+  (Preferences → Media → Decoder, or `KDCP_DECODER`); the default tries Ketkino and falls back to
+  FFmpeg for what it can't decode. Editor preview of 4K H.264 went from 46 to 182 fps. The earlier
+  decision above ("no Rust rewrite of FFmpeg") is superseded by the user's request for Ketkino; the
+  numbers and details are in ketkino.md §12.

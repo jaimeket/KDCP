@@ -334,7 +334,10 @@ impl Reader {
             None => return Err(anyhow!("no video frame {n}")),
         }
         *pos = n + 1;
-        Ok(last_fit.as_ref().map(|(_, i)| i.clone()).expect("decoded a frame"))
+        Ok(last_fit
+            .as_ref()
+            .map(|(_, i)| i.clone())
+            .expect("decoded a frame"))
     }
 }
 

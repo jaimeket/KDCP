@@ -61,13 +61,19 @@ pub struct PreviewPlan {
 
 /// The geometry of [`prepare_frame_preview`] for a `src_width` x `src_height` source, without
 /// touching pixels, so a decoder can produce the scaled region directly.
-pub fn plan_preview(src_width: u32, src_height: u32, settings: &FrameSettings) -> Result<PreviewPlan> {
+pub fn plan_preview(
+    src_width: u32,
+    src_height: u32,
+    settings: &FrameSettings,
+) -> Result<PreviewPlan> {
     let crop = settings.crop;
-    let (cw, ch) = crop.apply(src_width, src_height).ok_or(crate::Error::EmptyCrop {
-        width: src_width,
-        height: src_height,
-        crop,
-    })?;
+    let (cw, ch) = crop
+        .apply(src_width, src_height)
+        .ok_or(crate::Error::EmptyCrop {
+            width: src_width,
+            height: src_height,
+            crop,
+        })?;
     let params = FitParams {
         source_width: cw,
         source_height: ch,
