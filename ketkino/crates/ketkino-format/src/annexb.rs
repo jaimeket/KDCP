@@ -217,15 +217,23 @@ impl AnnexBDemuxer {
 }
 
 /// Decodes the start of the stream to learn its size, aspect ratio and colour.
-fn first_picture_info(src: &Arc<dyn ByteSource>, codec: Codec) -> Result<(u32, u32, Rational, ColourInfo)> {
+fn first_picture_info(src: &Arc<dyn ByteSource>, codec: Codec) -> Result<PictureInfo> {
     let mut split = Splitter::new(src.clone(), codec);
+    let units = std::iter::from_fn(move || split.next_au().transpose().map(|r| r.map(|(au, _)| au)));
+    picture_info(codec == Codec::Hevc, units)
+}
+
+pub(crate) type PictureInfo = (u32, u32, Rational, ColourInfo);
+
+/// Decodes access units (Annex B or length-prefixed with the decoder already configured is not
+/// supported here: Annex B only) until the first picture comes out.
+pub(crate) fn picture_info(hevc: bool, units: impl Iterator<Item = Result<Vec<u8>>>) -> Result<PictureInfo> {
     macro_rules! scan {
         ($fc:ident) => {{
             let mut dec = $fc::Decoder::new();
             let mut pics = Vec::new();
-            for i in 0..256 {
-                let Some((au, _)) = split.next_au()? else { break };
-                pics = dec.decode(&au, i).map_err(|e| match e {
+            for (i, au) in units.take(256).enumerate() {
+                pics = dec.decode(&au?, i as i64).map_err(|e| match e {
                     $fc::Error::Unsupported(m) => Error::Unsupported(m),
                     other => Error::Invalid(other.to_string()),
                 })?;
@@ -246,10 +254,7 @@ fn first_picture_info(src: &Arc<dyn ByteSource>, codec: Codec) -> Result<(u32, u
             )
         }};
     }
-    Ok(match codec {
-        Codec::H264 => scan!(filmcraft_h264),
-        Codec::Hevc => scan!(filmcraft_hevc),
-    })
+    Ok(if hevc { scan!(filmcraft_hevc) } else { scan!(filmcraft_h264) })
 }
 
 impl Demuxer for AnnexBDemuxer {

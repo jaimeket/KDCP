@@ -5,6 +5,8 @@
 mod annexb;
 mod mkv;
 mod mp4;
+mod mpegts;
+mod mxf;
 mod probe;
 mod wav;
 
@@ -91,6 +93,8 @@ pub fn open(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
     match sniff(source.as_ref())? {
         ContainerKind::Mp4 | ContainerKind::Mov => Ok(Box::new(mp4::Mp4Demuxer::open(source)?)),
         ContainerKind::Matroska | ContainerKind::WebM => Ok(Box::new(mkv::MkvDemuxer::open(source)?)),
+        ContainerKind::MpegTs | ContainerKind::MpegPs => Ok(Box::new(mpegts::MpegTsDemuxer::open(source)?)),
+        ContainerKind::Mxf => Ok(Box::new(mxf::MxfDemuxer::open(source)?)),
         ContainerKind::Wav => Ok(Box::new(wav::WavDemuxer::open(source)?)),
         ContainerKind::AnnexB => Ok(Box::new(annexb::AnnexBDemuxer::open(source)?)),
         other => Err(ketkino_core::Error::unsupported(format!("{} demuxing isn't implemented yet", other.name()))),

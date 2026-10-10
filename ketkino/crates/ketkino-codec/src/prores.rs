@@ -1,6 +1,6 @@
-use crate::{Decoder, Frame, packet_time};
+use crate::{Decoder, Frame, packet_time, u16_plane};
 use filmcraft_prores as fc;
-use ketkino_core::{ColourInfo, Error, FrameData, Packet, PixelFormat, Plane, Planes, Rational, Result, Timestamp, VideoFrame};
+use ketkino_core::{ColourInfo, Error, FrameData, Packet, PixelFormat, Planes, Rational, Result, Timestamp, VideoFrame};
 use ketkino_format::StreamInfo;
 use std::collections::VecDeque;
 
@@ -14,10 +14,6 @@ impl ProResDecoder {
     pub fn new(s: &StreamInfo) -> Result<Self> {
         Ok(ProResDecoder { time_base: s.time_base, out: VecDeque::new() })
     }
-}
-
-fn u16_plane(samples: &[u16], width: usize) -> Plane {
-    Plane { data: samples.iter().flat_map(|s| s.to_le_bytes()).collect(), stride: width * 2 }
 }
 
 impl Decoder for ProResDecoder {
@@ -47,7 +43,11 @@ impl Decoder for ProResDecoder {
             sar: Rational::new(1, 1),
             interlaced: f.interlace != fc::Interlace::Progressive,
             top_field_first: f.interlace == fc::Interlace::TopFieldFirst,
-            data: FrameData::Cpu(Planes(vec![u16_plane(&f.y, f.width as usize), u16_plane(&f.cb, cw), u16_plane(&f.cr, cw)])),
+            data: FrameData::Cpu(Planes(vec![
+                u16_plane(&f.y, f.width as usize, f.bit_depth),
+                u16_plane(&f.cb, cw, f.bit_depth),
+                u16_plane(&f.cr, cw, f.bit_depth),
+            ])),
         }));
         Ok(())
     }

@@ -15,6 +15,8 @@ ketkino-format = { path = "../ketkino-format" }
 filmcraft-h264 = { workspace = true }
 filmcraft-hevc = { workspace = true }
 filmcraft-prores = { workspace = true }
+filmcraft-dnx = { workspace = true }
+filmcraft-mpeg2v = { workspace = true }
 
 [dev-dependencies]
 ketkino-testkit = { path = "../ketkino-testkit" }

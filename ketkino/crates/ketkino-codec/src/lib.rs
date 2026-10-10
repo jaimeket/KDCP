@@ -3,8 +3,10 @@
 //! [`open_decoder`] picks a decoder for a stream. Hardware decoders will be tried first once
 //! `ketkino-hw` exists (K2); today everything is software.
 
+mod dnx;
 mod h264;
 mod hevc;
+mod mpeg2;
 mod pcm;
 mod prores;
 
@@ -37,8 +39,19 @@ pub fn open_decoder(stream: &StreamInfo) -> Result<Box<dyn Decoder>> {
         CodecId::H264 => Ok(Box::new(h264::H264Decoder::new(stream)?)),
         CodecId::Hevc => Ok(Box::new(hevc::HevcDecoder::new(stream)?)),
         CodecId::ProRes => Ok(Box::new(prores::ProResDecoder::new(stream)?)),
+        CodecId::Dnxhd => Ok(Box::new(dnx::DnxDecoder::new(stream)?)),
+        CodecId::Mpeg2Video | CodecId::Mpeg1Video => Ok(Box::new(mpeg2::Mpeg2Decoder::new(stream)?)),
         CodecId::Pcm { .. } => Ok(Box::new(pcm::PcmDecoder::new(stream)?)),
         other => Err(Error::unsupported(format!("no decoder for {}", other.name()))),
+    }
+}
+
+/// Samples held as `u16` to Ketkino's byte layout: 8-bit as bytes, deeper as 16-bit little endian.
+pub(crate) fn u16_plane(samples: &[u16], width: usize, depth: u8) -> ketkino_core::Plane {
+    if depth <= 8 {
+        ketkino_core::Plane { data: samples.iter().map(|&s| s as u8).collect(), stride: width }
+    } else {
+        ketkino_core::Plane { data: samples.iter().flat_map(|s| s.to_le_bytes()).collect(), stride: width * 2 }
     }
 }
 

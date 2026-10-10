@@ -426,8 +426,10 @@ dependencies = [
 name = "ketkino-codec"
 version = "0.1.0"
 dependencies = [
+ "filmcraft-dnx",
  "filmcraft-h264",
  "filmcraft-hevc",
+ "filmcraft-mpeg2v",
  "filmcraft-prores",
  "ketkino-core",
  "ketkino-format",
@@ -446,10 +448,14 @@ dependencies = [
 name = "ketkino-format"
 version = "0.1.0"
 dependencies = [
+ "filmcraft-ac3",
  "filmcraft-h264",
  "filmcraft-hevc",
  "filmcraft-isobmff",
  "filmcraft-matroska",
+ "filmcraft-mpeg2v",
+ "filmcraft-mpegts",
+ "filmcraft-mxf",
  "ketkino-core",
  "ketkino-testkit",
  "serde_json",

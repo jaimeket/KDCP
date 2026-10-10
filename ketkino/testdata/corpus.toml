@@ -163,3 +163,9 @@ bytes = 700000
 name = "gen/h264_aac.mkv"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=4", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=4", "-c:v", "libx264", "-crf", "22", "-g", "24", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"]
+
+# Transport stream with H.264 (B-frames), AAC (ADTS) and AC-3.
+[[file]]
+name = "gen/h264_aac_ac3.ts"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000:duration=3", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=48000:duration=3", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-g", "25", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a:0", "aac", "-c:a:1", "ac3"]

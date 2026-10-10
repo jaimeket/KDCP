@@ -2,7 +2,7 @@
 
 use ketkino_codec::{Frame, open_decoder};
 use ketkino_core::{FileSource, StreamKind};
-use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawvideo, psnr_u16, require_tool};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, ffmpeg_rawvideo, psnr_u8, psnr_u16, require_tool};
 use std::sync::Arc;
 
 /// Decodes the first video stream to rawvideo bytes (frames in display order) and counts them.
@@ -135,4 +135,34 @@ fn wav_pcm24_5_1_is_bit_exact() {
 #[test]
 fn mkv_h264_with_b_frames_is_bit_exact() {
     expect_bit_exact("gen/h264_aac.mkv", "yuv420p");
+}
+
+/// DNxHR HQ is 8-bit 4:2:2; both decoders implement the same integer IDCT, so it should match.
+#[test]
+fn mxf_dnxhr_hq_matches() {
+    require_tool!(Tool::Ffmpeg);
+    let name = "gen/dnxhr_hq_1080p.mxf";
+    let Some((ours, _)) = decode_video(name) else { return };
+    let theirs = ffmpeg_rawvideo(&corpus_dir().join(name), "yuv422p", None).unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    let db = psnr_u8(&ours, &theirs);
+    eprintln!("dnxhr_hq PSNR vs ffmpeg: {db:.1} dB");
+    assert!(db >= 50.0, "PSNR {db:.1} dB");
+}
+
+#[test]
+fn mpeg2_interlaced_in_ts_matches() {
+    require_tool!(Tool::Ffmpeg);
+    let name = "gen/mpeg2_1080i.ts";
+    let Some((ours, frames)) = decode_video(name) else { return };
+    let theirs = ffmpeg_rawvideo(&corpus_dir().join(name), "yuv420p", None).unwrap();
+    assert_eq!(ours.len(), theirs.len(), "{frames} frames");
+    let db = psnr_u8(&ours, &theirs);
+    eprintln!("mpeg2 PSNR vs ffmpeg: {db:.1} dB");
+    assert!(db >= 50.0, "PSNR {db:.1} dB");
+}
+
+#[test]
+fn ts_h264_with_b_frames_is_bit_exact() {
+    expect_bit_exact("gen/h264_aac_ac3.ts", "yuv420p");
 }
