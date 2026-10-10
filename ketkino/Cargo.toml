@@ -34,6 +34,11 @@ filmcraft-ac3 = { path = "vendor/filmcraft-ac3" }
 filmcraft-h264enc = { path = "vendor/filmcraft-h264enc" }
 filmcraft-testkit = { path = "vendor/filmcraft-testkit" }
 
+# gpu (same wgpu as KDCP)
+wgpu = "30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+
 # foundation
 thiserror = "2"
 serde = { version = "1", features = ["derive", "rc"] }

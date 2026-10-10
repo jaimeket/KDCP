@@ -1,4 +1,4 @@
-//! `cargo run --release -p ketkino-scale --example bench`: conversion speed on 4K frames.
+//! `cargo run --release -p ketkino-scale --example scale_bench`: conversion speed on 4K frames.
 
 use ketkino_core::{ColourInfo, PixelFormat, VideoFrame};
 use ketkino_scale::{ConvertOptions, Filter, convert};

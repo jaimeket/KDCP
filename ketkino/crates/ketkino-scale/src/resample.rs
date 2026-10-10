@@ -64,13 +64,17 @@ impl Filter {
 
 /// For each output sample, `n` weights starting at source index `first`. All indices are in range
 /// (weights that fell outside the source are folded into the edge samples).
-struct Taps {
-    n: usize,
-    first: Vec<u32>,
-    weights: Vec<f32>,
+pub struct Taps {
+    /// Weights per output sample.
+    pub n: usize,
+    /// First source index per output sample.
+    pub first: Vec<u32>,
+    /// `n` weights per output sample, flattened.
+    pub weights: Vec<f32>,
 }
 
-fn taps(src: usize, dst: usize, filter: Filter) -> Taps {
+/// The filter taps for resampling `src` samples to `dst` along one axis.
+pub fn taps(src: usize, dst: usize, filter: Filter) -> Taps {
     let scale = src as f64 / dst as f64;
     // Downscaling stretches the filter so every source sample contributes.
     let stretch = scale.max(1.0);

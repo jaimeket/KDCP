@@ -112,19 +112,41 @@ enum Mode {
     },
 }
 
-/// YUV to RGB constants. Outputs come out in `0..=1`; the writer scales them to the target depth.
-#[derive(Clone, Copy)]
-struct Coeffs {
-    y_off: f32,
-    y_scale: f32,
-    c_off: f32,
-    c_scale: f32,
-    rv: f32,
-    gu: f32,
-    gv: f32,
-    bu: f32,
+/// YUV to RGB constants: with `y = (Y - y_off) * y_scale` and `u = (U - c_off) * c_scale` (and `v`
+/// likewise), `R = y + rv*v`, `G = y - gu*u - gv*v`, `B = y + bu*u`, each in `0..=1`.
+#[derive(Clone, Copy, Debug)]
+pub struct Coeffs {
+    pub y_off: f32,
+    pub y_scale: f32,
+    pub c_off: f32,
+    pub c_scale: f32,
+    pub rv: f32,
+    pub gu: f32,
+    pub gv: f32,
+    pub bu: f32,
     /// Matrix is identity: planes are G, B, R.
-    identity: bool,
+    pub identity: bool,
+}
+
+/// The constants for converting `frame` with `opts`: the matrix and range come from the options,
+/// else the frame; when the frame doesn't say, BT.2020 primaries pick BT.2020, a height of 720 or
+/// more picks BT.709 and anything smaller BT.601; the range defaults to limited.
+pub fn yuv_coeffs(frame: &VideoFrame, opts: &ConvertOptions) -> Coeffs {
+    let matrix = opts.matrix.unwrap_or(frame.colour.matrix);
+    let matrix = if matrix != ColourMatrix::Unspecified {
+        matrix
+    } else if frame.colour.primaries == ColourPrimaries::Bt2020 {
+        ColourMatrix::Bt2020Ncl
+    } else if frame.height >= 720 {
+        ColourMatrix::Bt709
+    } else {
+        ColourMatrix::Bt601
+    };
+    let range = match opts.range.unwrap_or(frame.colour.range) {
+        ColourRange::Unspecified => ColourRange::Limited,
+        r => r,
+    };
+    coeffs(matrix, range, frame.format.bit_depth() as u32)
 }
 
 fn coeffs(matrix: ColourMatrix, range: ColourRange, depth: u32) -> Coeffs {
@@ -236,21 +258,6 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
             (chans, Mode::Rgb { in_max: if wide { 65535.0 } else { 255.0 } }, false, false)
         }
         _ if fmt.is_yuv() || matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) => {
-            let depth = fmt.bit_depth() as u32;
-            let matrix = opts.matrix.unwrap_or(src.colour.matrix);
-            let matrix = if matrix != ColourMatrix::Unspecified {
-                matrix
-            } else if src.colour.primaries == ColourPrimaries::Bt2020 {
-                ColourMatrix::Bt2020Ncl
-            } else if h >= 720 {
-                ColourMatrix::Bt709
-            } else {
-                ColourMatrix::Bt601
-            };
-            let range = match opts.range.unwrap_or(src.colour.range) {
-                ColourRange::Unspecified => ColourRange::Limited,
-                r => r,
-            };
             let (sx, sy) = fmt.chroma_shift();
             let (cw, ch) = if fmt.is_yuv() { fmt.plane_size(1, src.width, src.height) } else { (0, 0) };
             let (cw, ch) = (cw as usize, ch as usize);
@@ -270,7 +277,7 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
                     })
                     .collect(),
             };
-            (chans, Mode::Yuv(coeffs(matrix, range, depth)), sx == 1, sy == 1)
+            (chans, Mode::Yuv(yuv_coeffs(src, opts)), sx == 1, sy == 1)
         }
         other => return Err(Error::unsupported(format!("converting from {other:?}"))),
     };
@@ -316,7 +323,7 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
             }
             // To 0..peak.
             match &mode {
-                Mode::Yuv(k) if k.identity => {
+                Mode::Yuv(k) if k.identity && chans.len() > 1 => {
                     // Planes are G, B, R.
                     let (ys, yo) = (k.y_scale * peak, k.y_off);
                     for i in 0..dw {

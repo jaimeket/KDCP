@@ -1,0 +1,21 @@
+[package]
+name = "ketkino-gpu"
+description = "Ketkino on the GPU: YUV to RGB conversion and scaling with wgpu compute (Metal on macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ketkino-core = { path = "../ketkino-core" }
+ketkino-scale = { path = "../ketkino-scale" }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+bytemuck = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+ketkino-testkit = { path = "../ketkino-testkit" }

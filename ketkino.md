@@ -357,15 +357,15 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - fuzzing for one hour per demuxer finds nothing.
 
 ### Phase K2 — Apple Silicon hardware decode and GPU conversion (≈1–2 weeks)
-- [ ] `ketkino-hw`: VideoToolbox decode sessions for H.264, HEVC (8/10-bit, 4:2:2 where the chip
+- [~] `ketkino-hw`: *(H.264/HEVC 8- and 10-bit 4:2:0 done and bit-exact; 4:2:2, ProRes and AV1 not tried; CPU-copy output only)* VideoToolbox decode sessions for H.264, HEVC (8/10-bit, 4:2:2 where the chip
       allows), ProRes (Pro/Max chips) and AV1 (M3+), with capability probing per chip and clean
       fallback to software.
-- [ ] **Zero-copy:** decoded `CVPixelBuffer` → `IOSurface` → Metal texture → wgpu texture, with
+- [ ] **Zero-copy:** *(not started; see the 2026-10-10 K2 log entry for why it matters)* decoded `CVPixelBuffer` → `IOSurface` → Metal texture → wgpu texture, with
       no CPU copy on the way to the GPU. Lifetimes are held by the frame, and the buffer pool
       size is bounded.
-- [ ] `ketkino-gpu`: WGSL compute for YUV → RGB, scaling and colour transforms. Must match
+- [~] `ketkino-gpu`: *(YUV to RGB done and within one code value of the CPU; scaling not started; kernel 6-8 ms at 4K, target 3)* WGSL compute for YUV → RGB, scaling and colour transforms. Must match
       `ketkino-scale` within 1 code value (16-bit) on test patterns.
-- [ ] Hardware/software selection logic, a forcing switch, and a log line saying which path ran.
+- [x] Hardware/software selection logic, a forcing switch, and a log line saying which path ran.
 - **Acceptance:** the §6 decode targets are met for H.264/HEVC (hardware) and ProRes (software on
   the base M1); there are no leaks in a 30-minute playback; decode stays correct when hardware is
   forced off.
@@ -553,3 +553,37 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   because it converts whole planes to f32 first; fusing the passes is a known cleanup. These are
   the CPU reference numbers for K2: the GPU path must beat them and match within one 16-bit code
   value.
+- 2026-10-10 — **K2 started: hardware decode and GPU conversion.**
+  **`ketkino-hw`** (the only crate with `unsafe`; every block has a `// SAFETY:` comment, and clippy
+  denies undocumented ones): VideoToolbox sessions adapted from FilmCraft's `platform` crate. The
+  pixel format is requested from the `avcC`/`hvcC` (8 or 10 bit, 4:2:0 or 4:2:2); without a request
+  VideoToolbox picks a packed `p420` layout we can't read. Output is copied to CPU frames as `Nv12`
+  or `P010` (new `Nv16`/`P210` formats added to core and `ketkino-scale`). VideoToolbox emits in
+  decode order whatever the flags say, so frames are re-ordered: exactly, using decode times when
+  the container has them (a later packet can't be presented before the latest decode time), else
+  with a depth of 4 or the deepest jump seen. `ketkino-codec` now tries hardware first
+  (`HwPolicy::Auto`, `KETKINO_HW=0` to turn off, `Required` to insist); if the hardware fails
+  before its first picture, the packets so far are replayed into the software decoder.
+  Raw Annex B streams (no timestamps) always use software. **Correctness:** hardware output is
+  byte-identical to the software decoders on H.264 (MP4, MKV with B-frames and no decode times,
+  VFR), HEVC 8-bit and HEVC Main10. **Speed, `ketkino decode`, M1:** H.264 1080p 699 fps hardware
+  vs 273 software (2.6x); HEVC 1080p 737 vs 236 (3.1x); HEVC 2160p Main10 181 vs 70 (2.6x, clears
+  the 120 fps target); H.264 2160p 54 vs 34, but that clip is 215 Mbit/s of noise (the hardware
+  decoder is bitrate-bound there; real 4K footage at 50-100 Mbit/s hasn't been measured yet).
+  The M1 declines H.264 4:2:2 10-bit, as expected.
+  **`ketkino-gpu`:** wgpu compute (the same wgpu 30 as KDCP) converts YUV to RGB, one invocation
+  per pixel pair, mirroring the CPU maths. **Correctness:** against `ketkino-scale` on noise frames
+  of 12 formats (planar, NV12, P010, NV16, P210, grey) x 4 colour setups x both chroma sitings x 4
+  sizes (including 1x1 and odd widths) x 3 outputs, the worst difference is **1 code value**.
+  **Speed, M1, 2160p to RGB48, measured not assumed:** CPU (8 cores) 11.5 ms; GPU as a drop-in
+  (CPU upload, compute, CPU readback) **21 ms, slower**: upload 3 ms + compute 6-8 ms + readback
+  7-10 ms. This is the same lesson as GPUa.md's Tier-1 spike: the GPU only wins when data stays on
+  it. So the picture changes in one place: **Editor preview and anything that ends on a screen**
+  (hardware decode, then GPU convert and scale, then a texture, with no CPU copy), not the DCP
+  encoder (J2K consumes CPU RGB and stays CPU-bound). The compute kernel itself is also slower
+  than the 3 ms target; the next step there is processing 2x2 blocks so chroma fetches are shared
+  (3 per pixel instead of up to 8).
+  **Next for K2:** (1) GPU scaling and a texture-output path with no readback; (2) zero-copy
+  IOSurface to Metal to wgpu import (needs `wgpu::hal` and `unsafe`, kept in `ketkino-hw` behind
+  a feature); (3) the kernel optimisation; (4) a 30-minute leak run; (5) 4:2:2 and ProRes
+  hardware paths on chips that have them (this M1 has none).

@@ -6,5 +6,5 @@
 mod convert;
 mod resample;
 
-pub use convert::{ChromaSiting, ConvertOptions, convert};
-pub use resample::{Filter, resize_plane};
+pub use convert::{ChromaSiting, Coeffs, ConvertOptions, convert, yuv_coeffs};
+pub use resample::{Filter, Taps, resize_plane, taps};
