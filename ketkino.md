@@ -492,8 +492,7 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   ProRes HQ 1080p 214 (prores_ks HQ 406), DNxHR HQ 1080p 178, DNxHR SQ 2160p 55, MPEG-2 1080i 734,
   VP9 1080p 191 / 2160p 54, AV1 1080p 70-137 (1 thread 42-51; better than the ~4 fps the §2.1 table
   quotes, which looks stale). **Reading:** FilmCraft is behind FFmpeg on H.264 (384 vs 451), HEVC
-  (221 vs 408), DNxHR (178 vs 774) and VP9 (191 vs 455); it's ahead of FFmpeg's prores_ks only in
-  ProRes decode speed against the §6 target (214 vs ≥120). The §6 targets for H.264 (≥400) and
-  HEVC aren't met yet; not changed, as the two sets aren't measured the same way. Not yet done: a
+  (221 vs 408), DNxHR (178 vs 774) and VP9 (191 vs 455); ProRes is the exception: FilmCraft's 214 fps clears the §6 target (≥120) and beats FFmpeg's 167 on this clip. The §6 targets for software H.264 (≥400) and
+  HEVC aren't met yet; they're unchanged, as the two sets aren't measured the same way. Not yet done: a
   like-for-like FilmCraft column in `cargo xtask bench` (needs the K1 demuxers), more corpus
   entries (HEVC/AV1/VP9 conformance, ProRes samples, Blender clips) and a longer 4K clip.
