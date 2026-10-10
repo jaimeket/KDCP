@@ -326,11 +326,12 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 ## 9. Phased roadmap
 
 ### Phase K0 — Bootstrap, baseline, decisions (≈2 days)
-- [ ] `ketkino/` workspace: MIT licence, `ATTRIBUTION.md`, lints (`unsafe_code = "deny"`, only
+- [~] `ketkino/` workspace: MIT licence, `ATTRIBUTION.md`, lints (`unsafe_code = "deny"`, only
       `ketkino-hw` allows it per module), CI script, and `xtask` with `bench` and `fetch-corpus`.
-- [ ] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
+      *(Done except the CI script; `xtask bench` and `fetch-corpus` are stubs.)*
+- [x] Vendor the first batch of FilmCraft crates (§5.3) at a pinned commit. They must build and
       their own tests must pass inside our workspace.
-- [ ] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
+- [x] `ketkino-core` types (§5.2) and `ketkino-testkit` with the oracle runners.
 - [ ] Corpus manifest (about 40 files to start) and `fetch-corpus`.
 - [ ] **Baseline:** time FFmpeg (as KDCP uses it) and FilmCraft's decoders on the corpus. Record
       fps per codec and resolution in the log; these replace any guessed targets in §6.
@@ -467,3 +468,15 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 ## 12. Progress log
 - 2026-10-10 — Plan written. FilmCraft cloned at `7b6c134` and surveyed: codec and container crates
   exist and are clean-room MIT/Apache. Gaps noted in §2.1. No Ketkino code yet.
+- 2026-10-10 — **K0 started (not finished).** Created the `ketkino/` workspace (MIT, `rustfmt.toml`,
+  `.cargo` xtask alias). Vendored 20 FilmCraft crates plus its testkit at `7b6c134` into
+  `vendor/filmcraft-*` (bitstream, frame, color, time, isobmff, matroska, mxf, mpegts, ogg, h264,
+  hevc, av1, vp9, prores, dnx, mpeg2v, aac, opus, ac3, h264enc); `apv`, `codecs`, `media` are left out
+  for now. Only one edit to vendored code (marked `// ketkino:`): the testkit's workspace-layout test
+  looked for `crates/testkit`. Added `ketkino-core` (rational time, packets, frames, pixel/sample
+  formats, colour metadata, `ByteSource`) and `ketkino-testkit` (ffmpeg/ffprobe/mediainfo oracle
+  lookup, PSNR, ffprobe JSON, raw decode). `cargo fmt`, `cargo clippy --workspace --all-targets -- -D
+  warnings` and `cargo test --workspace` are clean (with Homebrew ffmpeg as the oracle, no skips;
+  `KETKINO_<TOOL>` env vars or PATH/Homebrew lookup). **Still to do for K0:** the corpus manifest and
+  `fetch-corpus`, `xtask bench`, the baseline fps table (FFmpeg vs FilmCraft decoders), and a CI
+  script. K0's acceptance isn't met until the baseline is in this log.
