@@ -2977,6 +2977,7 @@ dependencies = [
  "ketkino-codec",
  "ketkino-core",
  "ketkino-format",
+ "ketkino-gpu",
  "ketkino-scale",
  "log",
  "tempfile",
@@ -3229,6 +3230,20 @@ dependencies = [
  "filmcraft-opus",
  "image",
  "ketkino-core",
+]
+
+[[package]]
+name = "ketkino-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "ketkino-core",
+ "ketkino-hw",
+ "ketkino-scale",
+ "libc",
+ "log",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

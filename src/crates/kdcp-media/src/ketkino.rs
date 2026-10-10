@@ -8,11 +8,11 @@ use kdcp_image::Rgb16Image;
 use ketkino_codec::{DecoderOptions, Frame, HwPolicy, MediaReader};
 use ketkino_core::{AudioFrame, ColourMatrix, ColourRange, PixelFormat, SampleFormat, StreamKind, Timestamp};
 use ketkino_format::{ContainerKind, StreamInfo};
-use ketkino_scale::{ChromaSiting, ConvertOptions};
+use ketkino_scale::{ChromaSiting, ConvertOptions, Filter};
 
 use crate::{
-    AudioBlock, AudioStreamInfo, Error, MediaBackend, MediaInfo, MediaSource, Result, StreamSelection,
-    VideoFrame, VideoInfo,
+    AudioBlock, AudioStreamInfo, Error, FitRequest, MediaBackend, MediaInfo, MediaSource, Result,
+    StreamSelection, VideoFrame, VideoInfo,
 };
 
 /// Where chroma sits when converting to RGB. FFmpeg's swscale (what DCPs were made with until
@@ -23,6 +23,23 @@ fn chroma_siting() -> ChromaSiting {
         Ok("left") => ChromaSiting::Left,
         _ => ChromaSiting::Centre,
     }
+}
+
+/// The GPU converter, made on first use. `KDCP_GPU=0` turns the GPU path off.
+fn gpu() -> Option<&'static ketkino_gpu::GpuConverter> {
+    static GPU: std::sync::OnceLock<Option<ketkino_gpu::GpuConverter>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        if std::env::var("KDCP_GPU").as_deref() == Ok("0") {
+            return None;
+        }
+        let g = ketkino_gpu::GpuConverter::new();
+        match &g {
+            Some(g) => log::info!("Ketkino GPU conversion on {}", g.adapter_name),
+            None => log::info!("Ketkino: no GPU adapter, converting on the CPU"),
+        }
+        g
+    })
+    .as_ref()
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -139,7 +156,8 @@ impl KetkinoSource {
             wanted.push(s.index);
             s.index
         });
-        let opts = DecoderOptions { hw: HwPolicy::Auto, gpu_surfaces: false };
+        // Hardware-decoded frames stay on the GPU and are converted there; software-decoded ones are CPU frames.
+        let opts = DecoderOptions { hw: HwPolicy::Auto, gpu_surfaces: gpu().is_some() };
         let mut reader = MediaReader::new(demux, &wanted, opts).map_err(|e| open_err(e.to_string()))?;
         reader.lenient = true;
 
@@ -162,6 +180,32 @@ impl KetkinoSource {
         let primed_video = prime(video.as_ref().map(|v| v.stream))?;
         let primed_audio = prime(audio)?;
         Ok(KetkinoSource { info, reader, video, audio, discard_before: None, convert, primed_video, primed_audio })
+    }
+}
+
+impl KetkinoSource {
+    /// Converts on the GPU when the frame is a hardware surface, else on the CPU.
+    fn to_rgb(&self, f: &ketkino_core::VideoFrame, opts: &ConvertOptions) -> Result<ketkino_core::VideoFrame> {
+        let on_gpu = matches!(f.data, ketkino_core::FrameData::Surface(_));
+        let r = match (on_gpu, gpu()) {
+            (true, Some(g)) => g.convert(f, opts),
+            (true, None) => f.to_cpu().and_then(|c| ketkino_scale::convert(&c, opts)),
+            (false, _) => ketkino_scale::convert(f, opts),
+        };
+        r.map_err(|e| Error::Decode(format!("colour conversion: {e}")))
+    }
+
+    fn rgb16(&self, f: &ketkino_core::VideoFrame, opts: &ConvertOptions) -> Result<Rgb16Image> {
+        let rgb = self.to_rgb(f, opts)?;
+        let planes = rgb.cpu_planes().ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
+        let (w, h) = (rgb.width as usize, rgb.height as usize);
+        let plane = &planes.0[0];
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
+            data.extend(row.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+        }
+        Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))
     }
 }
 
@@ -203,16 +247,52 @@ impl MediaSource for KetkinoSource {
             if self.discard_before.is_some_and(|d| t < d) {
                 continue;
             }
-            let rgb = ketkino_scale::convert(&f, &self.convert).map_err(|e| Error::Decode(format!("colour conversion: {e}")))?;
-            let planes = rgb.cpu_planes().ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
-            let (w, h) = (rgb.width as usize, rgb.height as usize);
-            let plane = &planes.0[0];
-            let mut data = Vec::with_capacity(w * h * 3);
-            for y in 0..h {
-                let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
-                data.extend(row.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
+            let image = self.rgb16(&f, &self.convert)?;
+            return Ok(Some(VideoFrame { image, time_seconds: t }));
+        }
+    }
+
+    fn skip_video(&mut self) -> Result<bool> {
+        let Some(lane) = &self.video else { return Ok(false) };
+        let stream = lane.stream;
+        loop {
+            let next = match self.primed_video.take() {
+                Some(f) => Some(f),
+                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+            };
+            match next {
+                None => return Ok(false),
+                Some(Frame::Video(f)) => {
+                    // Frames before a seek target don't count (the same rule as `next_video`).
+                    if self.discard_before.is_some_and(|d| f.pts.map_or(0.0, seconds) < d) {
+                        continue;
+                    }
+                    return Ok(true);
+                }
+                Some(_) => {}
             }
-            let image = Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))?;
+        }
+    }
+
+    fn next_video_fitted(&mut self, req: FitRequest) -> Result<Option<VideoFrame>> {
+        let Some(lane) = &self.video else { return Ok(None) };
+        let stream = lane.stream;
+        loop {
+            let next = match self.primed_video.take() {
+                Some(f) => Some(f),
+                None => self.reader.next_frame(stream).map_err(|e| Error::Decode(e.to_string()))?,
+            };
+            let Some(frame) = next else { return Ok(None) };
+            let Frame::Video(f) = frame else { continue };
+            let t = f.pts.map_or(0.0, seconds);
+            if self.discard_before.is_some_and(|d| t < d) {
+                continue;
+            }
+            let (x, y, w, h) = req.region;
+            // Bilinear stretches over the source samples it covers (so it averages when scaling
+            // down a lot), which is what a preview wants.
+            let opts = ConvertOptions { crop: Some((x, y, w, h)), size: Some(req.size), filter: Filter::Bilinear, ..self.convert.clone() };
+            let image = self.rgb16(&f, &opts)?;
             return Ok(Some(VideoFrame { image, time_seconds: t }));
         }
     }

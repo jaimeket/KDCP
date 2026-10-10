@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use kdcp_image::RgbF32Image;
-use kdcp_image::place::{prepare_frame, prepare_frame_preview};
+use kdcp_image::place::{finish_preview, plan_preview, prepare_frame, prepare_frame_preview};
+use kdcp_media::FitRequest;
 use kdcp_project::Film;
 use kdcp_project::playlist::Playlist;
 
@@ -106,13 +107,35 @@ impl Previewer {
                         e.insert(Reader::open(&self.film, piece, self.max_width.is_some())?)
                     }
                 };
-                let img = reader.frame(frame)?;
                 let (settings, _) =
                     frame_settings(c, container).ok_or_else(|| anyhow::anyhow!("not examined"))?;
-                let mut rgb = if scaled {
-                    prepare_frame_preview(&img, &settings)?
-                } else {
-                    prepare_frame(&img, &settings)?
+                let size = c
+                    .examined
+                    .as_ref()
+                    .and_then(|e| e.video.as_ref())
+                    .map(|v| (v.width, v.height));
+                let mut rgb = match (scaled, size) {
+                    // Previews: the decoder cuts out the crop and scales it straight to the
+                    // size it is shown at, so no full-size RGB image is made.
+                    (true, Some((w, h))) => {
+                        let plan = plan_preview(w, h, &settings)?;
+                        let img = reader.fitted(
+                            frame,
+                            FitRequest {
+                                region: plan.region,
+                                size: plan.scaled,
+                            },
+                        )?;
+                        finish_preview(&img, &plan)
+                    }
+                    _ => {
+                        let img = reader.frame(frame)?;
+                        if scaled {
+                            prepare_frame_preview(&img, &settings)?
+                        } else {
+                            prepare_frame(&img, &settings)?
+                        }
+                    }
                 };
                 let used = c
                     .examined

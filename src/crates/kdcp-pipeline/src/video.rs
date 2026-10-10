@@ -18,7 +18,7 @@ use kdcp_image::fit::FitParams;
 use kdcp_image::place::{FrameSettings, prepare_frame};
 use kdcp_image::{Rgb16Image, Xyz12Image};
 use kdcp_j2k::{J2kEncoder, J2kParams};
-use kdcp_media::{ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
+use kdcp_media::{FitRequest, ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
 use kdcp_mxf::{ContentKey, Essence, PictureInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film};
@@ -214,6 +214,8 @@ pub(crate) enum Reader {
         /// Index of the frame the next `next_video` returns.
         pos: u64,
         last: Option<Arc<Rgb16Image>>,
+        /// The last frame made by [`Reader::fitted`], with what it was made for.
+        last_fit: Option<(FitRequest, Arc<Rgb16Image>)>,
     },
 }
 
@@ -249,6 +251,7 @@ impl Reader {
             fps: rate.to_f64(),
             pos: 0,
             last: None,
+            last_fit: None,
         })
     }
 
@@ -259,6 +262,7 @@ impl Reader {
             fps,
             pos,
             last,
+            ..
         } = self
         else {
             let Reader::Still(img) = self else {
@@ -286,6 +290,51 @@ impl Reader {
             *pos += 1;
         }
         Ok(last.clone().expect("decoded at least one frame"))
+    }
+
+    /// Content frame `n` with `req.region` cut out and scaled to `req.size` (for previews): the
+    /// decoder scales while converting where it can, so no full-size RGB image is made.
+    pub(crate) fn fitted(&mut self, n: u64, req: FitRequest) -> anyhow::Result<Arc<Rgb16Image>> {
+        let Reader::Stream {
+            src,
+            fps,
+            pos,
+            last_fit,
+            ..
+        } = self
+        else {
+            let Reader::Still(img) = self else {
+                unreachable!()
+            };
+            let scaled =
+                kdcp_image::resize::resize_u16_region(img, req.region, req.size.0, req.size.1)?;
+            return Ok(Arc::new(scaled));
+        };
+        if let Some((r, l)) = last_fit
+            && *r == req
+            && n + 1 == *pos
+        {
+            return Ok(l.clone());
+        }
+        if n < *pos || n > *pos + 48 {
+            src.seek(n as f64 / *fps)?;
+            *pos = n;
+        }
+        // Frames before `n` are only decoded.
+        while *pos < n {
+            if !src.skip_video()? {
+                break;
+            }
+            *pos += 1;
+        }
+        match src.next_video_fitted(req)? {
+            Some(f) => *last_fit = Some((req, Arc::new(f.image))),
+            // Shorter than the container said: hold the last frame.
+            None if last_fit.as_ref().is_some_and(|(r, _)| *r == req) => {}
+            None => return Err(anyhow!("no video frame {n}")),
+        }
+        *pos = n + 1;
+        Ok(last_fit.as_ref().map(|(_, i)| i.clone()).expect("decoded a frame"))
     }
 }
 

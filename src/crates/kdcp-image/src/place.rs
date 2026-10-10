@@ -48,31 +48,51 @@ pub fn prepare_frame(src: &Rgb16Image, settings: &FrameSettings) -> Result<RgbF3
     Ok(place(&scaled, &placement))
 }
 
-/// A faster [`prepare_frame`] for previews: the crop is a view (no copy), the resize works on
-/// the 16-bit samples with a bilinear filter (no full-size float image), and only the small
-/// result is converted to floats. Same geometry as [`prepare_frame`], slightly softer pixels.
-pub fn prepare_frame_preview(src: &Rgb16Image, settings: &FrameSettings) -> Result<RgbF32Image> {
+/// What a preview frame needs from the source: the part of it to use and the size to scale that
+/// part to, then where the scaled image lands in the container.
+#[derive(Clone, Debug)]
+pub struct PreviewPlan {
+    /// `(left, top, width, height)` of the source to use (after the crop).
+    pub region: (u32, u32, u32, u32),
+    /// Size to scale `region` to.
+    pub scaled: (u32, u32),
+    placement: Placement,
+}
+
+/// The geometry of [`prepare_frame_preview`] for a `src_width` x `src_height` source, without
+/// touching pixels, so a decoder can produce the scaled region directly.
+pub fn plan_preview(src_width: u32, src_height: u32, settings: &FrameSettings) -> Result<PreviewPlan> {
     let crop = settings.crop;
-    let (cw, ch) = crop
-        .apply(src.width(), src.height())
-        .ok_or(crate::Error::EmptyCrop {
-            width: src.width(),
-            height: src.height(),
-            crop,
-        })?;
+    let (cw, ch) = crop.apply(src_width, src_height).ok_or(crate::Error::EmptyCrop {
+        width: src_width,
+        height: src_height,
+        crop,
+    })?;
     let params = FitParams {
         source_width: cw,
         source_height: ch,
         ..settings.fit
     };
     let placement = compute_placement(&params);
-    let scaled = crate::resize::resize_u16_region(
-        src,
-        (crop.left, crop.top, cw, ch),
-        placement.scaled_width,
-        placement.scaled_height,
-    )?;
-    Ok(place(&scaled.to_f32(), &placement))
+    Ok(PreviewPlan {
+        region: (crop.left, crop.top, cw, ch),
+        scaled: (placement.scaled_width, placement.scaled_height),
+        placement,
+    })
+}
+
+/// Puts a source region already scaled to `plan.scaled` into the container-sized image.
+pub fn finish_preview(scaled: &Rgb16Image, plan: &PreviewPlan) -> RgbF32Image {
+    place(&scaled.to_f32(), &plan.placement)
+}
+
+/// A faster [`prepare_frame`] for previews: the crop is a view (no copy), the resize works on
+/// the 16-bit samples with a bilinear filter (no full-size float image), and only the small
+/// result is converted to floats. Same geometry as [`prepare_frame`], slightly softer pixels.
+pub fn prepare_frame_preview(src: &Rgb16Image, settings: &FrameSettings) -> Result<RgbF32Image> {
+    let plan = plan_preview(src.width(), src.height(), settings)?;
+    let scaled = crate::resize::resize_u16_region(src, plan.region, plan.scaled.0, plan.scaled.1)?;
+    Ok(finish_preview(&scaled, &plan))
 }
 
 /// [`prepare_frame`] followed by conversion to 12-bit X'Y'Z', ready for JPEG2000.

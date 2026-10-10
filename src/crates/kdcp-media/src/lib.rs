@@ -117,6 +117,33 @@ pub trait MediaSource: Send {
 
     /// The next block of audio, or `None` at the end.
     fn next_audio(&mut self) -> Result<Option<AudioBlock>>;
+
+    /// Decodes the next video frame without converting it; false at the end. Cheaper than
+    /// [`next_video`](Self::next_video) for frames that will not be looked at.
+    fn skip_video(&mut self) -> Result<bool> {
+        Ok(self.next_video()?.is_some())
+    }
+
+    /// The next video frame with `req.region` cut out and scaled to `req.size`: what a preview
+    /// needs. Decoders that can scale while converting (Ketkino, on the GPU where there is one)
+    /// skip making the full-size RGB image; the default makes it and resizes.
+    fn next_video_fitted(&mut self, req: FitRequest) -> Result<Option<VideoFrame>> {
+        let Some(f) = self.next_video()? else { return Ok(None) };
+        let image = kdcp_image::resize::resize_u16_region(&f.image, req.region, req.size.0, req.size.1)
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(Some(VideoFrame {
+            image,
+            time_seconds: f.time_seconds,
+        }))
+    }
+}
+
+/// A part of the source picture, and the size to scale it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FitRequest {
+    /// `(left, top, width, height)` in source pixels.
+    pub region: (u32, u32, u32, u32),
+    pub size: (u32, u32),
 }
 
 pub trait MediaBackend: Send + Sync {
