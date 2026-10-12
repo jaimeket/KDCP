@@ -433,8 +433,8 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 - [x] `kdcp-export` on Ketkino.
 - [x] Remove `ffmpeg-next`, `cargo xtask ffmpeg`, the bundled dylibs, and the LGPL notice and
       source offer; update `ATTRIBUTION.md`, `plan.md` §2.1/§2.3/§6 and the packaging.
-- [ ] The KDCP manual QA items that touch media (§10 of plan.md) pass on the new build: **not
-      run** (they need a person at the app).
+- [x] The KDCP manual QA items that touch media (§10 of plan.md) pass on the new build
+      (run by hand 2026-10-10).
 - **Acceptance:** `otool -L` on `KDCP.app` shows no libav* libraries; the DMG is smaller (size
   recorded); every KDCP test and oracle passes.
 

@@ -9,6 +9,9 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
+**Status: version 1.0.0 (2026-10-13).** Open work is in Phase 10 (and Phase 9 for other
+platforms), §8.
+
 ---
 
 ## 0. How to use this plan (rules for agents)
@@ -16,8 +19,8 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
    `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
-2. Work through the phases **in order**. Each phase has tasks (`- [ ]`) and **acceptance
-   criteria**. Don't start a phase until the previous phase's acceptance criteria pass.
+2. Phases 0–8 are closed (1.0). New work comes from Phase 9 or Phase 10 in §8; Phase 10 is not
+   ordered, so agree the next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
    broken.
@@ -37,7 +40,7 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 ## 1. Goals and non-goals
 
 ### Goals
-- Create **SMPTE-compliant** DCPs (Interop as a secondary target) from any media FFmpeg can
+- Create **SMPTE-compliant** DCPs (Interop as a secondary target) from any media Ketkino can
   decode: 2K/4K, 2D first then 3D, 24/25/30/48/50/60 fps, 5.1/7.1 and up to 16 audio channels,
   subtitles, and optional encryption.
 - Match DCP-o-matic 2's Editor workflow and fields, so DCP-o-matic users feel at home.
@@ -55,7 +58,7 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
   See §2.2 and §2.5.
 
 ### Non-goals (for v1)
-- Rewriting FFmpeg in Rust. Decoding sits behind a trait so we can swap it later (§5.3).
+- Rewriting FFmpeg: done differently, see Ketkino (`ketkino.md`). Decoding sits behind a trait (§5.3).
 - Network encoding servers (DCP-o-matic has them). This is planned for after v1 (Phase 8+).
 - Windows and Linux builds (after v1; keep the code portable).
 - Dolby Atmos / immersive audio, Dolby Vision, closed captions beyond the basics.
@@ -82,10 +85,8 @@ FFmpeg alone **cannot** make a compliant DCP. Its JPEG2000 encoder and MXF muxer
 DCI-profile codestreams, SMPTE 429 track files, encryption, or a signed CPL/PKL. So the advice
 is: **use a media engine for decoding only**, and build the DCP layer ourselves in Rust. (Done: the engine is Ketkino and KDCP no longer links FFmpeg, see §14, 2026-10-10, K6.)
 
-For the future "FFmpeg in Rust" goal: FilmCraft already has pure-Rust (MIT/Apache) decoders for
-H.264, HEVC, ProRes, DNx, VP9, AV1, AAC and Opus. Because our decode layer is a trait
-(`MediaSource`), a later `kdcp-media-native` backend can use those crates and drop FFmpeg. We
-don't need to rewrite FFmpeg ourselves.
+The "FFmpeg in Rust" goal was met by Ketkino, built on FilmCraft's pure-Rust (MIT/Apache)
+decoders and shipped in 1.0 (see `ketkino.md`).
 
 ### 2.2 Look and feel: FilmCraft (ArtCraft team)
 The brief says "Artcraft" and links [storytold/filmcraft](https://github.com/storytold/filmcraft).
@@ -332,7 +333,7 @@ With a subcommand it runs headless as the CLI (§7.6). Both paths use the same e
           ┌────────────────┘   │        │   └──────────┐          │
      ┌────▼─────┐ ┌──────▼─┐ ┌─▼──────┐ ┌▼─────────┐ ┌─▼──────────▼┐
      │kdcp-media│ │kdcp-   │ │kdcp-   │ │kdcp-mxf  │ │ kdcp-crypto │
-     │(FFmpeg)  │ │image   │ │audio   │ │          │ │             │
+     │(Ketkino) │ │image   │ │audio   │ │          │ │             │
      └──────────┘ └───┬────┘ └────────┘ └──────────┘ └─────────────┘
                   ┌───▼────┐
                   │kdcp-j2k│ (OpenJPEG)
@@ -360,8 +361,8 @@ With a subcommand it runs headless as the CLI (§7.6). Both paths use the same e
   queue is persisted, so jobs resume after a relaunch.
 - **Single instance.** Opening a `.kdcp` project or a DCP folder from Finder while KDCP is
   running focuses the existing window and routes the file to the right mode.
-- **Pure-Rust DCP layer.** C dependencies are limited to FFmpeg (decode) and OpenJPEG
-  (encode/decode). Both sit behind traits so they can be replaced.
+- **Pure-Rust DCP layer.** C dependencies are limited to OpenJPEG (J2K decode, and
+  optional encode). Media decode and encode is Ketkino (pure Rust). Both sit behind traits.
 - **Deterministic and testable.** UUIDs and timestamps are injectable in tests. We keep golden
   files for XML output.
 
@@ -371,7 +372,7 @@ With a subcommand it runs headless as the CLI (§7.6). Both paths use the same e
 src/
 ├── Cargo.toml                 # [workspace], shared deps, lints
 ├── rust-toolchain.toml        # stable, edition 2024
-├── ATTRIBUTION.md             # FilmCraft theme tokens (MIT), fonts (OFL), FFmpeg (LGPL), etc.
+├── ATTRIBUTION.md             # FilmCraft theme tokens (MIT), fonts (OFL), Ketkino (MIT), etc.
 ├── LICENSE                    # MIT, © Ketcom
 ├── README.md
 ├── assets/
@@ -381,7 +382,7 @@ src/
 ├── crates/
 │   ├── kdcp-core/             # Rational, FrameRate, Timecode, DcpTime, Uuid helpers, errors, logging
 │   ├── kdcp-project/          # Film model (all DCP-o-matic fields), content, serde, schema versioning, undo
-│   ├── kdcp-media/            # MediaSource trait; FFmpeg backend; probe/examine; image-sequence source
+│   ├── kdcp-media/            # MediaSource trait; Ketkino backend; probe/examine; image-sequence source
 │   ├── kdcp-image/            # Image buffers, crop, fit/scale math, resize, colour → XYZ, burn-in compositing
 │   ├── kdcp-audio/            # resample (rubato), channel mapping matrix, gain/delay, 24-bit pack, analysis (peak/LUFS)
 │   ├── kdcp-j2k/              # J2kEncoder/J2kDecoder traits; OpenJPEG backend; DCI parameter presets; codestream checks
@@ -419,8 +420,7 @@ pub trait MediaSource: Send {
     fn next_audio(&mut self) -> Result<Option<AudioBlock>>; // f32 interleaved, native rate + layout
 }
 pub trait MediaBackend { fn open(&self, path: &Path) -> Result<Box<dyn MediaSource>>; }
-// impls: FfmpegBackend (ffmpeg-next), ImageSequenceBackend (image crate: PNG/TIFF/JPEG/DPX/EXR),
-// later NativeBackend (FilmCraft codecs)
+// impls: KetkinoBackend (ketkino), ImageSequenceBackend (image crate: PNG/TIFF/JPEG/DPX/EXR),
 
 // kdcp-j2k
 pub trait J2kEncoder: Send + Sync {
@@ -525,7 +525,7 @@ reorder buffer → [MXF picture writer] → hash
 System setup on macOS (this machine: Apple M1, 8 cores):
 ```bash
 rustup update stable                                      # done: rustc 1.99
-/opt/homebrew/bin/brew install ffmpeg pkgconf openjpeg    # done: FFmpeg 9.0.2, OpenJPEG 2.5.4
+/opt/homebrew/bin/brew install ffmpeg pkgconf openjpeg    # ffmpeg is only a test oracle and clip maker since K6
 /opt/homebrew/bin/brew install libxmlsec1 mediainfo sox cmake    # done (Phase 2 oracles)
 ```
 **Oracle tools for tests (installed 2026-10-08, all outside the repo):**
@@ -767,500 +767,105 @@ kdcp gui [--mode editor|player|batch|kdm] [path]    # explicit GUI launch, optio
 
 ## 8. Phased roadmap
 
-Estimated effort is for one focused agent with tests. Phases 1–4 are the critical path to a
-first playable DCP.
+**KDCP 1.0 was declared on 2026-10-13** (user decision). Phases 0–8 are closed: what they built
+is summarised below, and everything they left open or half done now lives in **Phase 10**. The
+full task-by-task text of the old phases is in git history (before the 1.0 commit); the
+progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchanged.
 
-### Phase 0 — Bootstrap (≈0.5 day)
-- [x] `git init` at the repo root (`/Users/jaimerodriguez/Developer/KDCP`). Add a `.gitignore`
-      that ignores `src/target/`, `*.kdcp-cache`, `**/cache/`, `**/*.pem` except
-      `src/testdata/certs/*`, and `.DS_Store`.
-- [x] Create the `src/Cargo.toml` workspace (resolver 3, edition 2024, `[workspace.package]`
-      with `license = "MIT"`, `[workspace.dependencies]` from §6). Lints:
-      `unsafe_code = "deny"` (FFI crates `kdcp-media` and `kdcp-j2k` may `allow` it locally),
-      clippy warnings.
-- [x] Add `rust-toolchain.toml` (stable), `rustfmt.toml`, `README.md`, `LICENSE` (MIT,
-      "Copyright (c) 2026 Ketcom") and `ATTRIBUTION.md`.
-- [x] Copy `../image/logo.svg`, `../image/logo-simple.svg` and `../image/color.md` into
-      `src/assets/brand/`.
-- [x] Scaffold **all** crates from §5.2 and the single `apps/kdcp` binary as empty compiling
-      stubs with a one-line doc comment each.
-- [x] Make `apps/kdcp` open an empty eframe window with the header bar: the tinted logo glyph,
-      "KDCP", and four placeholder mode tabs that switch between empty `Mode` stubs. Use the
-      brand tokens from §2.5. This proves the egui, wgpu and resvg setup works on day one.
-- [x] `kdcp-core`: `Rational`, `FrameRate` (24/25/30/48/50/60 + parse), `DcpTime` (frames at
-      the DCP rate), `Timecode` (HH:MM:SS:FF), an `Error` enum, `tracing` init helper, and
-      `IdGen` (UUID v4, injectable for tests). Add unit tests.
-- [x] Add CI script `xtask ci` (fmt, clippy, test). Optional: a GitHub Actions workflow.
-- **Acceptance:** `cargo build --workspace && cargo test --workspace` pass. The tree matches
-  §5.2. `cargo run -p kdcp` shows the branded window with four switchable (empty) modes.
+### What 1.0 contains (Phases 0–8, closed)
+| Phase | Delivered |
+|---|---|
+| 0 Bootstrap | Workspace in `src/`, crate scaffolding, branded eframe shell, `kdcp-core`, `xtask ci`. |
+| 1 Engine foundations | `kdcp-image` (crop/fit/resize/place, colour, DCDM), `kdcp-audio` (resampler, channel matrix, R128), `kdcp-j2k` (OpenJPEG + inspector), media sources, testkit. |
+| 2 DCP writing core | `kdcp-mxf` (OP-Atom picture/sound, MCA, ST 429-6 encryption, reader), `kdcp-crypto` (ST 430-2 certs, C14N, XMLDSig), `kdcp-dcp` (CPL/PKL/ASSETMAP/VOLINDEX, ISDCF names, reader, verifier). |
+| 2.5 + 8 Fast J2K encoder | Native pure-Rust Part 1 encoder, the default: **2.0× OpenJPEG at 2K (36–37 fps), 2.25× at 4K (13.7 fps)** on the M1, PSNR within 0.1 dB. GPU Tier-1 code kept behind the `gpu` feature. |
+| 3 Pipeline, project, CLI | `kdcp-project` (Film, playlist, reels, audio delay), `kdcp-pipeline` (BLAKE3 frame cache, markers, MCA, encryption), `kdcp-subs` (SRT/ASS/XML in, ST 428-7 out, burn-in), CLI `new/add/set/make/verify/info`. ≈3.2× DCP-o-matic. |
+| 4 Engine + Editor | `kdcp-engine` (persisted queue, scheduler), `kdcp-ui` (tokens, widgets, monitor), shell, Editor mode with improved fit UI, undo/redo, kittest UI tests. |
+| 5 Player | `kdcp-playback` (reel sequencer, decode ring, KDM decryption, audio-clock master), Player mode, player decryption cert. |
+| 6 KDM | `kdcp-kdm` (all formulations, DKDM, cinemas DB, output templates), KDM mode, cross-mode KDM flows, CLI `kdm/dkdm/certs`. Accepted by DCP-o-matic. |
+| 7 Batch + polish + packaging | Batch mode, full Preferences, Interop DCPs (incl. subtitle tracks), 3D (ST 429-10), VF/OV (incl. encrypted VFs and VF + OV verify), export to MP4/ProRes, `xtask package` (ad-hoc-signed arm64 `KDCP.app` + `.dmg`), native menu bar, single instance, Dock badge, notifications. Manual QA (§10) passed. |
+| 8 (shipped parts) | Verifier Bv2.1 checks (annotation, hashes, picture sizes); `kdcp qc` (bitrate, audio levels, LUFS, phase; HTML/JSON); `kdcp edit` (metadata edit without the source); Player external subtitles and channel meters; Ketkino replaced FFmpeg (no FFmpeg in the app). |
 
-### Phase 1 — Engine foundations: image, audio, J2K (≈3–4 days) — DONE 2026-10-08
-- [x] `kdcp-image`: an `Image<T>` buffer type, crop, and `fit::compute_placement` (§7.3) with
-      proptests. Resize via `fast_image_resize` (Lanczos3). Container placement with black fill.
-      *As built:* buffers are **interleaved** RGB (not planar), because that's what FFmpeg and
-      the resizer use. `place::process_frame` is the whole crop → fit → resize → place → XYZ
-      chain, shared by the pipeline and the preview.
-- [x] `kdcp-image::colour`: primaries (709, 2020, DCI-P3, P3-D65), RGB→XYZ matrix derivation,
-      EOTFs (sRGB, inverse BT.709 OETF, gamma, linear), Bradford adaptation to DCI white, and
-      the DCDM encode. Test vectors were computed independently with numpy.
-      *As built:* linearisation uses a 65 536-entry LUT. The DCDM encode uses `powf` because
-      it isn't the bottleneck. The default preset "Rec.709" uses the inverse BT.709 OETF to
-      match DCP-o-matic.
-- [x] `kdcp-j2k`: OpenJPEG backend via `openjpeg-sys` (vendored OpenJPEG 2.5.3, static).
-      `J2kParams::cinema_2k/4k`. Encode and decode (with `reduce`).
-      *As built:* the codestream inspector parses SOC, SIZ and COD and checks Rsiz,
-      components, 12-bit unsigned, single tile, CPRL, 1 layer, no MCT, levels, 32×32 code
-      blocks, 9/7 wavelet and the byte budget. QCD parsing moved to the Phase 2 verifier.
-- [x] `kdcp-j2k` benchmark (`cargo bench -p kdcp-j2k`). Results are in the progress log.
-- [x] `kdcp-audio`: streaming resampler (rubato 5 FFT, exact output length, startup delay
-      trimmed, speed changes via adjusted input rate), `ChannelMap` matrix with gain,
-      f32→24-bit LE packing, `FrameBlocker`, and EBU R128 loudness + sample/true peak.
-      *Not done:* audio **delay** (ms offset). Do it in the Phase 3 pipeline as a sample offset
-      when laying content on the timeline.
-- [x] `kdcp-media`: `MediaSource`/`MediaBackend` traits, the FFmpeg backend (probe; RGB48 via
-      swscale with the right YUV matrix and range, so untagged HD = 709 and SD = 601;
-      f32 audio from any sample format; accurate seek), and the image-sequence backend
-      (PNG/TIFF/JPEG, natural sort).
-- [x] `kdcp-testkit`: `generate_clip` (testsrc2 bars or any lavfi source, a tone per channel,
-      H.264 BT.709 limited range + 24-bit PCM) and tool lookup with skip-if-missing.
-      *Not done:* sync "pip" frames. Add them in Phase 5, where the Player A/V-sync test
-      needs them.
-- **Acceptance** (`crates/kdcp-testkit/tests/phase1.rs`), all met:
-  - A 48-frame 1080p24 clip is decoded, fitted to Flat 2K, converted to XYZ and encoded.
-  - Every frame passes the DCI inspector.
-  - `opj_decompress` output matches our decoder **sample for sample**.
-  - Stereo 44.1 kHz audio becomes 48 blocks of 2000×6 samples (5.1) with tones on L/R only.
-- **Gotcha for test media:** FFmpeg's `-colorspace bt709` only *tags* a file. The
-  `generate_clip` filter chain converts from RGB with an explicit BT.709 matrix. Without
-  that, `color=` sources are BT.601 YUV mislabelled as 709, about 2–3 codes off.
-
-### Phase 2 — DCP writing core: MXF, XML, hashing, signing — DONE 2026-10-08
-- [x] `kdcp-mxf` writer, SMPTE OP-Atom, for picture (JPEG2000) and sound (24-bit PCM) track
-      files. The layout matches asdcplib's exactly: header partition padded to 16 KiB, a body
-      partition, and a footer with the index (VBE for picture, CBE for sound) and the RIP.
-      Same file size and identical `klvwalk` structure as `asdcp-wrap` for the same essence.
-      See `crates/kdcp-mxf/README.md`.
-- [x] Bv2.1 MCA audio labels (`kdcp_mxf::mca`): Wild Track channel assignment, plus a
-      SoundfieldGroup label and one AudioChannel label per channel. Matches
-      `asdcp-wrap -w -m`.
-- [x] `kdcp-mxf` encryption (ST 429-6): AES-128-CBC, the CHUK check value, padding, random IV,
-      FIPS 186-2 MIC-key derivation, HMAC-SHA1 integrity pack, and the cryptographic
-      framework/context sets. Known-answer test against a frame encrypted by asdcplib.
-      `asdcp-unwrap -k … -m` decrypts our files and verifies every MIC.
-- [x] `kdcp-mxf` reader: partitions, primer, sets, index, random frame access, decryption and
-      MIC check.
-- [x] `kdcp-crypto`:
-  - **Certificates:** pure-Rust `rsa` + `x509-cert` builder (not `rcgen`). ST 430-2 RSA-2048
-    chains with the role-tagged CN, a dnQualifier equal to the SHA-1 of the public key, all
-    name fields PrintableString (ClairMeta requires this), basicConstraints, keyUsage, SKI and
-    AKI. Also thumbprints, RFC 2253 names, and chain validation. OpenSSL `verify -x509_strict`
-    accepts the chains.
-  - **C14N and signing:** inclusive C14N 1.0 (with or without comments) and enveloped
-    XMLDSig. **What DCPs actually use:** CanonicalizationMethod is plain C14N, the reference
-    digest is SHA-1, and the signature is RSA-SHA256 (RSA-SHA1 for Interop).
-  - **KeyInfo:** one `X509Data` per certificate (leaf to root). xmlsec1's CLI can't chain
-    across separate X509Data elements, so its test passes the leaf cert
-    (`--pubkey-cert-pem leaf --lax-key-search`).
-- [x] `kdcp-dcp` writers:
-  - CPL (ST 429-7) with ContentVersion, ratings, reels, `MainMarkers`, and Bv2.1
-    `CompositionMetadataAsset` in reel 1. `MainMarkers` must be the first asset and must not
-    carry EntryPoint or Duration.
-  - PKL, ASSETMAP and VOLINDEX.
-  - `write_package` hashes the track files and writes the signed CPL and PKL.
-  - **Deferred:** Interop variants (Interop MXF labels plus Interop XML) moved to Phase 7. The
-    golden `insta` snapshots were replaced by XML round-trip tests plus the oracles below.
-- [x] `kdcp-dcp` ISDCF name builder (`naming::IsdcfName`), with hints.
-- [x] `kdcp-dcp` reader: works without namespaces, so it can read Interop too.
-- [x] `kdcp-dcp` verifier (`verify::verify`): structure, sizes, hashes, signatures, reel
-      durations, MXF↔CPL id/duration/edit-rate/key-id, and the J2K profile on sampled frames.
-      Report findings serialise to JSON. *Not done:* QCD/quantisation checks.
-- **Acceptance**, all met (`crates/kdcp-testkit/tests/{mxf_oracle,crypto_oracle,dcp_oracle}.rs`):
-  - Signed 2K Flat 24 fps 5.1 SMPTE DCPs, plain and encrypted, pass with **zero findings** in
-    all three checkers: ClairMeta, **libdcp's `dcpverify`** (from DCP-o-matic's Verifier) and
-    our own verifier.
-  - asdcplib reads, unwraps and decrypts our MXFs.
-  - **DCP-o-matic Player** opened and decoded our DCP (manual check, 2026-10-08; screenshot
-    showed the ISDCF name, 1998×1080, 24 fps, 6 channels, 48 frames, 0 dropped).
-  - Our verifier catches a flipped byte (hash) and an edited CPL (signature).
-- **Lessons for later phases:**
-  - DCI JPEG2000 needs **MCT = 1** (the ICT applied to X'Y'Z'). Phase 1 had it off; libdcp
-    caught it.
-  - Bv2.1 needs an FFOC marker at offset 1 in the first reel and LFOC at the last frame of
-    the last reel. **Features also need FFEC and FFMC** (libdcp reports these as Bv2.1
-    errors), so the Phase 3 pipeline and the Phase 4 Markers UI must ask for them.
-  - The CPL `MainSoundConfiguration` must match the MXF MCA labels
-    (`Soundfield::cpl_configuration`).
-
-### Phase 2.5 — Fast JPEG2000 encoder (focus phase)
-
-> **Closed 2026-10-09 (user decision): done at 1.56× (2K) and 1.7× (4K) OpenJPEG; native is the
-> default encoder.**
-> - Result: 27.9 vs 17.9 fps at 2K Scope 150 Mbit/s, and 9.6 vs 5.6 fps at 4K Scope 250 Mbit/s.
-> - Quality: PSNR −0.08 dB and −0.10 dB.
-> - Conformance: 0 DCI violations; ClairMeta and dcpverify are clean.
-> - The ≥2× target was not reached. The rest of the speed work is in Phase 8+ ("Native encoder
->   speed, round 2"), to be picked up much later.
-> - Encoder choice: `kdcp_j2k::EncoderKind` (default `Native`, also `OpenJpeg`) and
->   `kdcp_j2k::default_encoder()`. OpenJPEG remains the decoder.
-
-> **Re-scoped 2026-10-09 (user decision, "route B"):** the GPU Tier-1 spike was correct but
-> slower than the CPU on the M1 (see GPUa.md). This phase now targets a **fast native CPU
-> encoder**:
-> - **Target:** ≥2× OpenJPEG on real footage on the M1, i.e. **≥38 fps 2K Scope at
->   150 Mbit/s** and **≥13 fps 4K Scope at 250 Mbit/s**.
-> - **Stretch goal:** ≥24 fps 4K.
-> - **Quality:** PSNR within 0.3 dB of OpenJPEG. Conformance as before.
->
-> **GPU acceleration moved to Phase 8+** ("GPU encoding"). The working, tested GPU code stays in
-> `kdcp-j2k` behind the `gpu` feature. The original GPU-focused text is kept below for
-> history.
-
-#### Original (pre-2026-10-09) scope: GPU-accelerated JPEG2000 encoder for Apple Silicon
-**Goal:** encode DCI-compliant JPEG2000 several times faster than OpenJPEG on every Apple
-Silicon Mac (M1 to M5 and their Pro/Max/Ultra variants), using the GPU. This phase has the
-whole team's focus until its acceptance criteria are met or the fallback rule below fires.
-Phase 3 waits for it.
-
-**Why it's feasible, and where the risk is (research, 2026-10-08):**
-- **No existing encoder to reuse.** There is no public JPEG2000 encoder for Metal/Apple GPUs.
-  Published GPU encoders (CUDA research, Comprimato, Fastvideo, NVIDIA nvJPEG2000) are
-  NVIDIA-only, so we write our own.
-- **What helps us:**
-  - Apple Silicon has unified memory: no PCIe copies between CPU and GPU, so a hybrid
-    GPU + CPU pipeline is cheap.
-  - GPU size scales from 7–8 cores (M1) to 40 cores (Max) and 80 (Ultra).
-  - A 2K frame has about 6 300 independent 32×32 code blocks, plenty of parallel work.
-- **Where the time goes:**
-  - The colour transform, 9/7 wavelet (DWT) and quantisation parallelise very well on GPUs.
-  - Tier-1 (EBCOT bit-plane coding + MQ arithmetic coder) is 60–80% of encode time and is
-    sequential *within* each code block. Research reports only about 1.4–5× GPU speed-ups
-    for Tier-1 ([hgpu.org](https://hgpu.org/?p=8597),
-    [Sample-Parallel EBCOT](https://science.ulysseus.eu/records/zvey4-gb380)).
-  - **Risk:** Tier-1 on the GPU may not beat a well-optimised multi-core CPU Tier-1. The
-    design therefore lets each stage run on GPU or CPU, and we keep whichever is faster.
-- **Not usable:** HTJ2K (JPEG2000 Part 15, the fast "high-throughput" variant). DCI DCPs
-  require Part 1 codestreams.
-
-**Design.** It lives in `kdcp-j2k`, behind the existing `J2kEncoder` trait:
-- `kdcp_j2k::native`: **our own pure-Rust Part 1 encoder**. It's the CPU reference and the
-  fallback, and it shares all bitstream logic with the GPU path.
-  - Stages: ICT, 9/7 lifting DWT (5 levels for 2K, 6 for 4K), deadzone quantisation with DCI
-    step sizes, 32×32 code blocks.
-  - Tier-1: significance, refinement and clean-up passes, plus the MQ coder.
-  - Tier-2: CPRL, one layer, precincts as OpenJPEG writes them.
-  - **Rate control:** PCRD-opt truncation to the per-frame and per-component byte budgets
-    (`J2kParams::max_codestream_bytes` / `max_component_bytes`).
-  - Markers (`SOC SIZ COD QCD [TLM] SOT SOD EOC`) and tile-parts like OpenJPEG's cinema
-    mode: one tile-part per component (check what dcpverify/ClairMeta expect for 2K and
-    4K).
-  - Implement from ISO/IEC 15444-1 and use OpenJPEG (BSD) only as a behaviour reference. No
-    code is copied.
-- `kdcp_j2k::gpu`: **wgpu compute shaders (WGSL) on the Metal backend.** wgpu is already in
-  our stack via eframe and keeps a path to Vulkan/DX12 for Windows and Linux later. Drop to
-  `metal`/`objc2-metal` only if a needed feature (e.g. SIMD-group operations) is missing.
-  - GPU stages: upload of 12-bit X'Y'Z' → ICT → DWT → quantisation → code-block layout,
-    then **Tier-1 per code block** (one workgroup or thread per block, depending on what
-    profiling shows).
-  - CPU stages: Tier-2, rate control and codestream assembly, overlapped with the GPU on the
-    *next* frames.
-  - Several frames in flight (double/triple buffering) so the GPU never waits.
-- `GpuEncoder` picks stage placement at start-up from a quick self-benchmark. It falls back
-  to `native` or OpenJPEG if no GPU adapter is available. Preferences gets an
-  "Encoder: Auto / GPU / CPU / OpenJPEG" setting.
-
-**Working log:** `GPUa.md` at the repo root holds the detailed state of this phase (status per
-step, benchmarks, findings, "resume here"). Update it after every step.
-
-**Tasks** (in order; each step is measured before the next starts):
-- [x] **2.5a Baseline and test material.** Done 2026-10-08. Results and profile are in
-      `GPUa.md`; test media is on `/Volumes/PortableSSD/KDCPtest`.
-  - `cargo xtask fetch-media` downloads CC-BY test footage (e.g. Blender's *Tears of Steel*
-    and *Sintel* 1080p/4K) to `~/.local/kdcp-tools/media`, outside the repo; credit it in the
-    test docs.
-  - Benchmark OpenJPEG on 2K and 4K real footage at 150 and 250 Mbit/s (fps, all cores).
-  - Try OpenJPEG build flags (`-O3`, `-mcpu=native`) for a fair baseline.
-  - Record everything in the progress log.
-- [x] **2.5b Native CPU encoder, correctness first.** Done 2026-10-08. Every target was met
-      (see GPUa.md); 4K POC included.
-  - Implement the stages above with unit tests per stage: DWT inverse round-trip, MQ coder
-    against the standard's test sequence, Tier-1 decoded by OpenJPEG.
-  - **Acceptance:**
-    - Every frame decodes in OpenJPEG.
-    - Our inspector, dcpverify and ClairMeta are clean on DCPs made with it.
-    - PSNR is within 0.3 dB of OpenJPEG at the same byte budget.
-- [~] **2.5c Native CPU encoder, speed.** Parity with OpenJPEG reached 2026-10-08 (17.6 vs
-      about 18 fps). The ≥2× CPU target is deferred in favour of GPU Tier-1; see GPUa.md. SIMD (NEON via `std::arch` or portable SIMD
-      wrappers) for DWT and quantisation, a cache-friendly Tier-1, and code-block-level
-      parallelism inside a frame (so even one frame uses all cores, which the Player's
-      export path and previews need). Profile per stage (`cargo bench`, Instruments).
-      Target: ≥2× OpenJPEG.
-- [ ] **2.5d GPU front end.** Upload, ICT, DWT and quantisation in WGSL; download
-      coefficients; Tier-1 and Tier-2 on CPU. The output must be *bit-identical* to the
-      native encoder at each stage, checked by tests.
-- [ ] **2.5e GPU Tier-1.** Port Tier-1 (bit-plane passes + MQ coder) to WGSL, one block per
-      invocation first, then try cooperative variants. Bit-identical to native.
-- [ ] **2.5f Pipeline and integration.**
-  - Frames in flight, overlap with CPU Tier-2, and auto stage placement.
-  - `GpuEncoder` behind `J2kEncoder`, a CLI/bench flag `--encoder`, and the Preferences
-    setting.
-  - DCP oracle tests (`dcp_oracle.rs`) run with every encoder.
-- [ ] **2.5g Report.** fps table per encoder × resolution × bitrate on the M1, plus a
-      `cargo xtask bench-encoders` command so the user can run it on bigger Macs (M2–M5
-      Pro/Max/Ultra) and paste results into the log.
-
-**Acceptance (all required):**
-- **Conformance:** DCPs made with `GpuEncoder` get zero findings from ClairMeta, dcpverify and
-  our verifier, plain and encrypted, 2K and 4K. Every frame decodes in OpenJPEG.
-- **Quality:** PSNR within 0.3 dB of OpenJPEG at the same bitrate on the real-footage set,
-  with no visible artefacts in DCP-o-matic Player.
-- **Speed (M1, 8-core GPU, real footage; rescaled after 2.5a measured OpenJPEG at 19.1 fps 2K
-  and 6.5 fps 4K):** ≥57 fps 2K Scope at 150 Mbit/s and ≥19.5 fps 4K Scope at 250 Mbit/s
-  (3× OpenJPEG). Stretch goal: real-time 4K (≥24 fps).
-- **Robustness:** automatic fallback works with no GPU (tested by forcing it off), and there
-  are no GPU hangs on a 10-minute encode.
-
-**Fallback rule (to keep this phase bounded):**
-- If, after 2.5e, GPU Tier-1 isn't faster than the multi-core native Tier-1, ship the
-  **hybrid** (GPU DWT/quantisation + CPU Tier-1). Record the decision.
-- If the whole phase can't reach ≥2× OpenJPEG, ship the fastest working encoder as the
-  default (OpenJPEG stays available), log the numbers, and move on to Phase 3. GPU work then
-  continues in Phase 8.
-
-### Phase 3 — Pipeline + project model + CLI (≈4–5 days)
-- [x] (**done 2026-10-09**; 3D and timed-text settings come with `kdcp-subs`/later) `kdcp-project`: the `Film` struct with every field in §7.1 (content list, per-content
-      video/audio/text/timing settings, DCP settings, ISDCF metadata, markers, ratings,
-      reels, encryption, keys reference). Serde with `#[serde(default)]`, `schema_version`,
-      and a migration hook. Templates (a Film minus content).
-- [x] (**done 2026-10-09**) `kdcp-project` playlist logic: lay content on the DCP timeline (positions, trims, frame
-      rate change rules like DCP-o-matic: e.g. 25→24 speeds up, with audio resampled to match),
-      and split into reels.
-- [x] (**done 2026-10-09**) `kdcp-pipeline`: the full transcoder from §5.4, with bounded channels, rayon encode,
-      reorder buffer, the encode cache with BLAKE3 keys, cancel, and progress events.
-      Encryption keys come from the project when `encrypted = true`.
-- [x] (**done 2026-10-09**; font picker, appearance dialog and Interop export later) `kdcp-subs`: import SRT, ASS/SSA and SMPTE/Interop XML. Export SMPTE ST 428-7 XML
-      (font embedded) into a timed-text MXF, or Interop XML + font. Burn-in rendering into the
-      RGB image before XYZ conversion.
-- [x] Branding switch (small, do first; **done 2026-10-09**): copy `image/Icon Logo KDCP.svg` to
-      `src/assets/brand/kdcp-icon.svg`. Add `xtask icons` (§2.5 pipeline) to generate
-      `kdcp-mark.svg`, the `.iconset`/`KDCP.icns` and the 256 px window icon.
-  - In `kdcp-ui::brand`: the window icon comes from `kdcp-icon.svg` (Apple grid), the header
-    glyph from `kdcp-mark.svg`, and `empty_state` shows the KDCP icon.
-  - Keep `logo.svg` / `logo-simple.svg` only for the About dialog and credits (stubbed in
-    Phase 4).
-  - Update the brand unit tests to match.
-- [x] (**done 2026-10-09**) Markers: always write FFOC (offset 1, first reel) and LFOC (last frame, last reel).
-      For `content_kind = feature`, require FFEC and FFMC (Bv2.1; dcpverify errors without
-      them). Expose them in the project model.
-- [x] (**done 2026-10-09**) Sound MXFs carry MCA labels (`kdcp_mxf::mca::Mca`) matching the CPL
-      `MainSoundConfiguration`.
-- [x] (**done 2026-10-09**: `new`, `add`, `set`, `make`, `verify`, `info`; `kdm`/`dkdm`/`certs` come with Phase 6, `batch` with Phase 7) CLI in `apps/kdcp` (clap subcommands; no subcommand means GUI): the commands from §7.6
-      (`new`, `add`, `set`, `make`, `verify`, `info`).
-- [x] (**done 2026-10-09**: `apps/kdcp/tests/e2e.rs`) An end-to-end test (`#[ignore]` by default because it is slow; run in CI nightly):
-  1. Generate a 10 s 1920×1080 25 fps H.264 + stereo AAC file.
-  2. Run `kdcp new` → `add` → `make`.
-  3. The result is a valid Flat 2K 24 fps DCP that passes ClairMeta.
-  4. A 4K variant and an encrypted variant also pass.
-- [x] (**done 2026-10-09**: 19.7 fps vs DCP-o-matic 6.2 fps; see progress log) Performance check: report fps for a 2K encode on the M1 (8 cores) in the progress log.
-      Target: at least DCP-o-matic parity with OpenJPEG on the same machine.
-- **Acceptance:** `kdcp make` creates verified DCPs from real media. A rerun after a
-  metadata-only change finishes in under 10% of the original time because of the cache.
-
-### Phase 4 — Engine + app shell + Editor mode (≈6–8 days)
-- [x] `kdcp-engine`: (**done 2026-10-09**)
-  - `Command` and `JobSpec` enums (serde), a `Job` trait, and a queue with priorities.
-  - A scheduler (`max_parallel_jobs`, default 1) and `EngineEvent` broadcast.
-  - The persisted queue (`jobs.json`); interrupted jobs come back as paused.
-  - `LocalEngine` implements `EngineClient`. (The IPC `RemoteEngine` is Phase 8+.)
-- [x] `kdcp-ui` theme and brand: (**done 2026-10-09**; the fonts are committed in `assets/fonts` instead of fetched by an xtask)
-  - `Tokens` with the brand mapping (§2.5), and fonts (Inter, JetBrains Mono via
-    `xtask fetch-fonts`).
-  - The logo glyph texture via resvg, and the contrast unit test.
-- [x] `kdcp-ui` widgets: (**done 2026-10-09**; the monitor uploads an egui texture, and the dock is egui panels with sizes persisted)
-  - Hot-text numeric field (drag to scrub, click to type, units), labelled rows, section
-    headers, tab bar, table, timecode field, toggle, colour swatch, and a matrix grid (for
-    audio mapping).
-  - Dock layout and a monitor panel (a wgpu texture upload from RGB frames).
-- [x] About dialog (**done 2026-10-09**; opened from the KDCP wordmark menu) (app menu ▸ About KDCP): KDCP icon and version at the top. Below it,
-      "by Ketcom" with the Ketcom `logo.svg`, licence (MIT), and third-party credits from
-      `ATTRIBUTION.md`.
-- [x] `kdcp-ui` shell pieces: (**done 2026-10-09**) the `Mode` trait, `AppContext`, `NavRequest`, the header bar with
-      mode tabs and ⌘1–⌘4, the jobs mini-indicator, the status bar, a shared Preferences dialog,
-      and the log viewer.
-- [~] `apps/kdcp` shell (§7.0). **Partly done 2026-10-09:**
-  - Done: owns the engine, preferences and the four modes; routes `NavRequest`s; drag and drop
-    into the Editor; quitting with running jobs asks first, and they pause and resume next
-    launch.
-  - **Moved to Phase 7 (packaging):**
-    - Native macOS menu bar (done 2026-10-10, see the log; the in-app wordmark menu stays).
-    - Single instance (done 2026-10-10) and Finder "Open With" (open).
-    - "Keep rendering in background" with the window hidden.
-    - Dock badge (done 2026-10-10) and notifications (done earlier, via osascript).
-  - These need the app bundle (and `muda`/AppKit integration).
-  - Original item:
-  - Owns the engine, config and the four modes, and routes `NavRequest`s.
-  - Native menu bar, single instance, open-file and drag-and-drop routing.
-  - The "keep rendering in background" close behaviour, Dock badge and notifications.
-- [x] `kdcp-mode-editor`: (**done 2026-10-09**) the layout, menus, dialogs and tabs from §7.1.
-  - Wire it to `kdcp-project` (edit = command → updates the Film → undo stack) and to the
-    engine (examine, make, send to batch).
-  - Preview uses `kdcp-image` on decoded frames in a background thread.
-  - Add the hints and jobs panels.
-- [x] The **improved fit UI** (**done 2026-10-09**) (§7.3), with live readouts and overlays.
-- [x] Undo/redo (**done 2026-10-09**: snapshot-based, merging edits within 0.5 s) for all edits (a command pattern in `kdcp-project`).
-- [x] UI smoke tests (**done 2026-10-09**: `apps/kdcp/tests/ui.rs`, including a Make DCP from the Editor) with `egui_kittest`: launch the shell, switch modes, add content in
-      Editor, change the container, check the readouts.
-- **Acceptance:**
-  - In `KDCP` (one window), a user can create a film, add media, set fit, container, name and
-    audio mapping, preview it, click **Make DCP**, watch progress in the header indicator, and
-    get a ClairMeta-valid DCP.
-  - Quitting mid-render and relaunching shows the job as paused and resumable.
-
-### Phase 5 — Player mode (≈5–6 days)
-- [x] `kdcp-playback`: (**done 2026-10-09**)
-  - DCP open (via `kdcp-dcp` reader) and a reel sequencer.
-  - A frame prefetch ring with parallel J2K decode and an adaptive `reduce` setting.
-  - Decryption via KDM keys.
-  - Audio path via `cpal` with downmix. The audio clock is master.
-  - A subtitle timeline.
-- [~] **Deviation:** `kdcp-ui` monitor.
-  - Done: XYZ → display RGB runs on the CPU (rayon, lookup tables; about 8 ms per 2K frame)
-    into an egui texture, with a fullscreen viewport.
-  - Moved to Phase 8+: the wgpu shader, and picking the fullscreen display.
-  - Original item: a wgpu shader for 12-bit XYZ → display RGB (P3-D65 or Rec.709 with
-      gamma). Fullscreen on a chosen display.
-- [x] `kdcp-mode-player`: (**done 2026-10-09**)
-  - Open DCP(s), CPL picker, load KDM, transport, timeline with reel markers, info panel,
-    verify job and report view, and a dropped-frames counter.
-  - Handles `NavRequest::OpenDcp` from the Editor ("Play" after Make DCP) and from
-    drag-and-drop.
-- [x] `kdcp-kdm` *parse only* (**done 2026-10-09**; the builder exists too, since tests need it) (needed here): parse a KDM, check its signature, decrypt the
-      CipherValues with the player's private key, and validate the window, CPL ID and
-      thumbprint. (Building KDMs is Phase 6.)
-- [x] Player decryption cert (**done 2026-10-09**: `kdcp_pipeline::certs::load_or_create_decryption`, "Export certificate…" in the Player): generated on first run and kept in the shared cert store, with
-      "Export certificate…" in the menu.
-- **Acceptance (all met 2026-10-09):**
-  - Plays our 2K DCPs in real time on the M1 with A/V sync within ±1 frame (measured with the
-    testkit sync-pip clip).
-  - Plays a third-party DCP. For example, a DCP made with DCP-o-matic, or a public
-    test/trailer DCP if available.
-  - Plays an encrypted DCP once a KDM is loaded.
-
-### Phase 6 — KDM mode (≈4–5 days)
-- [x] `kdcp-kdm` build: (**done 2026-10-09**) the ETM/KDM XML (ST 430-1/430-3), CipherValue block packing (§4),
-      RSA-OAEP encryption to the recipient, XMLDSig with the signer chain, and all
-      formulations. DKDM is the same with our own decryption cert.
-- [x] Interop KDM variant. **Not needed:** a KDM is the same ST 430-1/430-3 document for SMPTE
-      and Interop DCPs (both use the same key payload), so one format covers both.
-- [x] Screens/cinemas DB (**done 2026-10-09**: `kdcp_kdm::db`, with import/export of the whole database; certificate import picks the leaf out of a chain and checks dates and role) (`cinemas.json`) with CRUD, certificate import and validation, and
-      trusted devices.
-- [x] `kdcp-mode-kdm`: (**done 2026-10-09**; the validity window is typed in each cinema's local time) tree of cinemas and screens with checkboxes, a CPL/DKDM picker, a
-      validity picker with timezone, formulation, output options (folder, zip, per cinema,
-      filename template), preview of the KDM list, and Create.
-- [x] Cross-mode integration: (**done 2026-10-09**; the Player button is enabled when the DCP's project holds the keys) Editor "Make KDMs…" and Player "Make KDM for this DCP" switch to
-      KDM mode preloaded with the CPL (`NavRequest::MakeKdms`). Editor "Make self-KDM" works
-      without leaving the Editor.
-- [x] CLI `kdcp kdm` (**done 2026-10-09**) / `kdcp dkdm` / `kdcp certs`.
-- **Acceptance (met 2026-10-09):**
-  - A KDM made for **DCP-o-matic Player's** exported decryption cert lets DCP-o-matic Player
-    play our encrypted DCP.
-  - A KDM for **our** Player works in our Player.
-  - `xmlsec1 --verify` accepts the signature.
-  - Round-trip: build → parse → same keys.
-
-### Phase 7 — Batch mode + polish + packaging (≈3–4 days)
-- [x] (**done 2026-10-09**) `kdcp-mode-batch`: the queue view (§7.2) over the shared engine queue, add projects,
-      reorder, pause/resume, cancel, logs per job, "Resume all" after relaunch, and "add many
-      files → one DCP each".
-- [x] (**done 2026-10-09**) Complete the shared Preferences sections: threads, default container, default J2K
-      bitrate, default output folder, ISDCF defaults, signer chain management, and
-      certificates.
-- [x] (**done 2026-10-09**; Interop subtitle tracks done 2026-10-10) Interop DCPs (moved from Phase 2): MXF Interop labels in `kdcp-mxf` (no body partition, OP-Atom label 04010101, SubDescriptors UL v02, RIP), Interop
-      CPL/PKL/ASSETMAP/VOLINDEX (extensionless files, `asdcpKind` types, decimal ScreenAspectRatio, no CompositionMetadataAsset) and RSA-SHA1 signing. Validated with our verifier,
-      ClairMeta, dcpverify (`--ignore-bv21-smpte`) and a klvwalk diff against `asdcp-wrap` without `-L` (`interop_oracle.rs`, `pipeline.rs`).
-- [x] (**done 2026-10-09**: `dcp.three_d` + per-content `video.eye` (left/right/side-by-side/top-bottom/both); two picture passes over "eye films" then interleaved into one ST 429-10 MXF (`stereo.rs`); `MainStereoscopicPicture` CPL; ISDCF `-3D`; structure matches `asdcp-wrap -3`; ClairMeta and dcpverify pass; the Player shows the left eye. Not yet: anaglyph/side-by-side 3D preview, Interop 3D oracle run) 3D support end-to-end (L/R inputs → ST 429-10 stereo MXF, CPL MainStereoscopicPicture).
-- [x] (**done 2026-10-09**: `Film.reference` (Editor "Version of → Original DCP…", `kdcp set <p> reference=<OV dir>`); `vf.rs` writes only new subtitle/sound tracks and the CPL points at the OV's picture/sound assets with their hashes; the reader now parses ST 429-16 metadata and Interop decimal aspect ratios. Encrypted VFs, Interop VF subtitles and VF + OV verification added 2026-10-10) VF/OV support: reference assets from the OV instead of
-      re-encoding.
-- [x] (**done 2026-10-09**: new crate `kdcp-export`; `kdcp export <dcp> -o f.mp4|f.mov [--format prores] [--half] [--kdm]`; Player "Export video…". LGPL FFmpeg has no libx264, so MP4 = `h264_videotoolbox` + AAC, MOV = `prores_ks` + PCM) Export (DCP → MP4/ProRes via FFmpeg) for screeners.
-- [~] (**partly done 2026-10-09**: `cargo xtask package` builds an ad-hoc-signed arm64 KDCP.app with a bundled LGPL FFmpeg 9.0.2 (`cargo xtask ffmpeg`; Homebrew FFmpeg is GPL and is NOT bundled) and a .dmg; universal binary, Developer ID and notarization open) Packaging (`xtask package`):
-  - One **`KDCP.app`** (bundle ID `co.ketcom.kdcp`, `KDCP.icns` from §2.5, min macOS 13) with
-    bundled FFmpeg dylibs (LGPL build, relinked with `install_name_tool` to
-    `@executable_path/../Frameworks`), fonts and licence files.
-  - `Info.plist` document types for `.kdcp` projects and folders.
-  - A `.dmg`. (The universal binary moved to Phase 9 on 2026-10-10.)
-  - Codesign with ad-hoc signing for now. Developer ID signing and notarization need a Ketcom
-    Apple Developer account (ask the user).
-- **Acceptance:** a full manual QA checklist (§10) passes on macOS.
-
-### Phase 8+ — After v1 (backlog, not ordered)
-- [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) for
-      network encode servers: the engine distributes frames to other KDCP nodes.
-- [~] (**done 2026-10-10 except QCD**) **Verifier Bv2.1 gaps** found by comparing with dcpverify on the official Tears of Steel
-      4K DCP (2026-10-08):
-  - PKL/CPL AnnotationText must match ContentTitleText.
-  - CPL assets must carry `<Hash>`.
-  - Picture size must be one of the allowed Bv2.1 sizes (e.g. reject 4096×1714).
-  - QCD/quantisation checks.
-  Also run dcpverify and our verifier side by side on several real DCPs.
-- [x] (**closed 2026-10-10 by the user: "it's now perfect"**) **Native encoder speed, round 2.**
-  - Result on the M1 (Tears of Steel): 2K Scope 150 Mbit/s **36.3–37.0 fps = 2.0× OpenJPEG**
-    (18.2–18.4); 4K Scope 250 Mbit/s **13.7 fps = 2.25×** (6.1). PSNR −0.07/−0.10 dB vs
-    OpenJPEG; output byte-identical to before the round; ClairMeta, dcpverify and our verifier clean.
-  - What worked: lean MQ coder, resumable Tier-1 for early-stop recoding, line-based DWT with the
-    colour transform streamed into it, code-block gather inside the Tier-1 tasks, sorted-hull
-    rate control. Rejected experiments are in GPUa.md ("Phase 8 speed round 2 log").
-  - Not pursued (optional, only if speed is wanted again): Tier-1 context-modelling redesign,
-    T2/rate-control remainder, a λ estimate for the first frames in flight.
-- [ ] **GPU encoding (moved from Phase 2.5 on 2026-10-09).** Start from what exists:
-  - `kdcp_j2k::gpu::GpuT1`: WGSL Tier-1, byte-identical to the CPU coder.
-  - `GpuEncoder`: CPU/GPU split per frame.
-  - On the M1 it reaches 7.4 fps against 16+ fps on the CPU. Analysis is in GPUa.md
-    ("GPU Tier-1 spike").
-  - **Next ideas:**
-    - A cooperative kernel (one SIMD group per code-block, lanes build contexts/symbols in
-      parallel, the MQ coder sequential).
-    - Flag words in threadgroup memory.
-    - Benchmark on Pro/Max/Ultra GPUs, where the GPU/CPU core ratio is far better.
-  - Also GPU ICT/DWT if the CPU becomes Tier-1-free elsewhere.
-  - Enable it only when its self-benchmark beats the CPU.
-- [ ] Optional grok encoder plugin (AGPL, separate download). (GPU and native encoders
-      moved to Phase 2.5.)
-- [~] (**first slice done 2026-10-10**: `kdcp qc`; image PSNR/SSIM, thumbnails, PDF and a GUI button still open) **Quality-control report** (idea from EasyDCP's QC):
-  - One click after Make DCP (and on any DCP in the Player) gives a red/green report: the
-    `kdcp-dcp` verifier results, plus image and audio metrics.
-  - **Image:** per-frame PSNR/SSIM between the processed source frame and the decoded DCP
-    frame, a list of worst frames with thumbnails, and per-frame bitrate peaks against the
-    250 Mbit/s limit.
-  - **Audio:** clipping/true peak, LUFS per reel, channel silence/phase checks, and A/V
-    duration match.
-  - Export as HTML/PDF (and JSON for batch).
-- [~] (**metadata edit done 2026-10-10**: `kdcp edit`; re-encode, 2K↔4K, re-key, trim/join, subtitles open) **Re-encode / edit an existing DCP without the source** (idea from EasyDCP's JPEG2000
-      transcoder and DCP editing):
-  - Change bitrate or resolution (2K↔4K), re-wrap or encrypt/decrypt (with a KDM), and
-    edit CPL metadata, markers, ratings and ISDCF name.
-  - Trim or join reels, add or replace subtitles, then re-sign and re-hash.
-  - Built on `kdcp-mxf` reader/writer + `kdcp-dcp` reader/writer; output verified like any
-    DCP.
-- [~] (**partly done 2026-10-10**: external subtitles and per-channel meters; waveform, several tracks, custom colour conversion, SDI output open) **Player extras** (idea from EasyDCP Player+):
-  - Load external subtitles (SMPTE/Interop XML or MXF, SRT) on top of a DCP while playing.
-  - Show several subtitle/caption tracks.
-  - An audio waveform and per-channel meters on the timeline, and adjustable output colour
-    conversion (P3/Rec.709/custom).
-  - **Professional output:** Blackmagic DeckLink / UltraStudio SDI/HDMI via the Desktop
-    Video SDK, and 10-bit (30-bit) DisplayPort/HDMI where macOS supports it.
-- [ ] A native decode backend using FilmCraft's pure-Rust codecs to remove FFmpeg. **Now the
-      Ketkino engine: see [ketkino.md](ketkino.md)** (its own workspace in `ketkino/`).
-- [ ] Emailing KDMs (`lettre`), TMS upload (FTP/SCP), DCP-o-matic project import.
-- [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping, an
-      audio upmixer.
-- [ ] Auto-update, i18n (es/en first). (Windows and Linux installers: Phase 9.)
+**Lessons worth keeping** (from the closed phases):
+- DCI JPEG2000 needs **MCT = 1**. Bv2.1 needs FFOC/LFOC always and FFEC/FFMC for features. The
+  CPL `MainSoundConfiguration` must match the MXF MCA labels.
+- Run all three oracles (ClairMeta, libdcp `dcpverify`, asdcplib); each caught bugs the others
+  missed.
+- Test media: FFmpeg's `-colorspace bt709` only *tags* a file; `generate_clip` converts with an
+  explicit BT.709 matrix.
+- dcpverify warns above about 230 Mbit/s per frame.
+- DCP-o-matic 2 here is an Intel build under Rosetta and can wedge on abort: its oracle test is
+  opt-in (`--ignored`) and runs under a timeout.
+- Keep `target/` small (line-table debug info, no incremental) and delete scratch DCPs.
 
 ### Phase 9 — Other platforms (created 2026-10-10 at the user's request; not started)
-- [ ] macOS Intel (x86_64) build and a universal `KDCP.app`: needs an Intel build host or an
-      x86_64 LGPL FFmpeg and libs; then `lipo` the binaries and relink dylibs.
-- [ ] Windows build and installer (portable code behind `cfg`, FFmpeg LGPL DLLs, wgpu DX12).
+- [ ] macOS Intel (x86_64) build and a universal `KDCP.app`: needs an Intel build host (or
+      cross-compiled Ketkino and libs); then `lipo` the binaries.
+- [ ] Windows build and installer (portable code behind `cfg`, wgpu DX12).
 - [ ] Linux build and package (AppImage or .deb; wgpu Vulkan).
 - [ ] Per-platform CI, config/cert paths via `dirs`, and platform equivalents of the macOS shell
       integration (menu bar, single instance, file association).
+
+### Phase 10 — After 1.0 (created 2026-10-13; everything open from Phases 2.5–8, not ordered)
+`[~]` marks items that are partly built; the note says what exists.
+
+**Distribution and macOS shell**
+- [ ] Developer ID signing and notarization (needs the Ketcom Apple Developer account, §12).
+- [ ] Finder "Open With" / double-click on a running or fresh app (an Apple Event, not argv; the
+      Info.plist document types are in place).
+- [ ] "Keep rendering in background" with the window hidden.
+- [~] Menu bar follow-ups (the native menu bar exists, `apps/kdcp/src/menu.rs`):
+  - ⌘Z in a focused text field undoes the film instead of the field.
+  - Cut/Copy/Paste in the Edit menu.
+  - Per-mode `Mode::menus` from §7.0 (film items live in fixed menus today).
+- [ ] Auto-update, i18n (es/en first).
+
+**Encoding**
+- [~] **GPU encoding.** Exists: `kdcp_j2k::gpu::GpuT1` (WGSL Tier-1, byte-identical to the CPU
+      coder) and `GpuEncoder` (CPU/GPU split per frame), 7.4 fps on the M1 vs 16+ on the CPU
+      (GPUa.md, "GPU Tier-1 spike"). Next ideas:
+  - A cooperative kernel (one SIMD group per code block, MQ coder sequential), flag words in
+    threadgroup memory, GPU ICT/DWT.
+  - Benchmark on Pro/Max/Ultra GPUs; enable only when its self-benchmark beats the CPU.
+  - Then the old 2.5f/2.5g items: frames in flight, auto stage placement, `--encoder` flag and
+    Preferences "Encoder: Auto / GPU / CPU / OpenJPEG", oracle tests per encoder, and
+    `cargo xtask bench-encoders` for bigger Macs.
+- [ ] Native encoder speed, round 3 (optional): Tier-1 context-modelling redesign, T2/rate-control
+      remainder, a λ estimate for the first frames in flight.
+- [ ] Optional grok encoder plugin (AGPL, separate download).
+- [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) so
+      several KDCP nodes share frames.
+
+**Verification and QC**
+- [~] Verifier: QCD/quantisation checks, and a side-by-side dcpverify vs our verifier run on
+      several real DCPs (the last attempt from the portable SSD didn't finish in 10 minutes).
+- [~] **QC report** (`kdcp qc` exists). Still open: per-frame PSNR/SSIM against the source or a
+      second DCP, worst frames with thumbnails, PDF export, and a QC button in the Editor (after
+      Make DCP) and the Player.
+- [ ] Interop 3D oracle run (ClairMeta/dcpverify on an Interop stereo DCP).
+
+**Editing existing DCPs** (`kdcp edit` does metadata today)
+- [~] Re-encode: bitrate change, 2K↔4K.
+- [~] Encrypt/decrypt with a KDM, trim or join reels, add or replace subtitles.
+
+**Player**
+- [~] Display: the XYZ → RGB monitor conversion on a wgpu shader (CPU today, about 8 ms per 2K
+      frame), choosing the fullscreen display, custom output colour conversion (Rec.709 and
+      Display P3 exist).
+- [ ] 3D preview: anaglyph / side-by-side (the Player shows the left eye today).
+- [ ] An audio waveform on the timeline; a list of several subtitle/caption tracks.
+- [ ] Professional output: Blackmagic DeckLink / UltraStudio SDI/HDMI (Desktop Video SDK), and
+      10-bit DisplayPort/HDMI where macOS supports it.
+
+**Editor and content**
+- [ ] Subtitle font picker and appearance dialog (burn-in uses the bundled Liberation Sans with a
+      fixed style today).
+- [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping in the DCP
+      path, an audio upmixer.
+- [ ] DCP-o-matic project import.
+
+**Delivery**
+- [ ] Emailing KDMs (`lettre`); TMS upload (FTP/SCP).
 
 ---
 
@@ -1278,7 +883,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
   progress log at each phase end.
 - **UI:** `egui_kittest` smoke tests, plus the manual QA checklist (§10).
 
-## 10. Manual QA checklist (run before calling v1 done)
+## 10. Manual QA checklist (passed for 1.0 on 2026-10-10; rerun before each release)
 - [x] Feature DCP from a 2-hour 1080p ProRes: completes, ClairMeta clean, plays in
       DCP-o-matic Player and in ours.
 - [x] Scope 4K from a 2.39 source with Fill at 102%: no black edges, readouts correct.
@@ -1307,7 +912,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 | OpenJPEG speed | Phase 2.5: our own native + GPU encoder, plus frame parallelism and the encode cache. |
 | GPU Tier-1 slower than expected (research shows modest gains) | Per-stage CPU/GPU placement, chosen by self-benchmark; the hybrid fallback rule in Phase 2.5 bounds the effort. |
 | Our encoder produces non-conformant or worse-looking codestreams | Bit-identical GPU↔native tests, OpenJPEG decode of every frame, three conformance oracles, PSNR gate against OpenJPEG. |
-| FFmpeg build/link pain on macOS | Pin FFmpeg ≥ 6 via brew. Fallback: `ffmpeg-sidecar` (pipe raw frames from the ffmpeg binary). Both sit behind `MediaBackend`. |
+| Media decode coverage gaps in Ketkino (E-AC-3, AVI, 10-bit H.264 4:2:2…) | Listed in `ketkino.md` K7; fix as users report; the `ffmpeg` binary can pre-convert in the meantime. |
 | Real-time 4K playback on CPU | Adaptive `reduce`, a prefetch ring, and GPU colour conversion. |
 | Licence contamination from DCP-o-matic | Clean-room rule (§0.7), behaviour-only reference, and this documented decision. |
 | Spec documents are paywalled (SMPTE) | Use the public SMPTE drafts and RDD 52, the ISDCF docs, DCI spec v1.4.x (public), and ClairMeta's rule set as references. |
@@ -1359,6 +964,7 @@ step, benchmarks, findings, "resume here"). Update it after every step.
 | 2026-10-08 | Backlog: QC report, re-encode/edit existing DCPs, Player extras (external subtitles, waveform, Blackmagic/10-bit output) | Gaps vs EasyDCP; user approved |
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 | 2026-10-10 | FFmpeg removed from KDCP (K6); `kdcp-export` and all decoding on Ketkino | Ketkino met the K3/K4 acceptance; one engine, no LGPL bundle, smaller DMG |
+| 2026-10-13 | **KDCP 1.0.0.** Phases 0–8 closed and condensed in §8; open and partly done items moved to Phase 10 | User decision: the current build is 1.0 |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -1729,3 +1335,10 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   **Known gap:** the menu now owns ⌘Z, so Undo in a focused text field undoes the film, not the
   field. Cut/Copy/Paste are not in the Edit menu yet (⌘C/⌘V still reach egui). The per-mode
   `Mode::menus` from §7.0 is not built; film items live in fixed menus.
+
+- 2026-10-13 — **KDCP 1.0.0.** Workspace version 0.1.0 → 1.0.0 (`src/Cargo.toml`; the app
+  bundle and DMG take it from there). §8 cleaned: Phases 0–8 condensed into a "What 1.0
+  contains" table plus lessons; every open or partly done item (Phase 2.5 GPU steps, the shell
+  leftovers, Developer ID/notarization, the Player monitor shader and display picking, 3D
+  preview, verifier QCD, QC/edit/Player-extras remainders, the backlog) moved to the new
+  Phase 10. Phase 9 unchanged. Entries above describe the plan as it was at the time.
