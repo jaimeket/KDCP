@@ -487,6 +487,12 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
 | 2026-10-10 | Tone mapping: luminance shoulder in linear light with 203 cd/m² as white, not a per-channel curve | Colours keep their ratios; simple and stable. No gamut mapping beyond the primaries matrix and a clip |
 | 2026-10-10 | Pipeline on the CPU path; GPU stages left out of K5 | Software ProRes and the media engines are the limits (16 fps for 4K ProRes HQ); the GPU path matters once a GPU-side encoder input exists. Decide with K7 data |
 | 2026-10-10 | The Ctrl-C handler lives in `ketkino-hw` (the only crate with `unsafe`) | Keeps the "unsafe only here" rule; the CLI just reads a flag |
+| 2026-10-10 | **ProRes 422 goes to Apple's encoder (VideoToolbox) by default**; the software encoder is the fallback, and is used for 4444/4444 XQ, for an explicit bitrate, and with `KETKINO_HW=0` | Apple's encoder (the ProRes engine on Pro/Max chips; Apple's accelerated encoder on the base M1) ran HQ 1080p at 238 fps on 0.2 cores vs 54 fps on 5.5 cores in software, at equal quality (56.0 vs 55.9 dB). It is also the reference implementation |
+| 2026-10-10 | **H.264 defaults to the media engine** (`EncoderSettings::default().hardware = true`, presets too; `--software` forces `h264enc`), falling back to software when no session opens. Supersedes the 2026-10-10 "H.264 uses VideoToolbox only with `hardware`" row | Measured on real footage: VideoToolbox matches `h264enc`'s quality per bit in constant-quality mode and beats it by ~0.6 dB in VBR, at 4–8× the speed and ~0.1 cores. Only x264 `medium` (GPL, not in Ketkino) compresses better, by 25–45% |
+| 2026-10-10 | Hardware surfaces go from the decoder to a VideoToolbox encoder without touching the CPU: as they are when the size and chroma subsampling are right, otherwise scaled and placed (stretch, fill, letterbox) on the GPU into an IOSurface pixel buffer from a `SurfacePool` that the encoder takes (`GpuConverter::draw_to_surface`). Only when the job has no picture filters other than the fit; anything else downloads and runs on the CPU as before | The CPU copies and the float conversion, not the media engine, were what cost 3.8 cores per hardware encode; GPU scaling keeps Ketkino's Lanczos taps (FFmpeg's `scale_vt` is visibly softer: VMAF 91 vs 97) |
+| 2026-10-10 | A change of chroma subsampling (4:2:0 source to ProRes 4:2:2) is drawn on the GPU rather than left to VideoToolbox, and every input buffer is tagged with left (co-sited) chroma | Measured against a correct ¼/¾ upsampling: Ketkino's plane resampling beats VideoToolbox's own conversion by 4–6 dB on Cb/Cr, at about 10% of the speed. Untagged buffers made VideoToolbox move chroma by a quarter sample |
+| 2026-10-10 | `ketkino-scale` converts YUV to planar YUV directly (each plane resampled at its own resolution, then the bit depth changed) when matrix and range stay the same; the RGB round trip stays for everything else | The RGB path averaged chroma with a box filter: 15 dB worse on Cb/Cr from 4:2:0 to 4:2:2, and slower. The direct path matches the GPU's to the code value |
+| 2026-10-10 | Quality comparisons pin both inputs' colour tags (`setparams`) and pair frames by index | FFmpeg 9's filter graph silently converts between matrices when one input is tagged BT.709 and the other untagged, which made Ketkino's correctly tagged outputs look 4–18 dB worse than they were |
 
 ---
 
@@ -783,3 +789,45 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   only; DMG 25.5 → 16.7 MB; `cargo xtask ci` passes. The FFmpeg A/B decoder test and the Preferences
   decoder switch are gone. **Open:** the manual QA of plan.md §10 (not run); the risk row "FFmpeg
   A/B in KDCP stays until K6" no longer applies.
+- 2026-10-12 — **Encoders against FFmpeg, and the GPU path for encoding.** Measured on the M1 with
+  Tears of Steel (1080p and 4K clips), scored with PSNR, SSIM and VMAF against the source.
+  - **First, the measurement:** FFmpeg 9 converts between matrices when one input of `psnr` is
+    tagged BT.709 and the other untagged. Ketkino tags its outputs and x264/FFmpeg don't, so Ketkino
+    looked 4–18 dB worse than it was (ProRes HQ "37.6 dB" was really 56.1). Comparisons now pin the
+    tags and pair frames by index (§11).
+  - **Baseline after that correction:** software ProRes already beat `prores_ks` (+0.4–1.9 dB at
+    13% smaller files, same speed on fewer cores). VideoToolbox H.264 beat FFmpeg's VideoToolbox by
+    0.6–1.2 dB but used 3.8 cores against 0.9 (CPU copies and a float RGB conversion of every frame).
+    Software H.264 was the weak spot: about x264 `veryfast` quality at 20% more bits, 3–7× slower.
+  - **ProRes 422 on Apple's encoder** (VideoToolbox: `VtCodec::ProRes`), software as the fallback
+    and for 4444, bitrate overrides and `KETKINO_HW=0`. **H.264 defaults to the media engine**
+    (`--software` for `h264enc`); either falls back to software when no session opens.
+  - **No CPU between decoder and encoder:** decoded surfaces go to the encoder as they are, or are
+    scaled/cropped/letterboxed on the GPU (`GpuConverter::{submit_draw, draw_to_surface}`, same taps
+    as the CPU) into IOSurface buffers from `ketkino_hw::SurfacePool` that the encoder takes. Fit and
+    stretch run there; other picture filters keep the CPU path. One picture in flight.
+  - **Fixes found on the way:** VideoToolbox moved chroma by a quarter sample on untagged input
+    buffers (now tagged left-sited; this affected earlier hardware H.264/HEVC encodes too); the CPU
+    YUV→YUV conversion lost 15 dB on chroma (direct path added); ProRes 4444/4444 XQ failed in the
+    pipeline (no conversion to `Yuva444p12`; alpha now kept, byte-identical); `Fit` fill cropped at
+    odd offsets differently on GPU and CPU (both use `Crop::rect` now).
+  - **Results (fps, CPU cores in use; quality vs source):**
+
+    | Job | Before | Now | FFmpeg's best |
+    |---|---|---|---|
+    | ProRes HQ 1080p | 54 fps, 5.5 cores, 55.9 dB | 162–176 fps, 0.3 cores, 56.5 dB | `prores_videotoolbox` 193 fps, 1.2 cores, 54.5 dB (chroma 4–6 dB worse); `prores_ks` 56 fps, 7.3 cores |
+    | H.264 1080p 4 Mbit/s | 199 fps (VT), 3.8 cores | 194–198 fps, 0.1 cores, 46.1 dB, VMAF 97.4 | `h264_videotoolbox` 215 fps, 0.9 cores, 45.6 dB, VMAF 96.6 |
+    | 4K → 1080p H.264 4 Mbit/s | 56 fps, 4.4 cores, VMAF 97.2 | 146–166 fps, 0.2–0.4 cores, VMAF 97.1 | CPU scale 153 fps, 6 cores, VMAF 96.1; `scale_vt` 100 fps, VMAF 91.3 |
+    | 4K → 1080p ProRes Proxy | 51 fps, 4.3 cores | 166 fps, 0.3 cores, VMAF 99.1 | `scale_vt` + VT 106 fps, VMAF 94.1 |
+    | ProRes HQ, software encoder (CPU conversion) | Cb/Cr 41.8/38.5 dB | 57.2/53.5 dB | — |
+
+  - **Tests:** `ketkino-gpu/tests/zero_copy.rs` draws hardware frames into NV12/P010/P210 surfaces
+    (stretch, letterbox, crop) and checks them against the CPU: luma within one source code value,
+    bars black, chroma within ~1 code on average. `cargo fmt`, `clippy -D warnings`, `cargo test
+    --workspace` (762 passed, 33 ignored); `kdcp-export` and `kdcp-media` pass.
+  - **Not done / open:** x264 `medium` still compresses 25–45% better than any H.264 here; matching it
+    needs a much stronger software encoder (psy, mb-tree, trellis), a large project. ProRes 4444 on
+    VideoToolbox (alpha needs `y416` input). Other picture filters (deinterlace, tone map, burn-in,
+    pad, crop) on the GPU. **Bug seen, not fixed:** a MOV cut by stream copy with an edit list that
+    starts after the first key frame yields 8 pre-roll pictures that FFmpeg (correctly) hides; Ketkino
+    decodes and encodes them.

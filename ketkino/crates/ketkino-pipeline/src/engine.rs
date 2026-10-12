@@ -3,7 +3,7 @@
 //! places between stages, so memory does not grow with the length of the file.
 
 use crate::job::{Control, TranscodeJob};
-use crate::plan::{Plan, audio_chain, video_chain};
+use crate::plan::{Plan, audio_chain, fit_of, video_chain};
 use crate::sink::PacketSink;
 use ketkino_codec::{AudioSpec, DecoderOptions, Encoder, Frame, InputFormat, MediaReader, StreamSpec, convert_samples, open_encoder};
 use ketkino_core::{AudioFrame, Error, Packet, Result, SampleFormat, Timestamp, VideoFrame};
@@ -125,7 +125,9 @@ pub(crate) fn run_outputs(mut outputs: Vec<Output>, ctl: &Control) -> Result<Vec
     let vstream = outputs.iter().zip(&want_v).find(|(_, w)| **w).and_then(|(o, _)| o.plan.vstream);
     let astream = outputs.iter().zip(&want_a).find(|(_, w)| **w).and_then(|(o, _)| o.plan.astream);
     let streams: Vec<usize> = [vstream, astream].into_iter().flatten().collect();
-    let mut reader = MediaReader::new(ketkino_format::open_path(&plan0.input)?, &streams, DecoderOptions { hw: job0.hw, gpu_surfaces: false })?;
+    // Surfaces when some output can encode them as they are; the others download them.
+    let gpu_surfaces = outputs.iter().zip(&want_v).any(|(o, w)| *w && o.plan.surfaces);
+    let mut reader = MediaReader::new(ketkino_format::open_path(&plan0.input)?, &streams, DecoderOptions { hw: job0.hw, gpu_surfaces })?;
     // Where to start reading: a segment starts at its first picture's time.
     let seek_to = match (vstream, outputs[0].slice.frames) {
         (Some(_), Some((start, _))) if start > 0 => Some(plan0.origin + start as f64 / plan0.rate.as_f64()),
@@ -342,15 +344,17 @@ fn video_stage(
     cut: &AtomicBool,
 ) -> Result<()> {
     let conv = plan.vconv.clone().ok_or_else(|| Error::invalid("no video converter"))?;
-    let mut chain = video_chain(job, plan.rate, plan.origin);
+    // With surfaces, the fit is done when the picture is sent (on the GPU when it can be).
+    let mut chain = video_chain(job, plan.rate, plan.origin, !plan.surfaces);
+    let mut pictures = Pictures::new(conv, if plan.surfaces { fit_of(job) } else { None });
     let (start, mut end) = slice.frames.unwrap_or((0, None));
     if let Some(m) = job.max_frames {
         end = Some(end.map_or(start + m, |e| e.min(start + m)));
     }
     let mut clock = FrameRate::new(plan.rate).with_origin(plan.origin).with_range(start, end);
     let mut out = Outbox { lane, tx, first: true };
-    let sent = |f: VideoFrame, enc: &mut Box<dyn Encoder>, out: &mut Outbox| -> Result<()> {
-        send_picture(enc.as_mut(), &conv, f)?;
+    let mut sent = |f: VideoFrame, enc: &mut Box<dyn Encoder>, out: &mut Outbox| -> Result<()> {
+        pictures.send(enc.as_mut(), f)?;
         counts.video_frames.fetch_add(1, AtomicOrdering::Relaxed);
         flags.ctl.progress.add_frames(1);
         out.drain(enc.as_mut())
@@ -359,6 +363,8 @@ fn video_stage(
         if flags.halted() {
             return Err(Error::Cancelled);
         }
+        // Filters work on CPU frames.
+        let f = if plan.surfaces { f } else { f.to_cpu()? };
         for filtered in run_video(&mut chain, f)? {
             for o in ketkino_filter::VideoFilter::process(&mut clock, filtered)? {
                 sent(o, &mut enc, &mut out)?;
@@ -380,14 +386,147 @@ fn video_stage(
             sent(o, &mut enc, &mut out)?;
         }
     }
+    pictures.flush(enc.as_mut())?;
     out.finish(enc.as_mut())
 }
 
-/// Converts a picture to the encoder's format and size and sends it.
-fn send_picture(enc: &mut dyn Encoder, conv: &ConvertOptions, f: VideoFrame) -> Result<()> {
-    let f = f.to_cpu()?;
-    let out = convert(&f, conv)?;
-    enc.send(Some(&Frame::Video(out)))
+/// Brings pictures to the encoder's format and size and sends them, the cheapest way that works:
+/// 1. a hardware surface the encoder takes as it is (no copy, no conversion);
+/// 2. a hardware surface scaled and placed on the GPU into a surface the encoder takes (no CPU
+///    copy; `Lanczos`-class taps, the same as on the CPU);
+/// 3. on the CPU: download, fit, convert.
+struct Pictures {
+    conv: ConvertOptions,
+    /// The fit left out of the filter chain (done here).
+    fit: Option<ketkino_filter::Fit>,
+    #[cfg(target_os = "macos")]
+    gpu: GpuDraw,
+    /// The picture being drawn on the GPU, sent once the next one is submitted (or at the end).
+    #[cfg(target_os = "macos")]
+    pending: Option<ketkino_gpu::PendingDraw>,
+    /// A draw failed: no more for this output.
+    #[cfg(target_os = "macos")]
+    gpu_failed: bool,
+}
+
+#[cfg(target_os = "macos")]
+enum GpuDraw {
+    Untried,
+    Ready(Box<(ketkino_gpu::GpuConverter, ketkino_hw::SurfacePool)>),
+    Unavailable,
+}
+
+impl Pictures {
+    fn new(conv: ConvertOptions, fit: Option<ketkino_filter::Fit>) -> Self {
+        Pictures {
+            conv,
+            fit,
+            #[cfg(target_os = "macos")]
+            gpu: if std::env::var("KETKINO_GPU").is_ok_and(|v| v.trim() == "0") { GpuDraw::Unavailable } else { GpuDraw::Untried },
+            #[cfg(target_os = "macos")]
+            pending: None,
+            #[cfg(target_os = "macos")]
+            gpu_failed: false,
+        }
+    }
+
+    /// Sends the picture still being drawn, if any.
+    fn flush(&mut self, enc: &mut dyn Encoder) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if let (Some(p), GpuDraw::Ready(g)) = (self.pending.take(), &self.gpu) {
+            let f = g.0.finish_draw(p)?;
+            return enc.send(Some(&Frame::Video(f)));
+        }
+        let _ = enc;
+        Ok(())
+    }
+
+    fn send(&mut self, enc: &mut dyn Encoder, f: VideoFrame) -> Result<()> {
+        // Surfaces keep their range: the encoder writes the stream's own, so they must agree.
+        let surface_ok =
+            matches!(f.data, ketkino_core::FrameData::Surface(_)) && self.conv.crop.is_none() && self.conv.out_range.is_none_or(|r| r == f.colour.range);
+        let size = self.conv.size.unwrap_or((f.width, f.height));
+        if surface_ok {
+            let place = match &self.fit {
+                Some(fit) => {
+                    let p = fit.placement(f.width, f.height, f.sar, f.format);
+                    #[cfg(target_os = "macos")]
+                    let p = ketkino_gpu::Placement { crop: p.crop, size: p.size, at: p.at };
+                    p
+                }
+                #[cfg(target_os = "macos")]
+                None => ketkino_gpu::Placement { crop: None, size, at: (0, 0) },
+                #[cfg(not(target_os = "macos"))]
+                None => ketkino_filter::Placement { crop: None, size, at: (0, 0) },
+            };
+            // As it is only when nothing changes but the layout: a change of chroma subsampling
+            // (4:2:0 to ProRes's 4:2:2) is drawn on the GPU, whose chroma interpolation is closer
+            // to the source than VideoToolbox's own conversion (4-6 dB on Cb/Cr, measured on two
+            // 1080p H.264 sources; about 10% slower).
+            let same_chroma = enc.surface_format().is_none_or(|s| s.chroma_shift() == f.format.chroma_shift());
+            let identity = same_chroma && place.crop.is_none() && place.size == (f.width, f.height) && place.at == (0, 0) && size == (f.width, f.height);
+            if identity && enc.takes_surface(&f) {
+                self.flush(enc)?;
+                return enc.send(Some(&Frame::Video(f)));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(drawn) = self.draw(enc, &f, &place, size) {
+                // One picture in flight: the GPU draws this one while the encoder takes the last.
+                if let (Some(prev), GpuDraw::Ready(g)) = (self.pending.replace(drawn), &self.gpu) {
+                    let prev = g.0.finish_draw(prev)?;
+                    return enc.send(Some(&Frame::Video(prev)));
+                }
+                return Ok(());
+            }
+        }
+        self.flush(enc)?;
+        let mut f = f.to_cpu()?;
+        if let Some(fit) = &mut self.fit {
+            f = fit.process(f)?.remove(0);
+        }
+        let out = convert(&f, &self.conv)?;
+        enc.send(Some(&Frame::Video(out)))
+    }
+
+    /// The picture drawn on the GPU into a surface the encoder takes, or `None` (no GPU, or the
+    /// encoder takes no surfaces): the caller then works on the CPU. A GPU failure is logged once
+    /// and the GPU isn't tried again for this output.
+    #[cfg(target_os = "macos")]
+    fn draw(&mut self, enc: &dyn Encoder, f: &VideoFrame, place: &ketkino_gpu::Placement, size: (u32, u32)) -> Option<ketkino_gpu::PendingDraw> {
+        if matches!(self.gpu, GpuDraw::Untried) {
+            let full = f.colour.range == ketkino_core::ColourRange::Full;
+            let made = enc.surface_format().and_then(|fmt| {
+                let gpu = ketkino_gpu::GpuConverter::new()?;
+                let pool = ketkino_hw::SurfacePool::new(fmt, full, size.0, size.1).map_err(|e| log::info!("no output surfaces: {e}")).ok()?;
+                Some(Box::new((gpu, pool)))
+            });
+            self.gpu = made.map_or(GpuDraw::Unavailable, GpuDraw::Ready);
+        }
+        let GpuDraw::Ready(g) = &self.gpu else { return None };
+        if self.gpu_failed {
+            return None;
+        }
+        match g.0.submit_draw(f, place, self.conv.filter, &g.1) {
+            Ok(mut d) if enc.takes_surface(d.frame()) => {
+                if self.fit.is_some() {
+                    d.set_sar(ketkino_core::Rational::new(1, 1));
+                }
+                Some(d)
+            }
+            Ok(_) => {
+                log::warn!("the encoder refused a GPU surface; using the CPU");
+                // Keep the context: a picture drawn before may still be in flight.
+                self.gpu_failed = true;
+                None
+            }
+            Err(e) => {
+                log::warn!("GPU scaling failed ({e}); using the CPU");
+                // Keep the context: a picture drawn before may still be in flight.
+                self.gpu_failed = true;
+                None
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

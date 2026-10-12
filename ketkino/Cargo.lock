@@ -853,6 +853,8 @@ dependencies = [
  "ketkino-core",
  "ketkino-filter",
  "ketkino-format",
+ "ketkino-gpu",
+ "ketkino-hw",
  "ketkino-scale",
  "ketkino-testkit",
  "log",

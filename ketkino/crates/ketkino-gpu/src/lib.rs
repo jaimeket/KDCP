@@ -10,6 +10,11 @@ use ketkino_core::{ColourInfo, ColourMatrix, ColourRange, Error, FrameData, Pixe
 use ketkino_scale::{ChromaSiting, ConvertOptions, yuv_coeffs};
 use wgpu::util::DeviceExt;
 
+#[cfg(target_os = "macos")]
+mod surface;
+#[cfg(target_os = "macos")]
+pub use surface::{PendingDraw, Placement};
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
@@ -158,6 +163,9 @@ pub struct GpuConverter {
     importer: Option<ketkino_hw::metal::MetalImporter>,
     /// Buffers waiting to be reused (allocating tens of MB per 4K frame is slow).
     pool: std::sync::Mutex<Vec<wgpu::Buffer>>,
+    /// Render pipelines that pack planes into surfaces, by target format and entry point.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pack: std::sync::Mutex<std::collections::HashMap<(wgpu::TextureFormat, String), wgpu::RenderPipeline>>,
     /// Filter taps on the GPU, by (source size, output size, filter).
     taps: std::sync::Mutex<std::collections::HashMap<(u32, u32, u8), std::sync::Arc<GpuTaps>>>,
     pub adapter_name: String,
@@ -186,8 +194,12 @@ impl GpuConverter {
         let adapter_name = adapter.get_info().name;
         // 16-bit textures for 10/12-bit planes; mappable storage buffers so results are read where
         // the GPU wrote them (unified memory: no staging copy).
-        let features =
-            adapter.features() & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS | wgpu::Features::TIMESTAMP_QUERY);
+        // Adapter-specific format features: Metal renders into R16/RG16 (10-bit output surfaces).
+        let features = adapter.features()
+            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+                | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS
+                | wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("ketkino-gpu"),
             required_features: features,
@@ -237,6 +249,7 @@ impl GpuConverter {
             #[cfg(target_os = "macos")]
             importer,
             pool: std::sync::Mutex::new(Vec::new()),
+            pack: std::sync::Mutex::new(std::collections::HashMap::new()),
             taps: std::sync::Mutex::new(std::collections::HashMap::new()),
             adapter_name,
             device,

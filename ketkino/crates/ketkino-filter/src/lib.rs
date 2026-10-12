@@ -17,7 +17,7 @@ mod tonemap;
 pub use audio::{Gain, Remix, Resample};
 pub use deint::{DeintMode, Deinterlace};
 pub use fps::FrameRate;
-pub use geometry::{Crop, Fit, FitMode, Pad, Scale, to_planar};
+pub use geometry::{Crop, Fit, FitMode, Pad, Placement, Scale, to_planar};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use overlay::{Burnin, BurninPosition};
 pub use tonemap::{ToneCurve, Tonemap};

@@ -15,7 +15,8 @@ use objc2_core_media::{
 use objc2_core_video::{
     CVImageBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelBufferPixelFormatTypeKey,
+    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
 };
 use objc2_video_toolbox::{
     VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord, VTDecompressionSession,
@@ -508,4 +509,69 @@ fn make_frame(p: Picture, stream: &HwStream) -> Result<VideoFrame> {
         FrameData::Cpu(download(&p.buffer, format, w, h)?)
     };
     Ok(VideoFrame { width: w, height: h, format, colour, pts, duration: None, sar: stream.sar, interlaced: false, top_field_first: false, data })
+}
+
+/// IOSurface-backed, Metal-compatible pixel buffers for pictures made on the GPU (scaled, placed)
+/// and handed to a VideoToolbox encoder: biplanar `Nv12`, `P010` or `P210`, video range or full.
+pub struct SurfacePool {
+    pool: CFRetained<CVPixelBufferPool>,
+    format: PixelFormat,
+    width: u32,
+    height: u32,
+}
+
+// SAFETY: CVPixelBufferPool is thread safe (Apple: buffers may be created from any thread).
+unsafe impl Send for SurfacePool {}
+// SAFETY: as above; `&SurfacePool` only creates buffers.
+unsafe impl Sync for SurfacePool {}
+
+impl SurfacePool {
+    pub fn new(format: PixelFormat, full_range: bool, width: u32, height: u32) -> Result<Self> {
+        let code = match (format, full_range) {
+            (PixelFormat::Nv12, false) => b"420v",
+            (PixelFormat::Nv12, true) => b"420f",
+            (PixelFormat::P010, false) => b"x420",
+            (PixelFormat::P010, true) => b"xf20",
+            (PixelFormat::P210, false) => b"x422",
+            (PixelFormat::P210, true) => b"xf22",
+            (f, _) => return Err(Error::unsupported(format!("surfaces in {f:?}"))),
+        };
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(Error::invalid(format!("a {width}x{height} surface")));
+        }
+        let (pf, w, h) = (CFNumber::new_i32(fourcc(code) as i32), CFNumber::new_i32(width as i32), CFNumber::new_i32(height as i32));
+        let io = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
+        // SAFETY: reading immutable framework constants.
+        let keys: [&CFString; 5] = unsafe {
+            [
+                kCVPixelBufferPixelFormatTypeKey,
+                kCVPixelBufferWidthKey,
+                kCVPixelBufferHeightKey,
+                kCVPixelBufferIOSurfacePropertiesKey,
+                kCVPixelBufferMetalCompatibilityKey,
+            ]
+        };
+        let attrs = CFDictionary::<CFString, CFType>::from_slices(&keys, &[pf.as_ref(), w.as_ref(), h.as_ref(), io.as_ref(), CFBoolean::new(true).as_ref()]);
+        let mut out: *mut CVPixelBufferPool = std::ptr::null_mut();
+        // SAFETY: valid attribute dictionary and out-pointer; the pool is returned retained (+1).
+        let status = unsafe { CVPixelBufferPool::create(None, None, Some(attrs.as_opaque()), NonNull::from(&mut out)) };
+        let pool = NonNull::new(out).filter(|_| status == 0).ok_or_else(|| Error::invalid(format!("CVPixelBufferPoolCreate failed ({status})")))?;
+        // SAFETY: created retained (+1); `CFRetained` takes that reference over.
+        Ok(SurfacePool { pool: unsafe { CFRetained::from_raw(pool) }, format, width, height })
+    }
+
+    /// A fresh surface (contents undefined) for the GPU to fill.
+    pub fn surface(&self) -> Result<VtSurface> {
+        let mut raw: *mut CVImageBuffer = std::ptr::null_mut();
+        // SAFETY: the pool is valid and `raw` a valid out-pointer.
+        let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut raw)) };
+        let raw = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| Error::invalid(format!("no pixel buffer from the pool ({status})")))?;
+        // SAFETY: returned retained (+1).
+        let buffer = unsafe { CFRetained::from_raw(raw) };
+        for (key, value) in crate::venc::chroma_left() {
+            // SAFETY: the buffer is valid and the value is a chroma location string, as the key documents.
+            unsafe { buffer.set_attachment(key, &value, objc2_core_video::CVAttachmentMode::ShouldPropagate) };
+        }
+        Ok(VtSurface { buffer, format: self.format, width: self.width, height: self.height })
+    }
 }

@@ -12,7 +12,7 @@ const USAGE: &str = "usage: ketkino probe [--json] <file>
 
 transcode options (they override the preset):
   codecs     --vcodec h264|hevc|prores|dnxhr|png|tiff|dpx|none   --acodec aac|pcm16|pcm24|pcm32|pcmf32|none
-  rate       --crf Q | --bitrate KBPS | --vbr TARGET_KBPS:MAX_KBPS   --profile P   --gop N   --bframes N   --hardware
+  rate       --crf Q | --bitrate KBPS | --vbr TARGET_KBPS:MAX_KBPS   --profile P   --speed S   --gop N   --bframes N   --software
   picture    --size WxH [--fit letterbox|fill|stretch]   --fps N|N/D   --max-fps N   --frames N
              --crop X,Y,W,H   --pad WxH   --deinterlace [field]   --tonemap   --burnin TEXT ({tc} {frame} {time})
   colour     --hdr pq|hlg|sdr   (tags only; --tonemap changes the picture)
@@ -100,6 +100,7 @@ struct Flags {
     vcodec: Option<String>,
     acodec: Option<String>,
     profile: Option<String>,
+    speed: Option<String>,
     crf: Option<f32>,
     bitrate: Option<u32>,
     vbr: Option<(u32, u32)>,
@@ -108,6 +109,7 @@ struct Flags {
     frames: Option<u64>,
     faststart: bool,
     hardware: bool,
+    software: bool,
     size: Option<(u32, u32)>,
     fit: Option<ketkino_pipeline::Fit>,
     fps: Option<ketkino_core::Rational>,
@@ -143,6 +145,7 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
             "--vcodec" => f.vcodec = Some(val("--vcodec")?),
             "--acodec" => f.acodec = Some(val("--acodec")?),
             "--profile" => f.profile = Some(val("--profile")?),
+            "--speed" => f.speed = Some(val("--speed")?),
             "--crf" => f.crf = Some(num(&val("--crf")?, "--crf")? as f32),
             "--bitrate" => f.bitrate = Some(num(&val("--bitrate")?, "--bitrate")? as u32),
             "--gop" => f.gop = Some(num(&val("--gop")?, "--gop")? as u32),
@@ -150,6 +153,7 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
             "--frames" => f.frames = Some(num(&val("--frames")?, "--frames")? as u64),
             "--faststart" => f.faststart = true,
             "--hardware" => f.hardware = true,
+            "--software" => f.software = true,
             "--quiet" => f.quiet = true,
             "--tonemap" => f.tonemap = true,
             "--hdr" => f.hdr = Some(val("--hdr")?),
@@ -258,6 +262,9 @@ fn build_job(f: &Flags) -> Result<ketkino_pipeline::TranscodeJob, String> {
         if let Some(p) = &f.profile {
             s.profile = Some(p.clone());
         }
+        if let Some(p) = &f.speed {
+            s.preset = Some(p.clone());
+        }
         if let Some(q) = f.crf {
             s.rate = RateControl::Quality(q);
         }
@@ -273,7 +280,7 @@ fn build_job(f: &Flags) -> Result<ketkino_pipeline::TranscodeJob, String> {
         if let Some(b) = f.bframes {
             s.bframes = b;
         }
-        s.hardware |= f.hardware;
+        s.hardware = (s.hardware || f.hardware) && !f.software;
     }
     job.max_frames = f.frames.or(job.max_frames);
     job.mux.faststart |= f.faststart;

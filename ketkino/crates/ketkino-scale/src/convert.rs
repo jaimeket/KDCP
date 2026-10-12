@@ -21,7 +21,7 @@ pub struct ConvertOptions {
     /// the frame). With `size` the cropped part is what gets scaled. Chroma is cropped to the
     /// samples covering it, so an odd `x` or `y` shifts chroma by half a sample.
     pub crop: Option<(u32, u32, u32, u32)>,
-    /// Output format: `Rgb8`, `Rgba8`, `Rgb48` or `Rgba64`.
+    /// Output format: `Rgb8`, `Rgba8`, `Rgb48`, `Rgba64`, or planar YUV (with alpha: `Yuva444p12`).
     pub format: PixelFormat,
     /// Output size; `None` keeps the source size.
     pub size: Option<(u32, u32)>,
@@ -252,7 +252,7 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     let FrameData::Cpu(planes) = &src.data else {
         return Err(Error::invalid("convert needs a CPU frame; download the hardware surface first"));
     };
-    let planar_yuv_out = opts.format.is_yuv() && opts.format.plane_count() == 3;
+    let planar_yuv_out = opts.format.is_yuv() && (opts.format.plane_count() == 3 || opts.format == PixelFormat::Yuva444p12);
     if !planar_yuv_out && !matches!(opts.format, PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb48 | PixelFormat::Rgba64) {
         return Err(Error::unsupported(format!("converting to {:?}", opts.format)));
     }
@@ -319,6 +319,25 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
         }
         other => return Err(Error::unsupported(format!("converting from {other:?}"))),
     };
+
+    // YUV to planar YUV with the same matrix and range: resample each plane at its own resolution
+    // (chroma at the output's subsampling) and change the bit depth, with no trip through RGB. This
+    // is what the GPU does too; the RGB path below averages chroma with a box filter, which cost
+    // 15 dB on Cb/Cr going from 4:2:0 to 4:2:2.
+    if let Mode::Yuv(k) = &mode
+        && !k.identity
+        && chans.len() == 3
+        && opts.format.is_yuv()
+        && opts.format.plane_count() == 3
+    {
+        let src_range = match opts.range.unwrap_or(src.colour.range) {
+            ColourRange::Unspecified => ColourRange::Limited,
+            r => r,
+        };
+        if opts.out_range.unwrap_or(src_range) == src_range {
+            return Ok(yuv_direct(src, opts, &chans, dw, dh, resolve_matrix(src, opts), src_range));
+        }
+    }
 
     // Scaling: resample each channel at its own size, so chroma is filtered at chroma resolution.
     // A crop is resampled too (identity taps when nothing is scaled): chroma regions don't always
@@ -437,6 +456,61 @@ pub fn convert(src: &VideoFrame, opts: &ConvertOptions) -> Result<VideoFrame> {
     })
 }
 
+/// Planar YUV from YUV planes with the same matrix and range: each plane resampled to its output
+/// size (when it differs, or a crop asks for it), then brought to the output bit depth.
+fn yuv_direct(src: &VideoFrame, opts: &ConvertOptions, chans: &[Chan], dw: usize, dh: usize, matrix: ColourMatrix, range: ColourRange) -> VideoFrame {
+    let fmt = opts.format;
+    let (sx, sy) = fmt.chroma_shift();
+    let (cw, ch) = (dw.div_ceil(1 << sx), dh.div_ceil(1 << sy));
+    let (sd, od) = (src.format.bit_depth() as i32, fmt.bit_depth() as i32);
+    let factor = 2f32.powi(od - sd);
+    let maxv = ((1u32 << od) - 1) as f32;
+    let bps = if od > 8 { 2 } else { 1 };
+    let planes = chans
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let (tw, th) = if i == 0 { (dw, dh) } else { (cw, ch) };
+            let scaled;
+            let c = if (c.w, c.h) != (tw, th) || opts.crop.is_some() {
+                scaled = c.resized(tw, th, opts.filter);
+                &scaled
+            } else {
+                c
+            };
+            let stride = tw * bps;
+            let mut data = vec![0u8; stride * th];
+            data.par_chunks_mut(stride).enumerate().for_each_init(
+                || vec![0f32; tw],
+                |buf, (y, row)| {
+                    c.row(y, buf);
+                    for (x, v) in buf.iter().enumerate() {
+                        let q = (v * factor).round().clamp(0.0, maxv) as u16;
+                        if bps == 2 {
+                            row[2 * x..2 * x + 2].copy_from_slice(&q.to_le_bytes());
+                        } else {
+                            row[x] = q as u8;
+                        }
+                    }
+                },
+            );
+            Plane { data, stride }
+        })
+        .collect();
+    VideoFrame {
+        width: dw as u32,
+        height: dh as u32,
+        format: fmt,
+        colour: ColourInfo { matrix, range, ..src.colour },
+        pts: src.pts,
+        duration: src.duration,
+        sar: src.sar,
+        interlaced: src.interlaced,
+        top_field_first: src.top_field_first,
+        data: FrameData::Cpu(Planes(planes)),
+    }
+}
+
 /// Planar YUV output: rows come out as RGB in `0..=1`, go to Y'CbCr with the matrix, and chroma
 /// is averaged down to the output's subsampling (box filter vertically, siting-aware horizontally).
 fn yuv_out(
@@ -485,6 +559,10 @@ fn yuv_out(
     let (ystride, cstride) = (dw * bps, cw * bps);
     let mut planes = [vec![0u8; ystride * dh], vec![0u8; cstride * ch], vec![0u8; cstride * ch]];
     let group = 1usize << ssy;
+    // Alpha (full range, the source's or opaque) as a fourth plane; without it, one byte per row
+    // group so the planes still zip.
+    let alpha = fmt.has_alpha();
+    let (mut pa, achunk) = if alpha { (vec![0u8; ystride * dh], ystride * group) } else { (vec![0u8; dh.div_ceil(group)], 1) };
     let centre = opts.siting == ChromaSiting::Centre;
     let put = |out: &mut [u8], i: usize, v: f32| {
         let q = (v.clamp(0.0, maxv) + 0.5) as u16;
@@ -495,41 +573,56 @@ fn yuv_out(
         }
     };
     let [py, pu, pv] = &mut planes;
-    py.par_chunks_mut(ystride * group).zip(pu.par_chunks_mut(cstride)).zip(pv.par_chunks_mut(cstride)).enumerate().for_each_init(
-        || (Scratch::new(dw, scratch_w), Scratch::new(dw, scratch_w), vec![0f32; dw], vec![0f32; dw]),
-        |(s0, s1, cu, cv), (g, ((yrows, urow), vrow))| {
-            let rows = yrows.len() / ystride;
-            cu.fill(0.0);
-            cv.fill(0.0);
-            for r in 0..rows {
-                let s = if r == 0 { &mut *s0 } else { &mut *s1 };
-                compute(g * group + r, s, 1.0);
-                let yrow = &mut yrows[r * ystride..(r + 1) * ystride];
-                for x in 0..dw {
-                    let (rr, gg, bb) = (s.a[x], s.b[x], s.c[x]);
-                    let y = kr * rr + kg * gg + kb * bb;
-                    put(yrow, x, y_off + y_span * y);
-                    cu[x] += ku * (bb - y) / rows as f32;
-                    cv[x] += kv * (rr - y) / rows as f32;
+    py.par_chunks_mut(ystride * group)
+        .zip(pu.par_chunks_mut(cstride))
+        .zip(pv.par_chunks_mut(cstride))
+        .zip(pa.par_chunks_mut(achunk))
+        .enumerate()
+        .for_each_init(
+            || (Scratch::new(dw, scratch_w), Scratch::new(dw, scratch_w), vec![0f32; dw], vec![0f32; dw]),
+            |(s0, s1, cu, cv), (g, (((yrows, urow), vrow), arows))| {
+                let rows = yrows.len() / ystride;
+                cu.fill(0.0);
+                cv.fill(0.0);
+                for r in 0..rows {
+                    let s = if r == 0 { &mut *s0 } else { &mut *s1 };
+                    compute(g * group + r, s, 1.0);
+                    let yrow = &mut yrows[r * ystride..(r + 1) * ystride];
+                    for x in 0..dw {
+                        let (rr, gg, bb) = (s.a[x], s.b[x], s.c[x]);
+                        let y = kr * rr + kg * gg + kb * bb;
+                        put(yrow, x, y_off + y_span * y);
+                        cu[x] += ku * (bb - y) / rows as f32;
+                        cv[x] += kv * (rr - y) / rows as f32;
+                    }
+                    if alpha {
+                        let arow = &mut arows[r * ystride..(r + 1) * ystride];
+                        for x in 0..dw {
+                            put(arow, x, s.alpha[x] * maxv);
+                        }
+                    }
                 }
-            }
-            for i in 0..cw {
-                let at = |v: &[f32], x: usize| v[x.min(dw - 1)];
-                let (u, v) = if ssx == 0 {
-                    (cu[i], cv[i])
-                } else if centre {
-                    (0.5 * (at(cu, 2 * i) + at(cu, 2 * i + 1)), 0.5 * (at(cv, 2 * i) + at(cv, 2 * i + 1)))
-                } else {
-                    let l = (2 * i).saturating_sub(1);
-                    (0.25 * at(cu, l) + 0.5 * at(cu, 2 * i) + 0.25 * at(cu, 2 * i + 1), 0.25 * at(cv, l) + 0.5 * at(cv, 2 * i) + 0.25 * at(cv, 2 * i + 1))
-                };
-                put(urow, i, c_off + c_span * u);
-                put(vrow, i, c_off + c_span * v);
-            }
-        },
-    );
+                for i in 0..cw {
+                    let at = |v: &[f32], x: usize| v[x.min(dw - 1)];
+                    let (u, v) = if ssx == 0 {
+                        (cu[i], cv[i])
+                    } else if centre {
+                        (0.5 * (at(cu, 2 * i) + at(cu, 2 * i + 1)), 0.5 * (at(cv, 2 * i) + at(cv, 2 * i + 1)))
+                    } else {
+                        let l = (2 * i).saturating_sub(1);
+                        (0.25 * at(cu, l) + 0.5 * at(cu, 2 * i) + 0.25 * at(cu, 2 * i + 1), 0.25 * at(cv, l) + 0.5 * at(cv, 2 * i) + 0.25 * at(cv, 2 * i + 1))
+                    };
+                    put(urow, i, c_off + c_span * u);
+                    put(vrow, i, c_off + c_span * v);
+                }
+            },
+        );
     let colour = ColourInfo { matrix, range: out_range, ..src.colour };
     let [dy, du, dv] = planes;
+    let mut out = vec![Plane { data: dy, stride: ystride }, Plane { data: du, stride: cstride }, Plane { data: dv, stride: cstride }];
+    if alpha {
+        out.push(Plane { data: pa, stride: ystride });
+    }
     Ok(VideoFrame {
         width: dw as u32,
         height: dh as u32,
@@ -540,7 +633,7 @@ fn yuv_out(
         sar: src.sar,
         interlaced: src.interlaced,
         top_field_first: src.top_field_first,
-        data: FrameData::Cpu(Planes(vec![Plane { data: dy, stride: ystride }, Plane { data: du, stride: cstride }, Plane { data: dv, stride: cstride }])),
+        data: FrameData::Cpu(Planes(out)),
     })
 }
 

@@ -13,7 +13,7 @@ ketkino presets [--dir DIR] [--show NAME]                        list, or print 
 ```
 
 `transcode` options change what the preset says: `--vcodec --acodec --crf --bitrate --vbr
---profile --gop --bframes --hardware --size --fit --fps --max-fps --frames --crop --pad
+--profile --speed --gop --bframes --software --size --fit --fps --max-fps --frames --crop --pad
 --deinterlace [field] --tonemap --burnin TEXT --hdr --ar --ac --gain --loudnorm [LUFS]
 --faststart --resume [SECONDS]`. Ctrl-C cancels cleanly (the half-written output is removed; with
 `--resume` the finished pieces stay and the same command continues).

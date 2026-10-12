@@ -25,7 +25,7 @@ pub enum RateControl {
     Vbr { target_kbps: u32, max_kbps: u32 },
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct EncoderSettings {
     /// Codec-specific flavour: H.264 `baseline|main|high`; ProRes `proxy|lt|standard|hq|4444|4444xq`;
     /// DNxHR `lb|sq|hq|hqx|444`; PCM `s16|s24|s32|f32`.
@@ -41,9 +41,17 @@ pub struct EncoderSettings {
     pub threads: usize,
     /// H.264 level times ten (41 = 4.1); `None`: the lowest that fits.
     pub level: Option<u8>,
-    /// Use the hardware encoder (VideoToolbox) where the codec has a software one too (H.264).
-    /// HEVC only has the hardware encoder.
+    /// Use the hardware encoder (VideoToolbox) for H.264, falling back to the software one when
+    /// the machine has none. On by default: on Apple Silicon the media engine matches the
+    /// software encoder's quality per bit at several times its speed and almost no CPU. HEVC only
+    /// has the hardware encoder. ProRes 422 always tries Apple's encoder first (see [`open_encoder`]).
     pub hardware: bool,
+}
+
+impl Default for EncoderSettings {
+    fn default() -> Self {
+        EncoderSettings { profile: None, rate: RateControl::Default, gop: 0, bframes: 0, preset: None, threads: 0, level: None, hardware: true }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -84,15 +92,63 @@ pub trait Encoder: Send {
     /// Feeds a frame, or `None` to finish. `Frame::Video` for video encoders, `Frame::Audio` for audio.
     fn send(&mut self, frame: Option<&Frame>) -> Result<()>;
     fn receive(&mut self) -> Result<Option<Packet>>;
+    /// Whether `frame` (a hardware surface) can be sent as it is, without a CPU copy or a
+    /// conversion to [`input`](Self::input).
+    fn takes_surface(&self, _frame: &VideoFrame) -> bool {
+        false
+    }
+    /// The surface layout (`Nv12`, `P010` or `P210`) the encoder takes without a CPU copy, if it
+    /// takes surfaces at all; a GPU stage can draw pictures straight into one.
+    fn surface_format(&self) -> Option<PixelFormat> {
+        None
+    }
 }
 
-/// Opens an encoder for `codec`.
+/// Whether [`open_encoder`] tries VideoToolbox for `codec` with these settings (it falls back to
+/// software when the machine has no session for it). For schedulers that budget hardware sessions.
+pub fn uses_videotoolbox(codec: &CodecId, settings: &EncoderSettings) -> bool {
+    match codec {
+        CodecId::Hevc => cfg!(target_os = "macos"),
+        CodecId::H264 => cfg!(target_os = "macos") && settings.hardware,
+        #[cfg(target_os = "macos")]
+        CodecId::ProRes => apple_prores(settings).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether ProRes may go to Apple's encoder: a 422 flavour at its nominal rate, and not turned off
+/// with `KETKINO_HW=0`.
+#[cfg(target_os = "macos")]
+fn apple_prores(settings: &EncoderSettings) -> Option<ketkino_hw::VtCodec> {
+    let off = std::env::var("KETKINO_HW").is_ok_and(|v| v.trim() == "0");
+    let nominal = matches!(settings.rate, RateControl::Default | RateControl::Quality(_));
+    (!off && nominal).then(|| ketkino_hw::VtCodec::prores(settings.profile.as_deref().unwrap_or("hq"))).flatten()
+}
+
+/// Opens an encoder for `codec`. Hardware first where it helps: ProRes 422 goes to Apple's encoder
+/// (the ProRes engine, or Apple's accelerated encoder on chips without one) unless a bitrate is
+/// asked for or `KETKINO_HW=0`; H.264 to the media engine with `settings.hardware`. Either falls
+/// back to the software encoder when VideoToolbox has no session for it.
 pub fn open_encoder(codec: &CodecId, spec: &StreamSpec, settings: &EncoderSettings) -> Result<Box<dyn Encoder>> {
     match (codec, spec) {
         #[cfg(target_os = "macos")]
-        (CodecId::H264, StreamSpec::Video(v)) if settings.hardware => Ok(Box::new(HwVideoEncoder::new(ketkino_hw::HwCodec::H264, v, settings)?)),
+        (CodecId::H264, StreamSpec::Video(v)) if settings.hardware => match HwVideoEncoder::new(ketkino_hw::VtCodec::H264, v, settings) {
+            Ok(e) => Ok(Box::new(e)),
+            Err(e) => {
+                log::info!("no hardware H.264 encoder ({e}); using software");
+                Ok(Box::new(H264Encoder::new(v, settings)?))
+            }
+        },
         #[cfg(target_os = "macos")]
-        (CodecId::Hevc, StreamSpec::Video(v)) => Ok(Box::new(HwVideoEncoder::new(ketkino_hw::HwCodec::Hevc, v, settings)?)),
+        (CodecId::Hevc, StreamSpec::Video(v)) => Ok(Box::new(HwVideoEncoder::new(ketkino_hw::VtCodec::Hevc, v, settings)?)),
+        #[cfg(target_os = "macos")]
+        (CodecId::ProRes, StreamSpec::Video(v)) if let Some(flavour) = apple_prores(settings) => match HwVideoEncoder::new(flavour, v, settings) {
+            Ok(e) => Ok(Box::new(e)),
+            Err(e) => {
+                log::info!("no VideoToolbox ProRes encoder ({e}); using software");
+                Ok(Box::new(ProResEncoder::new(v, settings)?))
+            }
+        },
         (CodecId::H264, StreamSpec::Video(v)) => Ok(Box::new(H264Encoder::new(v, settings)?)),
         (CodecId::Png | CodecId::Tiff | CodecId::Dpx, StreamSpec::Video(v)) => Ok(Box::new(ImageEncoder::new(codec, v, settings)?)),
         (CodecId::ProRes, StreamSpec::Video(v)) => Ok(Box::new(ProResEncoder::new(v, settings)?)),
@@ -681,6 +737,7 @@ impl Encoder for PcmEncoder {
 pub struct HwVideoEncoder {
     enc: ketkino_hw::VtEncoder,
     codec: CodecId,
+    tag: String,
     spec: VideoSpec,
     format: PixelFormat,
     next: i64,
@@ -691,17 +748,18 @@ pub struct HwVideoEncoder {
 
 #[cfg(target_os = "macos")]
 impl HwVideoEncoder {
-    pub fn new(codec: ketkino_hw::HwCodec, v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
-        use ketkino_hw::{HwCodec, HwRate, VtEncodeConfig};
+    pub fn new(codec: ketkino_hw::VtCodec, v: &VideoSpec, s: &EncoderSettings) -> Result<Self> {
+        use ketkino_hw::{HwRate, VtCodec, VtEncodeConfig};
         if v.frame_rate.num <= 0 || v.frame_rate.den <= 0 {
             return Err(Error::invalid("frame rate needed"));
         }
         let ten = match (codec, s.profile.as_deref()) {
-            (HwCodec::Hevc, Some("main10")) => true,
-            (HwCodec::Hevc, Some("main")) => false,
-            (HwCodec::Hevc, None) => matches!(v.colour.transfer, ketkino_core::TransferFunction::Pq | ketkino_core::TransferFunction::Hlg),
-            (HwCodec::Hevc, Some(p)) => return Err(Error::invalid(format!("unknown HEVC profile {p}"))),
-            (HwCodec::H264, _) => false,
+            (VtCodec::Hevc, Some("main10")) => true,
+            (VtCodec::Hevc, Some("main")) => false,
+            (VtCodec::Hevc, None) => matches!(v.colour.transfer, ketkino_core::TransferFunction::Pq | ketkino_core::TransferFunction::Hlg),
+            (VtCodec::Hevc, Some(p)) => return Err(Error::invalid(format!("unknown HEVC profile {p}"))),
+            (VtCodec::H264, _) => false,
+            (VtCodec::ProRes(_), _) => true,
         };
         let rate = match s.rate {
             RateControl::Default => HwRate::Quality(0.6),
@@ -717,13 +775,17 @@ impl HwVideoEncoder {
             gop: s.gop,
             bit_depth: if ten { 10 } else { 8 },
             bframes: s.bframes > 0,
-            profile: if codec == HwCodec::H264 { s.profile.clone() } else { None },
+            profile: if codec == VtCodec::H264 { s.profile.clone() } else { None },
             rate,
             colour: v.colour,
         })?;
-        let codec_id = if codec == HwCodec::H264 { CodecId::H264 } else { CodecId::Hevc };
-        let format = if ten { PixelFormat::Yuv420p10 } else { PixelFormat::Yuv420p8 };
-        Ok(HwVideoEncoder { enc, codec: codec_id, spec: v.clone(), format, next: 0, out: VecDeque::new(), first_dts: None, first_pts: None })
+        let (codec_id, tag) = match codec {
+            VtCodec::H264 => (CodecId::H264, "avc1".to_string()),
+            VtCodec::Hevc => (CodecId::Hevc, "hvc1".to_string()),
+            VtCodec::ProRes(f) => (CodecId::ProRes, String::from_utf8_lossy(&f).into_owned()),
+        };
+        let format = enc.input_format();
+        Ok(HwVideoEncoder { enc, codec: codec_id, tag, spec: v.clone(), format, next: 0, out: VecDeque::new(), first_dts: None, first_pts: None })
     }
 
     fn queue(&mut self, packets: Vec<ketkino_hw::EncodedPacket>) {
@@ -747,8 +809,7 @@ impl HwVideoEncoder {
 #[cfg(target_os = "macos")]
 impl Encoder for HwVideoEncoder {
     fn params(&self) -> StreamParams {
-        let tag = if self.codec == CodecId::H264 { "avc1" } else { "hvc1" };
-        let mut info = video_info(&self.spec, self.codec.clone(), Some(tag.into()), self.enc.extradata().unwrap_or_default());
+        let mut info = video_info(&self.spec, self.codec.clone(), Some(self.tag.clone()), self.enc.extradata().unwrap_or_default());
         info.duration = Some(Timestamp::new(self.next, frame_tb(&self.spec)));
         let start_offset = match (self.first_dts, self.first_pts) {
             (Some(d), Some(p)) => (p - d).max(-d).max(0),
@@ -762,6 +823,14 @@ impl Encoder for HwVideoEncoder {
     }
 
     fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
+        if let Some(Frame::Video(v)) = frame
+            && self.enc.takes_surface(v)
+        {
+            self.next += 1;
+            let packets = self.enc.encode(v)?;
+            self.queue(packets);
+            return Ok(());
+        }
         let packets = match want_video(frame, self.format, (self.spec.width, self.spec.height))? {
             Some(v) => {
                 self.next += 1;
@@ -775,6 +844,18 @@ impl Encoder for HwVideoEncoder {
 
     fn receive(&mut self) -> Result<Option<Packet>> {
         Ok(self.out.pop_front())
+    }
+
+    fn takes_surface(&self, frame: &VideoFrame) -> bool {
+        self.enc.takes_surface(frame)
+    }
+
+    fn surface_format(&self) -> Option<PixelFormat> {
+        Some(match self.format {
+            PixelFormat::Yuv420p10 => PixelFormat::P010,
+            PixelFormat::Yuv422p10 => PixelFormat::P210,
+            _ => PixelFormat::Nv12,
+        })
     }
 }
 

@@ -4,7 +4,7 @@
 use crate::job::{Control, ProgressSnapshot, TranscodeJob, TranscodeReport};
 use crate::preset::Preset;
 use crate::transcode::transcode_with;
-use ketkino_core::{CodecId, Error, Result, StreamKind};
+use ketkino_core::{Error, Result, StreamKind};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -126,8 +126,7 @@ pub fn estimate_cost(input: &Path, job: &TranscodeJob, cfg: &BatchConfig) -> Cos
         })
         .unwrap_or((1920, 1080));
     let (hw, cpu) = match &job.video {
-        Some((CodecId::Hevc, _)) => (1, (cfg.cpu / 4).max(2)),
-        Some((CodecId::H264, s)) if s.hardware => (1, (cfg.cpu / 4).max(2)),
+        Some((c, s)) if ketkino_codec::uses_videotoolbox(c, s) => (1, (cfg.cpu / 4).max(2)),
         Some(_) => (0, cfg.cpu),
         None => (0, 1),
     };

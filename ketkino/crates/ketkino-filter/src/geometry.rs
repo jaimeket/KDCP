@@ -348,6 +348,43 @@ impl Fit {
     }
 }
 
+/// Where [`Fit`] puts a picture: the part of the source used (`Fill`), the size it is scaled to
+/// and its corner in the box (`Letterbox`; the rest is the fill colour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub crop: Option<(u32, u32, u32, u32)>,
+    pub size: (u32, u32),
+    pub at: (u32, u32),
+}
+
+impl Fit {
+    /// The placement of a `w` x `h` picture with sample aspect ratio `sar` in `fmt`; what
+    /// [`process`](VideoFilter::process) does, for callers that scale elsewhere (on the GPU).
+    pub fn placement(&self, w: u32, h: u32, sar: ketkino_core::Rational, fmt: PixelFormat) -> Placement {
+        let (fw, fh) = (w as f64, h as f64);
+        let sar = if sar.num > 0 { sar.as_f64() } else { 1.0 };
+        let display_w = fw * sar;
+        let (bw, bh) = (self.width as f64, self.height as f64);
+        let even = |v: f64| ((v.round() as u32).max(2)) & !1;
+        match self.mode {
+            FitMode::Letterbox => {
+                let s = (bw / display_w).min(bh / fh);
+                let size = (even(display_w * s).min(self.width), even(fh * s).min(self.height));
+                let pad = Pad { width: self.width, height: self.height, at: None, rgb: self.rgb };
+                Placement { crop: None, size, at: pad.origin(fmt, size.0, size.1) }
+            }
+            FitMode::Fill => {
+                // The part of the source with the box's shape, in source pixels.
+                let (cw, ch) = if display_w / fh > bw / bh { ((fh * bw / bh / sar).round(), fh) } else { (fw, (display_w * bh / bw).round()) };
+                let (cw, ch) = (even(cw).min(w), even(ch).min(h));
+                // On whole chroma samples, as `Crop` does.
+                let crop = Crop::new((w - cw) / 2, (h - ch) / 2, cw, ch).rect(fmt, w, h);
+                Placement { crop: Some(crop), size: (self.width, self.height), at: (0, 0) }
+            }
+        }
+    }
+}
+
 impl VideoFilter for Fit {
     fn name(&self) -> &'static str {
         match self.mode {
@@ -358,29 +395,19 @@ impl VideoFilter for Fit {
 
     fn process(&mut self, frame: VideoFrame) -> Result<Vec<VideoFrame>> {
         let f = cpu(&frame)?;
-        let (w, h) = (f.width as f64, f.height as f64);
-        let sar = if f.sar.num > 0 { f.sar.as_f64() } else { 1.0 };
-        let display_w = w * sar;
-        let (bw, bh) = (self.width as f64, self.height as f64);
-        let even = |v: f64| ((v.round() as u32).max(2)) & !1;
-        let mut out = match self.mode {
-            FitMode::Letterbox => {
-                let s = (bw / display_w).min(bh / h);
-                let (iw, ih) = (even(display_w * s).min(self.width), even(h * s).min(self.height));
-                let scaled = Scale::new(iw, ih, self.filter).process(f)?.remove(0);
-                if (iw, ih) == (self.width, self.height) {
+        let p = self.placement(f.width, f.height, f.sar, f.format);
+        let mut out = match p.crop {
+            Some((x, y, cw, ch)) => {
+                let cropped = Crop::new(x, y, cw, ch).process(f)?.remove(0);
+                Scale::new(p.size.0, p.size.1, self.filter).process(cropped)?.remove(0)
+            }
+            None => {
+                let scaled = Scale::new(p.size.0, p.size.1, self.filter).process(f)?.remove(0);
+                if p.size == (self.width, self.height) {
                     scaled
                 } else {
-                    Pad { width: self.width, height: self.height, at: None, rgb: self.rgb }.process(scaled)?.remove(0)
+                    Pad { width: self.width, height: self.height, at: Some(p.at), rgb: self.rgb }.process(scaled)?.remove(0)
                 }
-            }
-            FitMode::Fill => {
-                // The part of the source with the box's shape, in source pixels.
-                let (cw, ch) = if display_w / h > bw / bh { ((h * bw / bh / sar).round(), h) } else { (w, (display_w * bh / bw).round()) };
-                let (cw, ch) = (even(cw).min(f.width), even(ch).min(f.height));
-                let (x, y) = ((f.width - cw) / 2, (f.height - ch) / 2);
-                let cropped = Crop::new(x, y, cw, ch).process(f)?.remove(0);
-                Scale::new(self.width, self.height, self.filter).process(cropped)?.remove(0)
             }
         };
         out.sar = ketkino_core::Rational::new(1, 1);

@@ -29,7 +29,7 @@ use ketkino_format::StreamInfo;
 
 pub use encode::{
     AacEncoder, AudioSpec, DnxEncoder, Encoder, EncoderSettings, H264Encoder, ImageEncoder, InputFormat, PcmEncoder, ProResEncoder, RateControl, StreamSpec,
-    VideoSpec, convert_samples, open_encoder,
+    VideoSpec, convert_samples, open_encoder, uses_videotoolbox,
 };
 pub use media_reader::MediaReader;
 pub use reader::StreamReader;

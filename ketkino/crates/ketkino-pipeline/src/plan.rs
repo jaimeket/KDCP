@@ -19,6 +19,10 @@ pub(crate) struct Plan {
     pub astream: Option<usize>,
     pub vspec: Option<VideoSpec>,
     pub vconv: Option<ConvertOptions>,
+    /// Decoded hardware surfaces can go straight to the video encoder (a VideoToolbox encoder and
+    /// no picture filters but a fit): as they are when the size is right, else scaled and placed
+    /// on the GPU into a surface the encoder takes. No CPU copy either way.
+    pub surfaces: bool,
     /// Output frame rate.
     pub rate: Rational,
     /// Time of the first picture (or first audio sample if there is none), in seconds.
@@ -56,7 +60,9 @@ pub(crate) fn encoded_colour(c: &ColourInfo, height: u32) -> ColourInfo {
 }
 
 /// Builds the video filters a job lists (and the fit to a size, if asked), in order.
-pub(crate) fn video_chain(job: &TranscodeJob, rate: Rational, origin: f64) -> Vec<Box<dyn VideoFilter>> {
+/// The picture filters. With `fit` false the closing `Fit` (from `job.size` and `job.fit`) is
+/// left out, for a caller that places pictures itself ([`fit_of`]).
+pub(crate) fn video_chain(job: &TranscodeJob, rate: Rational, origin: f64, fit: bool) -> Vec<Box<dyn VideoFilter>> {
     let mut chain: Vec<Box<dyn VideoFilter>> = Vec::new();
     for spec in &job.video_filters {
         chain.push(match spec {
@@ -85,10 +91,16 @@ pub(crate) fn video_chain(job: &TranscodeJob, rate: Rational, origin: f64) -> Ve
             }
         });
     }
-    if let (Some((w, h)), Some(mode)) = (job.size, job.fit.mode()) {
-        chain.push(Box::new(Fit::new(w & !1, h & !1, mode, job.filter)));
+    if let Some(f) = fit.then(|| fit_of(job)).flatten() {
+        chain.push(Box::new(f));
     }
     chain
+}
+
+/// The `Fit` that closes the picture chain, if the job has one.
+pub(crate) fn fit_of(job: &TranscodeJob) -> Option<Fit> {
+    let ((w, h), mode) = (job.size?, job.fit.mode()?);
+    Some(Fit::new(w & !1, h & !1, mode, job.filter))
 }
 
 /// Builds the audio filters; `loudnorm_db` is what a `loudnorm` step applies (`None`: stop the
@@ -232,6 +244,7 @@ pub(crate) fn build(input: &Path, output: &Path, job: &TranscodeJob, ctl: &Contr
         astream: as_.map(|s| s.index),
         vspec: None,
         vconv: None,
+        surfaces: false,
         rate: Rational::new(24, 1),
         origin: 0.0,
         aspec: None,
@@ -251,7 +264,7 @@ pub(crate) fn build(input: &Path, output: &Path, job: &TranscodeJob, ctl: &Contr
             rate = Rational::new(rate.num, rate.den * n);
         }
         plan.rate = rate;
-        let chain = video_chain(job, rate, 0.0);
+        let chain = video_chain(job, rate, 0.0, true);
         let mut size = (v.width, v.height);
         let mut colour = job.colour.unwrap_or_else(|| encoded_colour(&v.colour, v.height));
         let mut sar = v.sar;
@@ -313,6 +326,7 @@ pub(crate) fn build(input: &Path, output: &Path, job: &TranscodeJob, ctl: &Contr
     if let (Some(spec), Some((codec, settings))) = (&plan.vspec, &job.video) {
         let enc = ketkino_codec::open_encoder(codec, &ketkino_codec::StreamSpec::Video(spec.clone()), settings)?;
         let ketkino_codec::InputFormat::Video(fmt) = enc.input() else { return Err(Error::invalid("video encoder without a pixel format")) };
+        plan.surfaces = enc.surface_format().is_some() && job.video_filters.is_empty();
         plan.vconv = Some(ConvertOptions {
             format: fmt,
             size: Some((spec.width, spec.height)),

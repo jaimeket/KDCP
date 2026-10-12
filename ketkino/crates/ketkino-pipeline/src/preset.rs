@@ -41,6 +41,7 @@ pub struct VideoPreset {
     pub bframes: Option<u8>,
     /// `speed`, `balanced` or `quality` (software H.264).
     pub preset: Option<String>,
+    /// H.264 on the media engine (default `true`; `false` for the software encoder).
     pub hardware: Option<bool>,
     pub level: Option<u8>,
     pub threads: Option<usize>,
@@ -174,7 +175,7 @@ impl Preset {
             };
             s.gop = v.gop.unwrap_or(0);
             s.bframes = v.bframes.unwrap_or(0);
-            s.hardware = v.hardware.unwrap_or(false);
+            s.hardware = v.hardware.unwrap_or(true);
             s.threads = v.threads.unwrap_or(0);
             job.video = Some((video_codec(&v.codec)?, s));
             job.size = v.size.map(|[w, h]| (w, h));

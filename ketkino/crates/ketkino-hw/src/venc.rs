@@ -1,11 +1,14 @@
-//! VideoToolbox hardware H.264 and HEVC encoding (8 and 10 bit, 4:2:0, with B-frames and HDR
-//! static metadata). Adapted from the FilmCraft platform crate's session handling; this module is
+//! VideoToolbox encoding: H.264 and HEVC on the media engine (8 and 10 bit, 4:2:0, with B-frames
+//! and HDR static metadata), and Apple ProRes 422 (Proxy, LT, 422, HQ) through Apple's own encoder,
+//! which uses the ProRes engine on chips that have one and Apple's accelerated encoder elsewhere. Adapted from the FilmCraft platform crate's session handling; this module is
 //! FFI: every `unsafe` block has a `// SAFETY:` comment, no panic unwinds into VideoToolbox (the
 //! output callback runs under `catch_unwind`), and every failure is an `Error` the caller answers
 //! by using a software encoder (or reporting it).
 //!
-//! The session is created with a hardware encoder *required*. Pictures go in as NV12 / P010 pixel
-//! buffers filled from planar `Yuv420p8` / `Yuv420p10` CPU frames, tagged with the stream's colour
+//! H.264 and HEVC sessions are created with a hardware encoder *required*. Pictures go in as NV12 /
+//! P010 (ProRes: 4:2:2 10-bit biplanar) pixel buffers filled from planar CPU frames, or as the
+//! decoder's own `CVPixelBuffer` when the frame is a [`VtSurface`](crate::VtSurface) of the right
+//! size (no copy: VideoToolbox converts the layout itself), tagged with the stream's colour
 //! (primaries, transfer, matrix) and, for HDR, the mastering display and content light level
 //! attachments VideoToolbox turns into SEI messages and `mdcv` / `clli` data. The output callback
 //! (on a VideoToolbox thread) copies each compressed frame into a queue that
@@ -27,10 +30,11 @@ use objc2_core_media::{
     kCMVideoCodecType_HEVC,
 };
 use objc2_core_video::{
-    CVAttachmentMode, CVImageBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
-    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool,
-    CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferColorPrimaries_P3_D65,
-    kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferColorPrimariesKey, kCVImageBufferContentLightLevelInfoKey,
+    CVAttachmentMode, CVImageBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferChromaLocation_Left, kCVImageBufferChromaLocationBottomFieldKey,
+    kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020,
+    kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferColorPrimariesKey, kCVImageBufferContentLightLevelInfoKey,
     kCVImageBufferMasteringDisplayColorVolumeKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
     kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,
     kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVImageBufferYCbCrMatrixKey,
@@ -55,6 +59,41 @@ const MAX_FRAME_BYTES: usize = 256 << 20;
 const MAX_SIDE: u32 = 8192;
 const NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 const P010_VIDEO: u32 = u32::from_be_bytes(*b"x420");
+const P210_VIDEO: u32 = u32::from_be_bytes(*b"x422");
+
+/// What a compression session makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VtCodec {
+    H264,
+    Hevc,
+    /// Apple ProRes 422, by its codec type (`apco`, `apcs`, `apcn` or `apch`).
+    ProRes([u8; 4]),
+}
+
+impl VtCodec {
+    /// The ProRes 422 flavour for a profile name (`proxy`, `lt`, `standard`, `hq`).
+    pub fn prores(profile: &str) -> Option<VtCodec> {
+        Some(VtCodec::ProRes(match profile {
+            "proxy" => *b"apco",
+            "lt" => *b"apcs",
+            "standard" => *b"apcn",
+            "hq" => *b"apch",
+            _ => return None,
+        }))
+    }
+
+    fn codec_type(self) -> u32 {
+        match self {
+            VtCodec::H264 => kCMVideoCodecType_H264,
+            VtCodec::Hevc => kCMVideoCodecType_HEVC,
+            VtCodec::ProRes(f) => u32::from_be_bytes(f),
+        }
+    }
+
+    fn is_prores(self) -> bool {
+        matches!(self, VtCodec::ProRes(_))
+    }
+}
 
 /// How the bitrate is controlled.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,14 +113,14 @@ pub enum HwRate {
 /// What to encode and how.
 #[derive(Clone, Debug)]
 pub struct VtEncodeConfig {
-    pub codec: HwCodec,
+    pub codec: VtCodec,
     pub width: u32,
     pub height: u32,
     /// Frame rate as `num / den`; packet times are in units of `1 / num` seconds.
     pub frame_rate: (u32, u32),
     /// Frames between keyframes.
     pub gop: u32,
-    /// 8 or 10. 10 bit needs HEVC (H.264 stays 8 bit here).
+    /// 8 or 10. 10 bit needs HEVC (H.264 stays 8 bit here); ProRes is always 10.
     pub bit_depth: u8,
     pub bframes: bool,
     /// H.264: `baseline`, `main` or `high` (default).
@@ -121,7 +160,7 @@ enum Output {
 /// State shared with the output callback (its `outputCallbackRefCon`). Boxed by the encoder and
 /// kept alive until the session is invalidated.
 struct Shared {
-    codec: HwCodec,
+    codec: VtCodec,
     timescale: i64,
     out: Mutex<Vec<Output>>,
     params: Mutex<Option<ParamSets>>,
@@ -284,11 +323,17 @@ fn read_packet(sample: &CMSampleBuffer, shared: &Shared) -> Result<EncodedPacket
     let (pts, dts) = unsafe { (sample.presentation_time_stamp(), sample.decode_time_stamp()) };
     let pts = ticks(pts, shared.timescale).ok_or("compressed frame without a presentation time")?;
     let dts = ticks(dts, shared.timescale).unwrap_or(pts);
-    let key = is_sync(&data, shared.codec)?;
+    let codec = match shared.codec {
+        VtCodec::H264 => HwCodec::H264,
+        VtCodec::Hevc => HwCodec::Hevc,
+        // every ProRes frame is intra, with no parameter sets
+        VtCodec::ProRes(_) => return Ok(EncodedPacket { data, key: true, pts, dts }),
+    };
+    let key = is_sync(&data, codec)?;
     {
         let mut params = shared.params.lock().unwrap_or_else(PoisonError::into_inner);
         if params.is_none() {
-            *params = Some(read_param_sets(sample, shared.codec)?);
+            *params = Some(read_param_sets(sample, codec)?);
         }
     }
     Ok(EncodedPacket { data, key, pts, dts })
@@ -397,16 +442,27 @@ impl VtEncoder {
         if num == 0 || den == 0 || num > i32::MAX as u32 {
             return Err(Error::invalid("invalid frame rate"));
         }
-        if !matches!(config.bit_depth, 8 | 10) || (config.bit_depth == 10 && config.codec == HwCodec::H264) {
+        let bad_depth = match config.codec {
+            VtCodec::H264 => config.bit_depth != 8,
+            VtCodec::Hevc => !matches!(config.bit_depth, 8 | 10),
+            VtCodec::ProRes(_) => config.bit_depth != 10,
+        };
+        if bad_depth {
             return Err(Error::unsupported(format!("{:?} at {} bits", config.codec, config.bit_depth)));
         }
         let codec = config.codec;
         let shared = Box::new(Shared { codec, timescale: i64::from(num), out: Mutex::new(Vec::new()), params: Mutex::new(None) });
-        let pixel_format = if config.bit_depth == 10 { P010_VIDEO } else { NV12_VIDEO };
+        let pixel_format = match (codec, config.bit_depth) {
+            (VtCodec::ProRes(_), _) => P210_VIDEO,
+            (_, 10) => P010_VIDEO,
+            _ => NV12_VIDEO,
+        };
 
+        // H.264 and HEVC must run on the media engine. ProRes takes Apple's encoder wherever it
+        // runs: the ProRes engine on chips that have one, Apple's accelerated encoder elsewhere.
         // SAFETY: reading immutable framework constants.
         let require_key: &CFString = unsafe { kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder };
-        let spec = CFDictionary::<CFString, CFType>::from_slices(&[require_key], &[CFBoolean::new(true).as_ref()]);
+        let spec = CFDictionary::<CFString, CFType>::from_slices(&[require_key], &[CFBoolean::new(!codec.is_prores()).as_ref()]);
         let (pf, cw, ch) = (CFNumber::new_i32(pixel_format as i32), CFNumber::new_i32(w as i32), CFNumber::new_i32(h as i32));
         let io = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
         // SAFETY: reading immutable framework constants.
@@ -423,10 +479,7 @@ impl VtEncoder {
                 None,
                 w as i32,
                 h as i32,
-                match codec {
-                    HwCodec::H264 => kCMVideoCodecType_H264,
-                    HwCodec::Hevc => kCMVideoCodecType_HEVC,
-                },
+                codec.codec_type(),
                 Some(spec.as_ref()),
                 Some(attrs.as_ref()),
                 None,
@@ -435,7 +488,7 @@ impl VtEncoder {
                 NonNull::from(&mut out),
             )
         };
-        let session = NonNull::new(out).filter(|_| status == 0).ok_or_else(|| cv_err("no hardware encoder for this configuration", status))?;
+        let session = NonNull::new(out).filter(|_| status == 0).ok_or_else(|| cv_err("no encoder for this configuration", status))?;
         // SAFETY: a created session is returned retained (+1); `CFRetained` takes that reference over.
         let session = Session { session: unsafe { CFRetained::from_raw(session) }, shared };
         let colour_tags = Self::configure(&session.session, &config).map_err(Error::unsupported)?;
@@ -448,17 +501,23 @@ impl VtEncoder {
     }
 
     fn configure(session: &VTCompressionSession, c: &VtEncodeConfig) -> std::result::Result<Vec<(&'static CFString, CFRetained<CFType>)>, String> {
+        if c.codec.is_prores() {
+            // ProRes has a fixed rate per flavour, no reordering and no GOP: only the colour tags.
+            // SAFETY: reading an immutable framework constant.
+            let _ = set_bool(session, unsafe { kVTCompressionPropertyKey_RealTime }, false);
+            return Ok(Self::colour_tags(session, c));
+        }
         // SAFETY: reading immutable framework constants.
         let (profile_key, profile) = unsafe {
             (
                 kVTCompressionPropertyKey_ProfileLevel,
                 match (c.codec, c.profile.as_deref(), c.bit_depth) {
-                    (HwCodec::H264, Some("baseline"), _) => kVTProfileLevel_H264_Baseline_AutoLevel,
-                    (HwCodec::H264, Some("main"), _) => kVTProfileLevel_H264_Main_AutoLevel,
-                    (HwCodec::H264, Some("high") | None, _) => kVTProfileLevel_H264_High_AutoLevel,
-                    (HwCodec::H264, Some(p), _) => return Err(format!("unknown H.264 profile {p}")),
-                    (HwCodec::Hevc, _, 10) => kVTProfileLevel_HEVC_Main10_AutoLevel,
-                    (HwCodec::Hevc, _, _) => kVTProfileLevel_HEVC_Main_AutoLevel,
+                    (VtCodec::H264, Some("baseline"), _) => kVTProfileLevel_H264_Baseline_AutoLevel,
+                    (VtCodec::H264, Some("main"), _) => kVTProfileLevel_H264_Main_AutoLevel,
+                    (VtCodec::H264, Some("high") | None, _) => kVTProfileLevel_H264_High_AutoLevel,
+                    (VtCodec::H264, Some(p), _) => return Err(format!("unknown H.264 profile {p}")),
+                    (_, _, 10) => kVTProfileLevel_HEVC_Main10_AutoLevel,
+                    (_, _, _) => kVTProfileLevel_HEVC_Main_AutoLevel,
                 },
             )
         };
@@ -510,8 +569,12 @@ impl VtEncoder {
                 let _ = set_value(session, limits_key, limits.as_ref());
             }
         }
+        Ok(Self::colour_tags(session, c))
+    }
 
-        // colour: the session's tags (written to the VUI) and the same tags on every input buffer
+    /// Sets the stream's colour on the session (written to the VUI or the ProRes frame header)
+    /// and returns the same tags for every input buffer, with the HDR static metadata if any.
+    fn colour_tags(session: &VTCompressionSession, c: &VtEncodeConfig) -> Vec<(&'static CFString, CFRetained<CFType>)> {
         let mut tags: Vec<(&'static CFString, CFRetained<CFType>)> = Vec::new();
         // SAFETY: reading immutable framework constants.
         let (pk, tk, mk, pbk, tbk, mbk) = unsafe {
@@ -531,6 +594,9 @@ impl VtEncoder {
                 tags.push((buffer_key, AsRef::<CFType>::as_ref(&*v).retain()));
             }
         }
+        // Ketkino's chroma is co-sited with the left luma sample (as in H.264 and ProRes).
+        // Untagged buffers get resampled by VideoToolbox, which moved chroma by a quarter sample.
+        tags.extend(chroma_left());
         if let Some(m) = c.colour.mastering {
             // ISO 14496-12 `mdcv` payload: G, B, R, white point (x, y, 0.00002), max and min luminance (0.0001 cd/m²)
             let mut b = Vec::with_capacity(24);
@@ -563,7 +629,7 @@ impl VtEncoder {
             let (k, v): (&CFString, &CFString) = unsafe { (kVTCompressionPropertyKey_HDRMetadataInsertionMode, kVTHDRMetadataInsertionMode_Auto) };
             let _ = set_value(session, k, v.as_ref());
         }
-        Ok(tags)
+        tags
     }
 
     /// Whether VideoToolbox says this session runs on a hardware encoder (the session requires
@@ -594,8 +660,9 @@ impl VtEncoder {
     pub fn extradata(&self) -> Option<Vec<u8>> {
         let p = self.parameter_sets()?;
         match self.config.codec {
-            HwCodec::H264 => Some(filmcraft_isobmff::AvcConfig::new(p.sps, p.pps, 4).to_bytes()),
-            HwCodec::Hevc => p.hvcc,
+            VtCodec::H264 => Some(filmcraft_isobmff::AvcConfig::new(p.sps, p.pps, 4).to_bytes()),
+            VtCodec::Hevc => p.hvcc,
+            VtCodec::ProRes(_) => None,
         }
     }
 
@@ -626,23 +693,54 @@ impl VtEncoder {
         Ok(buffer)
     }
 
-    /// Submits the next picture (`Yuv420p8` for 8 bit, `Yuv420p10` for 10 bit, CPU planes) and
-    /// returns the compressed frames that came out meanwhile. Pictures must come in presentation
-    /// order at the configured rate.
-    pub fn encode(&mut self, frame: &VideoFrame) -> Result<Vec<EncodedPacket>> {
-        let want = if self.config.bit_depth == 10 { PixelFormat::Yuv420p10 } else { PixelFormat::Yuv420p8 };
-        if frame.format != want || (frame.width, frame.height) != (self.config.width, self.config.height) {
-            return Err(Error::invalid(format!("the encoder takes {want:?} {}x{}", self.config.width, self.config.height)));
+    /// The planar CPU format [`encode`](Self::encode) takes: `Yuv420p8`, `Yuv420p10` (10-bit
+    /// HEVC) or `Yuv422p10` (ProRes).
+    pub fn input_format(&self) -> PixelFormat {
+        match (self.config.codec, self.config.bit_depth) {
+            (VtCodec::ProRes(_), _) => PixelFormat::Yuv422p10,
+            (_, 10) => PixelFormat::Yuv420p10,
+            _ => PixelFormat::Yuv420p8,
         }
-        let FrameData::Cpu(planes) = &frame.data else { return Err(Error::invalid("the encoder needs a CPU frame")) };
-        let buffer = self.new_buffer()?;
-        fill(&buffer, frame.width as usize, frame.height as usize, self.config.bit_depth == 10, planes).map_err(Error::Invalid)?;
+    }
+
+    /// Whether `frame` is a VideoToolbox surface this session can take as it is: a decoded
+    /// picture whose buffer is exactly the encoded size (VideoToolbox converts its layout, bit
+    /// depth and subsampling itself, on the media engine or GPU, with no CPU copy).
+    pub fn takes_surface(&self, frame: &VideoFrame) -> bool {
+        self.surface_buffer(frame).is_some()
+    }
+
+    fn surface_buffer<'f>(&self, frame: &'f VideoFrame) -> Option<&'f CVImageBuffer> {
+        let FrameData::Surface(s) = &frame.data else { return None };
+        let s = s.as_any().downcast_ref::<crate::VtSurface>()?;
+        let size = (CVPixelBufferGetWidth(&s.buffer), CVPixelBufferGetHeight(&s.buffer));
+        (size == (self.config.width as usize, self.config.height as usize) && s.size() == (self.config.width, self.config.height)).then_some(&*s.buffer)
+    }
+
+    /// Submits the next picture (CPU planes in [`input_format`](Self::input_format), or a surface
+    /// [`takes_surface`](Self::takes_surface) accepts) and returns the compressed frames that came
+    /// out meanwhile. Pictures must come in presentation order at the configured rate.
+    pub fn encode(&mut self, frame: &VideoFrame) -> Result<Vec<EncodedPacket>> {
+        let filled;
+        let buffer: &CVImageBuffer = match self.surface_buffer(frame) {
+            Some(b) => b,
+            None => {
+                let want = self.input_format();
+                if frame.format != want || (frame.width, frame.height) != (self.config.width, self.config.height) {
+                    return Err(Error::invalid(format!("the encoder takes {want:?} {}x{}", self.config.width, self.config.height)));
+                }
+                let FrameData::Cpu(planes) = &frame.data else { return Err(Error::invalid("the encoder needs a CPU frame")) };
+                filled = self.new_buffer()?;
+                fill(&filled, frame.width as usize, frame.height as usize, want, planes).map_err(Error::Invalid)?;
+                &filled
+            }
+        };
         let (num, den) = self.config.frame_rate;
         let value = i64::try_from(self.submitted).ok().and_then(|i| i.checked_mul(i64::from(den))).ok_or_else(|| Error::invalid("frame index out of range"))?;
         let (pts, duration) = (cm_time(value, num), cm_time(i64::from(den), num));
         // SAFETY: the session and buffer are valid (VideoToolbox retains the buffer as long as it
         // needs it); no frame properties, refcon or info-flags out-pointer.
-        let status = unsafe { self.session.session.encode_frame(&buffer, pts, duration, None, std::ptr::null_mut(), std::ptr::null_mut()) };
+        let status = unsafe { self.session.session.encode_frame(buffer, pts, duration, None, std::ptr::null_mut(), std::ptr::null_mut()) };
         if status != 0 {
             return Err(Error::Invalid(format!("VTCompressionSessionEncodeFrame failed ({status})")));
         }
@@ -677,6 +775,15 @@ impl VtEncoder {
 
 type Tag = Option<CFRetained<CFString>>;
 
+/// The attachments saying chroma is co-sited with the left luma sample, in both fields.
+pub(crate) fn chroma_left() -> [(&'static CFString, CFRetained<CFType>); 2] {
+    // SAFETY: reading immutable framework constants.
+    let (top, bottom, left): (&'static CFString, &'static CFString, &CFString) =
+        unsafe { (kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocationBottomFieldKey, kCVImageBufferChromaLocation_Left) };
+    let value = || AsRef::<CFType>::as_ref(left).retain();
+    [(top, value()), (bottom, value())]
+}
+
 /// The CoreVideo colour constants for a stream's colour description (None: leave untagged).
 fn cv_colour(c: &ColourInfo) -> (Tag, Tag, Tag) {
     // SAFETY: reading immutable framework constants (retained here for the tags' lifetime).
@@ -706,10 +813,12 @@ fn cv_colour(c: &ColourInfo) -> (Tag, Tag, Tag) {
     }
 }
 
-/// Copies planar Y / U / V (8 bit, or 10 bit in the low bits of little-endian u16) into an NV12 /
-/// P010 buffer (10-bit samples go in the high bits).
-fn fill(pb: &CVImageBuffer, w: usize, h: usize, ten: bool, planes: &ketkino_core::Planes) -> std::result::Result<(), String> {
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+/// Copies planar Y / U / V (8 bit, or 10 bit in the low bits of little-endian u16; 4:2:0, or 4:2:2
+/// for `Yuv422p10`) into an NV12 / P010 / P210 buffer (10-bit samples go in the high bits).
+fn fill(pb: &CVImageBuffer, w: usize, h: usize, format: PixelFormat, planes: &ketkino_core::Planes) -> std::result::Result<(), String> {
+    let ten = format.bit_depth() > 8;
+    let cw = w.div_ceil(2);
+    let ch = if format == PixelFormat::Yuv422p10 { h } else { h.div_ceil(2) };
     let bytes = if ten { 2 } else { 1 };
     let [py, pu, pv] = planes.0.as_slice() else { return Err("the encoder needs three planes".into()) };
     if py.stride < w * bytes || pu.stride < cw * bytes || pv.stride < cw * bytes || py.data.len() < py.stride * (h - 1) + w * bytes {

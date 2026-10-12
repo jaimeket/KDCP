@@ -87,9 +87,13 @@ fn a_job_that_needs_the_whole_machine_runs_alone() {
             Event::Queued(_) => {}
         }
     });
-    // Software ProRes takes every core: two of them can't overlap in a 4-core budget.
+    // A software encoder (DNxHR) takes every core: two of them can't overlap in a 4-core budget.
+    let software = TranscodeJob {
+        video: Some((ketkino_core::CodecId::Dnxhd, ketkino_codec::EncoderSettings { profile: Some("lb".into()), ..Default::default() })),
+        ..small_job()
+    };
     for i in 0..3 {
-        let id = batch.add(&src, &scratch(&format!("p{i}.mov")), small_job());
+        let id = batch.add(&src, &scratch(&format!("p{i}.mov")), software.clone());
         assert_eq!(batch.info(id).unwrap().cost.cpu, 4);
     }
     batch.wait_idle();

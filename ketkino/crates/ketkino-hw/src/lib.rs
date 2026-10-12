@@ -1,4 +1,5 @@
-//! Hardware codecs. Today: VideoToolbox H.264 / HEVC decoding on macOS. Everywhere else, and for
+//! Hardware codecs. Today: VideoToolbox H.264 / HEVC decoding and H.264 / HEVC / ProRes encoding on
+//! macOS, and surfaces (IOSurface pixel buffers) shared with the GPU. Everywhere else, and for
 //! anything the hardware refuses, [`VtDecoder::new`] returns an error and the caller falls back to
 //! software.
 
@@ -15,9 +16,9 @@ mod vt;
 #[cfg(unix)]
 pub use interrupt::{install_interrupt_handler, interrupted};
 #[cfg(target_os = "macos")]
-pub use venc::{EncodedPacket, HwRate, ParamSets, VtEncodeConfig, VtEncoder};
+pub use venc::{EncodedPacket, HwRate, ParamSets, VtCodec, VtEncodeConfig, VtEncoder};
 #[cfg(target_os = "macos")]
-pub use vt::VtSurface;
+pub use vt::{SurfacePool, VtSurface};
 
 use ketkino_core::{ColourInfo, Packet, Rational, Result, VideoFrame};
 
