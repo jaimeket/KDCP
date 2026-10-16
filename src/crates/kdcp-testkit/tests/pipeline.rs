@@ -332,6 +332,7 @@ fn subtitle_track_in_every_reel() {
     // 10 s of 25 fps = 250 frames. 0.15 GB at 150 Mbit/s is 192 frames (8 s), so the cut
     // falls after the last subtitle and the second reel has none (Bv2.1 still wants an
     // asset there).
+    film.dcp.bandwidth_mbps = 150;
     film.dcp.reels = ReelMode::ByLength { gigabytes: 0.15 };
     let s = signer();
     let made = make_dcp(

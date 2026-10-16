@@ -233,6 +233,7 @@ pub(crate) fn encode_frame_with(
         let budget = params.max_codestream_bytes();
         let comp_budget = params.max_component_bytes();
         let mut lambda = vec![0.0f64; 3];
+        let mut last_comp_sizes = [0usize; 3];
         let mut stream = Vec::new();
         let mut block_cuts: Option<Vec<f64>> = None;
         for round in 0..4 {
@@ -261,8 +262,27 @@ pub(crate) fn encode_frame_with(
                 for (i, part) in parts.iter().enumerate() {
                     comp_sizes[i % 3] += part.len();
                 }
+                last_comp_sizes = comp_sizes;
                 for (c, size) in comp_sizes.iter().enumerate() {
-                    if *size > comp_budget || over_total {
+                    if *size > comp_budget {
+                        // Aim straight at the limit with this component's own hulls: a 5% step
+                        // can fall short of it in 8 attempts when one component holds most of
+                        // the energy (e.g. luma-only noise), and the frame would exceed the
+                        // DCI component limit.
+                        let flat = FlatHulls::from_hulls(
+                            blocks
+                                .iter()
+                                .zip(&hulls)
+                                .filter(|(b, _)| b.comp == c)
+                                .map(|(_, h)| h),
+                        );
+                        // Packet headers and markers of this component's tile-parts.
+                        let overhead_c = size.saturating_sub(flat.bytes_at(lambda[c]));
+                        let target = comp_budget.saturating_sub(overhead_c + 8 * attempt);
+                        let l = bisect(|l| flat.bytes_at(l), target);
+                        lambda[c] = l.max(lambda[c].max(1e-12) * 1.001);
+                        changed = true;
+                    } else if over_total {
                         lambda[c] = lambda[c].max(1e-12) * 1.05;
                         changed = true;
                     }
@@ -319,6 +339,12 @@ pub(crate) fn encode_frame_with(
             return Err(Error::OpenJpeg(format!(
                 "native encoder: rate control failed ({} > {budget})",
                 stream.len()
+            )));
+        }
+        if let Some(c) = (0..3).find(|&c| last_comp_sizes[c] > comp_budget) {
+            return Err(Error::OpenJpeg(format!(
+                "native encoder: component {c} is {} bytes, over the {comp_budget} limit",
+                last_comp_sizes[c]
             )));
         }
         if profile {
@@ -479,8 +505,11 @@ struct FlatHulls {
 
 impl FlatHulls {
     fn new(hulls: &[Vec<HullPoint>]) -> Self {
-        let n = hulls.iter().map(Vec::len).sum();
-        let mut pts: Vec<(f64, usize)> = Vec::with_capacity(n);
+        Self::from_hulls(hulls.iter())
+    }
+
+    fn from_hulls<'a>(hulls: impl Iterator<Item = &'a Vec<HullPoint>>) -> Self {
+        let mut pts: Vec<(f64, usize)> = Vec::new();
         for h in hulls {
             let mut prev = 0;
             for (i, p) in h.iter().enumerate() {
@@ -491,7 +520,7 @@ impl FlatHulls {
             }
         }
         pts.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut total = Vec::with_capacity(n + 1);
+        let mut total = Vec::with_capacity(pts.len() + 1);
         total.push(0);
         let mut acc = 0;
         for &(_, b) in &pts {
@@ -811,6 +840,49 @@ mod reconstruction_tests {
                 assert!(err.unwrap() <= 2, "{name} {w}×{h}: max error {err:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod component_limit_tests {
+    use super::*;
+    use kdcp_core::FrameRate;
+
+    /// Tile-part lengths (Psot) of a codestream, in order.
+    fn tile_part_lengths(cs: &[u8]) -> Vec<usize> {
+        let mut pos = cs.windows(2).position(|w| w == [0xFF, 0x90]).unwrap();
+        let mut out = Vec::new();
+        while pos + 12 <= cs.len() && cs[pos..pos + 2] == [0xFF, 0x90] {
+            let psot = u32::from_be_bytes(cs[pos + 6..pos + 10].try_into().unwrap()) as usize;
+            out.push(psot);
+            pos += psot;
+        }
+        out
+    }
+
+    /// A full 2K frame whose energy sits in one component (noise in luma only) must come out
+    /// under the DCI component limit at 250 Mbit/s: it once exceeded it by 14% and `dcpverify`
+    /// rejected every frame. Slow in debug builds: `cargo test --release -p kdcp-j2k -- --ignored`.
+    #[test]
+    #[ignore = "full 2K frame; run with --release"]
+    fn luma_only_noise_stays_under_the_component_limit() {
+        let (w, h) = (2048u32, 858u32);
+        let mut img = Xyz12Image::new(w, h);
+        for (i, px) in img.data_mut().as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let n = (i as u32).wrapping_mul(2_654_435_761) >> 20; // 0..4095
+            *px = [n as u16, n as u16, n as u16];
+        }
+        let params = J2kParams::cinema_2k(250, FrameRate::FPS_24);
+        let stream = NativeEncoder::new().encode(&img, &params).unwrap();
+        assert!(stream.len() <= params.max_codestream_bytes());
+        let parts = tile_part_lengths(&stream);
+        assert_eq!(parts.len(), 3);
+        assert!(
+            parts[0] <= params.max_component_bytes(),
+            "component 0 is {} bytes, limit {}",
+            parts[0],
+            params.max_component_bytes()
+        );
     }
 }
 

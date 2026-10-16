@@ -9,8 +9,8 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.0.0 (2026-10-13).** Open work is in Phase 10 (and Phase 9 for other
-platforms), §8.
+**Status: version 1.0.0 (2026-10-13).** Open work is in Phase 8 (reopened 2026-10-16: bitrate control), Phase 10, and Phase 9 for other
+platforms, §8.
 
 ---
 
@@ -19,7 +19,7 @@ platforms), §8.
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
    `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
-2. Phases 0–8 are closed (1.0). New work comes from Phase 9 or Phase 10 in §8; Phase 10 is not
+2. Phases 0–7 are closed (1.0); Phase 8 was reopened on 2026-10-16 for bitrate control. New work comes from Phase 8, Phase 9 or Phase 10 in §8; Phase 10 is not
    ordered, so agree the next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
@@ -798,6 +798,74 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
   opt-in (`--ignored`) and runs under a timeout.
 - Keep `target/` small (line-table debug info, no incremental) and delete scratch DCPs.
 
+### Phase 8 — Bitrate control (reopened 2026-10-16 at the user's request; not started)
+**Why.** Benchmark against easyDCP Creator+ 4.3.5 (60 s, 1440 frames, 2K scope, Apple M1, same
+synthetic clip, cold encode, output on the internal SSD): easyDCP 36–37 s (about 39–40 fps),
+KDCP 40.1–41.1 s (about 35–36 fps). KDCP's picture track was 708 MB (94.4 Mbit/s mean, peak
+99.5) against easyDCP's 357 MB (47.6 Mbit/s mean, with its 250 Mbit/s setting acting only as a
+ceiling). Sound was byte-identical (51,885,646 bytes). **Correction (same day):** the setting
+already exists (`dcp.bandwidth_mbps`, default 150, capped at 250), and the clip is content-limited:
+at 100, 150 and 250 the picture is the same 708 MB (94.4 Mbit/s, 40–41 s), while at **50** it is
+372 MB (49.5 Mbit/s) in **34.5 s**, which is smaller than easyDCP's 357 MB and faster than its
+36–37 s. So at matched bitrate KDCP already wins on this clip. Image quality was not settled: the PSNR runs were dominated by XYZ→RGB
+handling and easyDCP's demo watermark (see the last task).
+
+**Rule (decided 2026-10-16, settled 2026-10-17).** The default is the **DCI maximum, 250
+Mbit/s** (done: `Film` and Preferences default 150 → 250; the cap stays 250). The user can lower
+it. Going **above DCI** is opt-in only ("Enable higher bit rates"), flagged by the verifier and
+QC, never silent; the ceiling there is the encoder's maximum for the format. Existing project
+files keep their saved value (files without the field get the new default).
+**Why 250 became safe:** a first try at 250 made `dcpverify` reject every frame of a luma-only
+noise clip ("image component too large", 1.19 MB against the 1,041,666-byte limit), while our
+verifier and ClairMeta passed it. Cause: when one component holds most of the energy, the rate
+loop (5% λ steps, 8 attempts) stopped short and nothing checked the component size. Fixed
+2026-10-17: per-component bisection, an absolute DCI component limit that no longer shrinks with
+the user's bitrate, and a hard error if a component is still over. OpenJPEG itself stops at
+about 200 Mbit/s on such frames (199.9 measured), which is the same limit. Now `dcpverify` shows
+no errors at 200 or 250 on three hard clips; on chroma-heavy noise we reach 248.9 Mbit/s and it
+only warns that frames are "close to the limit of 250 Mbit/s".
+
+- [~] **Project setting** (exists as `dcp.bandwidth_mbps`, hard cap 250 in
+      `kdcp-j2k::MAX_BITRATE_MBPS`): default is now 250 (done 2026-10-17); the editor's "above
+      230" nags were removed. Still to do: an opt-in "higher bit rates" switch that lifts the cap
+      up to the encoder's maximum for that format, and a floor (suggest 50) with a presets row
+      (e.g. 250 / 150 / 100 / 50). Confirm it is
+      part of the encode-cache key. Find and document the encoder's real maximum per format
+      (2K/4K, HFR, 3D) rather than assuming 250.
+- [ ] **Encoder**: the per-frame byte budget already comes from `bandwidth_mbps`. Check it for
+      the opt-in higher range, that the OpenJPEG backend and GPU path honour the same budget (or
+      are documented as ignoring it), and decide whether the budget stays a per-frame hard cap or
+      becomes a running average (constant quality, peaks allowed under the DCI cap).
+- [ ] **CLI**: `kdcp set <project> dcp.bandwidth_mbps=<Mbps>`; `kdcp info` shows the target;
+      `kdcp make` logs the achieved mean and peak.
+- [ ] **UI**: Editor DCP tab "Bitrate" control (Max quality / Custom Mbit/s), a size estimate,
+      and a note on the quality trade-off; same setting in Batch jobs and presets.
+- [ ] **Verifier/QC**: verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
+      and peak bitrate against the chosen target.
+- [ ] **Benchmark and docs**: repeat the easyDCP comparison at matched bitrates (about 50 and
+      100 Mbit/s) and record time, size and quality; update the speed claims in §2.4 and the
+      progress log. Do not claim parity until measured.
+- [ ] **Quality measurement**: a colour-managed comparison (both DCPs decoded the same way, or
+      both against the source in the XYZ domain, avoiding watermark areas), using PSNR and SSIM,
+      to show whether the extra bytes at max quality are visible. This also feeds the open
+      per-frame PSNR/SSIM item in the QC report (Phase 10).
+- [x] **Per-component size accounting.** Done 2026-10-17: found why `dcpverify` saw "component 0" at nearly the whole frame (tile-part 0 holds nearly all the bytes when the energy is in one component; OpenJPEG too) and fixed the encoder. Regression test: `luma_only_noise_stays_under_the_component_limit` (ignored, `--release`). Still open: an opt-in `dcpverify` oracle run on a noise clip at the default.
+- [ ] **Visual weightings** (perceptual rate control). easyDCP offers "Use JPEG 2000 Visual
+      Weightings" (CPU only, Kakadu) and says it improves quality at low bitrates. Our rate
+      control minimises plain error (PCRD). Add contrast-sensitivity weights per subband to the
+      distortion metric as an option (default on at low bitrates if it measures better), and
+      show it in the Editor next to the bitrate control. Measure with a perceptual metric
+      (SSIM/MS-SSIM at least), not PSNR alone.
+- [ ] **Higher bitrates and lossless** (non-DCI): "Enable higher bit rates" above the DCI cap
+      and a lossless mode (reversible 5/3, no ICT), clearly marked as not DCI-compliant, for
+      archive and masters (as easyDCP's Transcoder does). Verifier and QC flag them.
+- [ ] **Match easyDCP's speed.** easyDCP (Kakadu, CPU) does the 60 s / 1440-frame 2K scope test
+      in 36–37 s; KDCP takes 40–41 s at about twice the picture bytes. Target: beat 36 s at
+      the bitrate easyDCP produces (about 48 Mbit/s on that clip) and at max quality. Profile
+      decode, colour conversion, J2K and MXF writing; try the early-stop at lower targets.
+- [ ] Complete the Phase 10 item "Re-encode: bitrate change, 2K↔4K" in `kdcp edit` using the same
+      rate control (re-encode an existing DCP to a lower bitrate).
+
 ### Phase 9 — Other platforms (created 2026-10-10 at the user's request; not started)
 - [ ] macOS Intel (x86_64) build and a universal `KDCP.app`: needs an Intel build host (or
       cross-compiled Ketkino and libs); then `lipo` the binaries.
@@ -845,7 +913,7 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 - [ ] Interop 3D oracle run (ClairMeta/dcpverify on an Interop stereo DCP).
 
 **Editing existing DCPs** (`kdcp edit` does metadata today)
-- [~] Re-encode: bitrate change, 2K↔4K.
+- [~] Re-encode: bitrate change, 2K↔4K. (Bitrate part is now in Phase 8.)
 - [~] Encrypt/decrypt with a KDM, trim or join reels, add or replace subtitles.
 
 **Player**
@@ -866,6 +934,31 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 
 **Delivery**
 - [ ] Emailing KDMs (`lettre`); TMS upload (FTP/SCP).
+
+**Competitive gaps vs easyDCP Creator+ 4.3.5** (found 2026-10-16 from its manual, changelog and
+Standalone Transcoder; "likely" means not confirmed in KDCP, check first, then build)
+- [ ] **No-re-encode modes:** "force no re-encoding" (pack compliant J2K sources, only write the
+      MXF), "copy MXF" (reuse whole track files), "re-encode if necessary" (check size, bit
+      depth, bitrate, wavelets). Likely missing; big speed win for already-DCI J2K sources.
+- [ ] **Trim track files:** encode only the frames the composition uses from a long source.
+- [ ] **Standalone J2K transcoder:** image sequence (DPX/TIFF/J2K) to DCI J2K frames or MXF,
+      with start/end index, scaling, letterboxing, colour transform; CLI and GUI (batch mode).
+- [ ] **Non-DCP outputs:** IMF (including 29.97 and 59.94 fps), 12-bit, 4:2:2 subsampling.
+      Larger scope; decide if we want IMF at all.
+- [ ] **Dolby Atmos / DTS:X aux data tracks:** packaging passthrough (already listed above as
+      Atmos/IAB passthrough; raise its priority).
+- [ ] **Sign Language Video track (RDD 52):** video track in the Bv2.1 profile, padded to 2 s
+      blocks, with VP9 input. Today we only have the MCA label.
+- [ ] **Mixed 2K/4K and 2D/3D tracks in one DCP:** check what we support, and add what is missing.
+- [ ] **Merge CPLs, and an encrypted DCP as the basis of a new one via KDM** (see Editing
+      existing DCPs).
+- [ ] **Server compatibility switches:** wild-track audio format, CPL standalone attribute
+      yes/no, Interop AnnotationText on/off.
+- [ ] **SRT converter:** fade-in and fade-out, and a CLI option for SRT conversion.
+- [ ] **Windows with GPU encoding (CUDA)** is easyDCP's GPU story; ours is Phase 9 and the
+      parked `gpu` feature. Only revisit if CPU speed stops being enough.
+- Where we are ahead (keep it that way): KDM and DKDM creation, batch queue and watch
+  folders, QC reports, MP4/ProRes export, native arm64 without a demo watermark, open source.
 
 ---
 
@@ -965,6 +1058,9 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 | 2026-10-08 | Brand: yellow `#EFC041` accent, black `#1A171B` panels, white; logos from `./image`; replaces FilmCraft blue | User-supplied branding |
 | 2026-10-10 | FFmpeg removed from KDCP (K6); `kdcp-export` and all decoding on Ketkino | Ketkino met the K3/K4 acceptance; one engine, no LGPL bundle, smaller DMG |
 | 2026-10-13 | **KDCP 1.0.0.** Phases 0–8 closed and condensed in §8; open and partly done items moved to Phase 10 | User decision: the current build is 1.0 |
+| 2026-10-17 | Default bandwidth 250 Mbit/s (DCI max), after fixing the per-component limit; the editor 230 warnings removed | User asked for the DCI standard; `dcpverify` showed 250 was unsafe until the encoder enforced the component limit |
+| 2026-10-16 | Phase 8 reopened for bitrate control; default stays best quality, user may lower it | User decision after the easyDCP benchmark: KDCP wrote about 2× the picture bytes and ran about 10% slower |
+| 2026-10-16 | Compete with easyDCP Creator+: visual weightings, higher-bitrate/lossless and a speed target added to Phase 8; feature gaps listed in Phase 10 | User decision after inspecting easyDCP (Kakadu on CPU, CUDA GPU on Windows only) |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -1342,3 +1438,44 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   leftovers, Developer ID/notarization, the Player monitor shader and display picking, 3D
   preview, verifier QCD, QC/edit/Player-extras remainders, the backlog) moved to the new
   Phase 10. Phase 9 unchanged. Entries above describe the plan as it was at the time.
+
+- 2026-10-16 — **Benchmark vs easyDCP Creator+ 4.3.5; Phase 8 reopened.** Apple M1, 16 GB, 60 s
+  synthetic clip (testsrc2, 2048×858, 24 fps, ProRes 422 HQ, stereo 48 kHz), scope, short, cold
+  encode, KDCP on the Ketkino + native J2K path. easyDCP (demo, CPU 8 cores, 250 Mbit/s setting):
+  54 s to the external SSD, then 36 s and 37 s to the internal SSD. KDCP: 40.1–41.1 s (5 cold
+  runs), about 35–36 fps; a repeat run takes about 1.2 s from the frame cache; verify 0.4 s.
+  Picture: KDCP 708,312,367 bytes (94.4 Mbit/s mean, 99.5 peak) vs easyDCP 356,803,695 (about
+  47.6 Mbit/s); sound identical at 51,885,646 bytes. KDCP is slower by about 10% but writes about
+  twice the picture data. Quality not conclusive (PSNR against the source about 22 dB for both,
+  from the XYZ round trip; direct KDCP-vs-easyDCP decode 28 dB, affected by colour handling and
+  the demo watermark). Next: bitrate control, §8 Phase 8.
+- 2026-10-16 — **easyDCP Creator+ 4.3.5 inspected.** `libfraunhoferdcp.dylib` (Fraunhofer IIS)
+  embeds **Kakadu** (`kdu_*` symbols, "with Kdu encoder"); on macOS the encoder is CPU only
+  (log: `[999] [CPU] CPU (8 Cores)`); GPU encoding is CUDA on Windows only (manual). Vulkan/
+  MoltenVK is used by the preview engine, not for encoding. The Standalone Transcoder offers
+  visual weightings (CPU only), higher bitrates, lossless, 12-bit, 4:2:2, colour transforms and
+  no-re-encode modes. New Phase 8 tasks (visual weightings, higher bitrates and lossless, speed
+  target) and a Phase 10 competitive-gaps list. Kakadu itself is commercial and closed, so it
+  is not an option for an MIT project.
+- 2026-10-16 — **Default bandwidth 150 → 200 Mbit/s.** Tried 250 first; on a 10 s noise clip
+  (2K scope, M1) `dcpverify` raised "image component too large" on all 240 frames at
+  `bandwidth_mbps` 230 and 250 (mean 229.5 Mbit/s, component 0 about 1.19 MB; limit 1,041,666),
+  while `kdcp verify` and ClairMeta passed. 150/200/220 were clean (means 147.5/187.5/187.5).
+  Default is now 200 (`Film::default`, Preferences); tests updated; `cargo test` passes for
+  kdcp-project, kdcp-mode-editor, kdcp-ui and the kdcp-testkit pipeline suite. Not yet rebuilt
+  into `KDCP.app` or committed. Also corrected the Phase 8 premise: `dcp.bandwidth_mbps` already
+  existed (cap 250); at 50 Mbit/s the benchmark clip took 34.5 s, 372 MB, faster than easyDCP.
+- 2026-10-17 — **Phase 8 started: default 250 Mbit/s, component-limit fix.** (1) Default
+  bandwidth 150 → 250 (`Film::default`, Preferences); tests updated (two fixtures that relied on
+  150 now set it explicitly). (2) Bug found by `dcpverify` on a luma-only noise clip at 230/250:
+  240/240 frames "component too large" (1,194,335 bytes vs 1,041,666). The native encoder's
+  per-component loop (λ ×1.05, 8 attempts) fell short and never checked. Now: bisect on the
+  component's own hulls, `max_component_bytes()` = the DCI limit (80% of the 250 Mbit/s frame,
+  not 80% of the user's target), and `Err` if a component is still over. New ignored test fails
+  on the old logic (1,076,731 bytes) and passes now. (3) Results: noise and RGB-noise clips,
+  200 and 250: 0 `dcpverify` errors (means 199.7–199.9); chroma noise at 250: mean 248.9,
+  0 errors, 240 "close to 250" warnings. Side effect: at 200 the encoder now uses the budget
+  (199.7 mean) where it used to stop at 187.5. (4) Benchmark clip (60 s, 2K scope, M1):
+  41.0–42.7 s at 250 (about 34–35 fps), 33.5–34.0 s at 50 Mbit/s (about 43 fps), unchanged.
+  (5) `cargo fmt`, `clippy --workspace -D warnings` and `cargo test --workspace` pass.
+  Not done: `KDCP.app` not rebuilt; nothing committed; the other Phase 8 tasks are open.

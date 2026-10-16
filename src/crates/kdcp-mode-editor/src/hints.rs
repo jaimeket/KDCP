@@ -94,9 +94,6 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
             "Features need FFEC and FFMC markers (start of end credits / moving credits): set them in DCP › Markers, or change the content type.".into(),
         ));
     }
-    if film.dcp.bandwidth_mbps > 230 {
-        out.push((Level::Warning, "JPEG2000 bandwidth above 230 Mbit/s: verifiers warn about frames near the 250 Mbit/s limit.".into()));
-    }
     for w in film.isdcf_name("20260101").warnings() {
         out.push((Level::Warning, w));
     }

@@ -159,7 +159,8 @@ pub struct DcpSettings {
     pub resolution: Resolution,
     /// DCP frame rate; `None` picks the best rate for the content ([`Film::frame_rate`]).
     pub frame_rate: Option<FrameRate>,
-    /// JPEG2000 bandwidth in Mbit/s (DCI maximum 250).
+    /// JPEG2000 bandwidth in Mbit/s. Default and cap: the DCI limit, 250. The encoder keeps every
+    /// component under the DCI component limit (1,041,666 bytes at 24 fps) whatever this is.
     pub bandwidth_mbps: u32,
     pub encrypted: bool,
     pub reels: ReelMode,
@@ -181,7 +182,7 @@ impl Default for DcpSettings {
             container: Container::Flat,
             resolution: Resolution::TwoK,
             frame_rate: None,
-            bandwidth_mbps: 150,
+            bandwidth_mbps: 250,
             encrypted: false,
             reels: ReelMode::Single,
             signed: true,
@@ -845,7 +846,7 @@ mod tests {
         let old = Film::load(dir.path()).unwrap();
         assert_eq!(old.name, "Old");
         assert_eq!(old.dcp.container, Container::Scope);
-        assert_eq!(old.dcp.bandwidth_mbps, 150);
+        assert_eq!(old.dcp.bandwidth_mbps, 250);
     }
 
     #[test]

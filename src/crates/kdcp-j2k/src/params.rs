@@ -70,9 +70,14 @@ impl J2kParams {
         (bits / 8.0 / self.frame_rate.fps() as f64).floor() as usize
     }
 
-    /// Byte budget for any single component.
+    /// Byte limit for any single component: the DCI limit (80% of the 250 Mbit/s frame size),
+    /// never more than this frame's own budget. It does not shrink with a lower target bit rate:
+    /// the total budget already bounds every component, and a stricter per-component cap would
+    /// only cost quality on frames whose energy sits in one component.
     pub fn max_component_bytes(&self) -> usize {
-        (self.max_codestream_bytes() as f64 * COMPONENT_FRACTION).floor() as usize
+        let dci_frame = MAX_BITRATE_MBPS as f64 * 1_000_000.0 / 8.0 / self.frame_rate.fps() as f64;
+        let dci_component = (dci_frame.floor() * COMPONENT_FRACTION).floor() as usize;
+        dci_component.min(self.max_codestream_bytes())
     }
 }
 
@@ -84,6 +89,18 @@ mod tests {
     fn dci_limits_at_250_mbps_24fps() {
         let p = J2kParams::cinema_2k(250, FrameRate::FPS_24);
         assert_eq!(p.max_codestream_bytes(), 1_302_083);
+        assert_eq!(p.max_component_bytes(), 1_041_666);
+    }
+
+    #[test]
+    fn component_limit_is_the_dci_limit_at_any_bitrate() {
+        let p = J2kParams::cinema_2k(100, FrameRate::FPS_24);
+        assert_eq!(p.max_codestream_bytes(), 520_833);
+        // Never above the frame's own budget, but not 80% of it either.
+        assert_eq!(p.max_component_bytes(), 520_833);
+        let p = J2kParams::cinema_2k(200, FrameRate::FPS_24);
+        assert_eq!(p.max_component_bytes(), 1_041_666);
+        let p = J2kParams::cinema_2k(250, FrameRate::FPS_24);
         assert_eq!(p.max_component_bytes(), 1_041_666);
     }
 

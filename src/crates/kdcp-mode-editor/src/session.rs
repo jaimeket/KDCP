@@ -124,10 +124,10 @@ mod tests {
         s.end_frame();
         assert!(s.dirty());
         s.checkpoint();
-        s.film.dcp.bandwidth_mbps = 200;
+        s.film.dcp.bandwidth_mbps = 180;
         s.checkpoint();
         s.undo();
-        assert_eq!(s.film.dcp.bandwidth_mbps, 150);
+        assert_eq!(s.film.dcp.bandwidth_mbps, 250);
         s.undo();
         assert_eq!(s.film.name, "A", "typing merged into one step");
         assert!(!s.can_undo());
@@ -135,7 +135,7 @@ mod tests {
         s.redo();
         assert_eq!(
             (s.film.name.as_str(), s.film.dcp.bandwidth_mbps),
-            ("ABC", 200)
+            ("ABC", 180)
         );
         s.save().unwrap();
         assert!(!s.dirty());

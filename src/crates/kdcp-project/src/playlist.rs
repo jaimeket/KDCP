@@ -364,6 +364,7 @@ mod tests {
         // The 10-frame item would make a reel under 1 s, so its cut is dropped.
         assert_eq!(p.reels(&film), vec![0..240, 240..730]);
         // 150 Mbit/s at 24 fps is 781250 bytes/frame; 0.2 GB is 256 frames per reel.
+        film.dcp.bandwidth_mbps = 150;
         film.dcp.reels = ReelMode::ByLength { gigabytes: 0.2 };
         assert_eq!(p.reels(&film), vec![0..256, 256..512, 512..730]);
     }

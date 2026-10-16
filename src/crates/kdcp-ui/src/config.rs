@@ -40,7 +40,7 @@ impl Default for Preferences {
             projects_folder: dirs_movies(),
             encode_threads: None,
             max_parallel_jobs: 1,
-            default_bandwidth_mbps: 150,
+            default_bandwidth_mbps: 250,
             issuer: "KDCP".into(),
             last_mode: "Editor".into(),
             recent_projects: Vec::new(),

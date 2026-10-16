@@ -228,13 +228,6 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
             film.dcp.bandwidth_mbps = b as u32;
         }
     });
-    if film.dcp.bandwidth_mbps > 230 {
-        ui.label(
-            RichText::new("Above 230 Mbit/s some frames may draw verifier warnings.")
-                .small()
-                .color(t.warning),
-        );
-    }
     row(ui, t, "Encoder", |ui| {
         ui.selectable_value(&mut film.dcp.encoder, "native".into(), "KDCP (fast)");
         ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG");
