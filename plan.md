@@ -842,10 +842,10 @@ only warns that frames are "close to the limit of 250 Mbit/s".
       and a note on the quality trade-off; same setting in Batch jobs and presets.
 - [ ] **Verifier/QC**: verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
       and peak bitrate against the chosen target.
-- [ ] **Benchmark and docs**: repeat the easyDCP comparison at matched bitrates (about 50 and
+- [~] **Benchmark and docs** (KDCP side done 2026-10-17 on real footage, see the progress log; easyDCP side on the same clip still to run): repeat the easyDCP comparison at matched bitrates (about 50 and
       100 Mbit/s) and record time, size and quality; update the speed claims in §2.4 and the
       progress log. Do not claim parity until measured.
-- [ ] **Quality measurement**: a colour-managed comparison (both DCPs decoded the same way, or
+- [~] **Quality measurement** (done inside KDCP: lower bitrates vs 250, 2026-10-17; still open: a colour-managed KDCP-vs-easyDCP comparison, e.g. feed both the same XYZ TIFF sequence through easyDCP's Standalone Transcoder with colour transform None): a colour-managed comparison (both DCPs decoded the same way, or
       both against the source in the XYZ domain, avoiding watermark areas), using PSNR and SSIM,
       to show whether the extra bytes at max quality are visible. This also feeds the open
       per-frame PSNR/SSIM item in the QC report (Phase 10).
@@ -1479,3 +1479,20 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   41.0–42.7 s at 250 (about 34–35 fps), 33.5–34.0 s at 50 Mbit/s (about 43 fps), unchanged.
   (5) `cargo fmt`, `clippy --workspace -D warnings` and `cargo test --workspace` pass.
   Not done: `KDCP.app` not rebuilt; nothing committed; the other Phase 8 tasks are open.
+- 2026-10-17 — **Phase 8: default-bitrate rebuild and real-footage bitrate sweep.** Committed
+  (`e609763`) and rebuilt `src/dist/KDCP.app` + `KDCP-1.0.0-aarch64.dmg` (ad-hoc signed;
+  `/Applications/KDCP.app` not replaced). Real footage: Tears of Steel, 60 s from 6:00 of the
+  1080p H.264 file, as ProRes 422 HQ 1920×800 (`~/Documents/KDCPbench-real/tos60.mov`), 2K scope,
+  M1, cold encode, one run each:
+  | `bandwidth_mbps` | time | picture | mean Mbit/s | PSNR vs 250 | SSIM vs 250 |
+  |---|---|---|---|---|---|
+  | 250 | 78.2 s (18.4 fps) | 1868 MB | 249.2 | (reference) | |
+  | 150 | 63.9 s (22.5 fps) | 1119 MB | 149.3 | 59.0 dB | 0.9990 |
+  | 100 | 56.6 s (25.4 fps) | 745 MB | 99.3 | 57.6 dB | 0.9986 |
+  | 50 | 58.0 s (24.8 fps) | 371 MB | 49.5 | 54.7 dB | 0.9975 |
+  Findings: real footage fills the budget at every setting (unlike the synthetic test pattern),
+  so 250 costs 78 s: 36% longer than 100 and double the bytes, for about 3 dB PSNR. Time stops
+  falling below 100 Mbit/s (56.6 vs 58.0 s: decode and conversion dominate). The source is
+  H.264, so all of these are close to transparent; a high-quality source would show more.
+  PSNR/SSIM compare decodes of our own DCPs through the same pipeline (Y/U/V in the ProRes
+  export); they say nothing about easyDCP. The easyDCP run of this clip is still to do.
