@@ -818,7 +818,8 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
   **standard**): a λ floor in rate control and in Tier-1's early stop. Standard was calibrated to
   easyDCP's output size on real footage: 439 MB in 50 s vs easyDCP's 426 MB in 60 s (60 s of
   Tears of Steel, 2K scope, M1); High 790 MB / 62 s; Maximum 1868 MB / 83 s. `dcpverify` 0
-  errors and ClairMeta success on Standard output (2K and 4K).
+  errors and ClairMeta success on Standard output (2K and 4K). **4K** Standard is calibrated too
+  (flat 3996×2160, 30 s of Tears of Steel 4K): 743 MB in 94 s against easyDCP's 739 MB in 123 s.
 - **UI and CLI:** Editor DCP tab (Bandwidth, Quality, Higher bit rates with a warning, a size
   ceiling hint), Preferences defaults (bandwidth, quality), `kdcp set dcp.quality=…
   dcp.higher_bitrates=true`, `kdcp info`, `kdcp make` prints the achieved mean and peak,
@@ -887,11 +888,9 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
       16-bit TIFF sequence (easyDCP's Standalone Transcoder with colour transform None) and
       compare decoded XYZ with PSNR/SSIM. Phase 8 matched easyDCP's size and speed, not its
       picture quality (colour handling differs, so decodes can't be compared directly).
-- [ ] **Calibrate Standard/High on more material:** one clip (Tears of Steel, H.264 source) was
-      used. Try a clean master, a grainy film scan and animation. At **4K** the 2K-calibrated
-      Standard gives a mean of 218 Mbit/s (peak at the 248 ceiling; High = Maximum), which is
-      constant quality per pixel at four times the pixels: run easyDCP on a 4K clip and
-      recalibrate, perhaps with a resolution-dependent λ.
+- [ ] **Calibrate Standard/High on more material:** one source (Tears of Steel, H.264) was
+      used at 2K and at 4K. Try a clean master, a grainy film scan and animation. (4K was
+      calibrated on 2026-10-17, see §14: Standard λ 1380 at 4K vs 1024 at 2K.)
 - [ ] **Visual weightings:** easyDCP offers them (CPU only, "improves quality at low bitrates").
       Our simple band-weight experiment showed nothing (see Phase 8 lessons). Needs the JPEG2000
       CSF tables, viewing-distance assumptions and a subjective test; low priority.
@@ -1549,3 +1548,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   comparison with easyDCP, more calibration footage, 4K calibration, true lossless, presets row,
   a `dcpverify` oracle test at the default, bitrate re-encode in `kdcp edit`. Checks: fmt, clippy
   `-D warnings` and `cargo test --workspace` pass.
+- 2026-10-17 — **4K calibration against easyDCP.** Clip `tos4k30.mov`: 30 s (720 frames) of Tears
+  of Steel 4K (3840×1714, ProRes 422 HQ). easyDCP 4.3.5 demo, 250 Mbps, force re-encode, CPU 8
+  cores, SMPTE 24 fps: **123 s** (2:03), picture 738,703,569 bytes (`qc` mean 197.0, peak 248.4
+  Mbit/s), sound 25,951,246 bytes; it chose a flat 3996×2160 container (letterboxed; not scope),
+  `dcpverify` 0 errors, 101 "instantaneous bit rate close to the limit of 250" warnings. KDCP
+  4K, same flat container, Standard with the 2K λ (1024): 95.4 s, 807,866,230 bytes (mean 215.4):
+  9% larger. λ scan at 4K: 1280 → 754 MB (201.1 Mbit/s), 1536 → 717 MB (191.3), 2048 → 642 MB
+  (171.1). Set Standard λ at 4K to 1380 (`Quality::lambda_floor(profile)`, High stays a quarter):
+  **743,130,151 bytes (mean 198.2, peak 248.1) in 94.2 s vs easyDCP's 739 MB in 123 s: the same
+  size and 23% faster**; High 905 MB / 98.8 s (4K is budget-limited, so High is close to Maximum:
+  Maximum 906 MB / 94 s in the earlier scope-container run). `dcpverify` 0 errors and 146 "close to
+  the limit" warnings on our Standard output (easyDCP's: 101); `kdcp verify` OK. Also checked in
+  scope 4096×1716: Standard 786 MB / 86 s with the 2K λ. Caveat: one clip. fmt, clippy
+  `-D warnings`, `cargo test --workspace` pass.

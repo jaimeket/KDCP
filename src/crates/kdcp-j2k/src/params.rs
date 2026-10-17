@@ -66,11 +66,15 @@ impl Quality {
     /// The rate-control threshold λ (distortion per byte, in the encoder's units) below which
     /// no pass is kept; `None` for [`Quality::Maximum`]. `KDCP_J2K_QUALITY_LAMBDA` overrides it
     /// for calibration.
-    pub fn lambda_floor(self) -> Option<f64> {
+    pub fn lambda_floor(self, profile: Profile) -> Option<f64> {
+        let standard = match profile {
+            Profile::Cinema2K => STANDARD_LAMBDA_2K,
+            Profile::Cinema4K => STANDARD_LAMBDA_4K,
+        };
         let base = match self {
             Quality::Maximum => return None,
-            Quality::Standard => STANDARD_LAMBDA,
-            Quality::High => HIGH_LAMBDA,
+            Quality::Standard => standard,
+            Quality::High => standard * HIGH_RATIO,
         };
         static OVERRIDE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
         let o = *OVERRIDE.get_or_init(|| {
@@ -78,15 +82,24 @@ impl Quality {
                 .ok()
                 .and_then(|v| v.parse().ok())
         });
-        Some(o.map_or(base, |v| if self == Quality::High { v * 0.25 } else { v }))
+        Some(o.map_or(base, |v| {
+            if self == Quality::High {
+                v * HIGH_RATIO
+            } else {
+                v
+            }
+        }))
     }
 }
 
 /// Calibrated 2026-10-17 on 60 s of Tears of Steel (2K scope): 439 MB, mean 58.7 Mbit/s, against
 /// easyDCP 4.3.5's 426 MB (mean 56.8) at its "250 Mbps" setting.
-const STANDARD_LAMBDA: f64 = 1024.0;
-/// A quarter of Standard: about 100 Mbit/s on the same footage (to be measured).
-const HIGH_LAMBDA: f64 = 256.0;
+const STANDARD_LAMBDA_2K: f64 = 1024.0;
+/// Calibrated 2026-10-17 on 30 s of Tears of Steel 4K in a flat 3996×2160 container: easyDCP wrote
+/// 739 MB (mean 197 Mbit/s); λ 1280 gave 754 MB and 1536 gave 717 MB, so about 1380.
+const STANDARD_LAMBDA_4K: f64 = 1380.0;
+/// High keeps a quarter of Standard's threshold: about 105 Mbit/s at 2K on the same footage.
+const HIGH_RATIO: f64 = 0.25;
 
 /// DCI ceiling on picture bit rate.
 pub const MAX_BITRATE_MBPS: u32 = 250;
@@ -197,12 +210,19 @@ mod tests {
 
     #[test]
     fn quality_floors_are_ordered() {
-        assert_eq!(Quality::Maximum.lambda_floor(), None);
-        let (s, h) = (
-            Quality::Standard.lambda_floor(),
-            Quality::High.lambda_floor(),
+        for profile in [Profile::Cinema2K, Profile::Cinema4K] {
+            assert_eq!(Quality::Maximum.lambda_floor(profile), None);
+            let (s, h) = (
+                Quality::Standard.lambda_floor(profile),
+                Quality::High.lambda_floor(profile),
+            );
+            assert!(h.unwrap() < s.unwrap(), "High keeps more than Standard");
+        }
+        assert!(
+            Quality::Standard.lambda_floor(Profile::Cinema4K)
+                > Quality::Standard.lambda_floor(Profile::Cinema2K),
+            "4K needs a higher threshold for the same size as easyDCP"
         );
-        assert!(h.unwrap() < s.unwrap(), "High keeps more than Standard");
         assert_eq!(
             Quality::default(),
             Quality::Maximum,

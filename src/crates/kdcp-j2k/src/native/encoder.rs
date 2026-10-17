@@ -65,7 +65,7 @@ impl J2kEncoder for NativeEncoder {
         // pass below it from the first frame on (with the same safety margin as the hint).
         let from_floor = params
             .quality
-            .lambda_floor()
+            .lambda_floor(params.profile)
             .filter(|_| skip_margin() > 0.0)
             .map(|f| f * skip_margin());
         let cut = match (from_hint, from_floor) {
@@ -252,7 +252,7 @@ pub(crate) fn encode_frame_with(
                 if attempt == 0 {
                     let flat = FlatHulls::new(&hulls);
                     let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead))
-                        .max(params.quality.lambda_floor().unwrap_or(0.0));
+                        .max(params.quality.lambda_floor(params.profile).unwrap_or(0.0));
                     debug_assert_eq!(
                         flat.bytes_at(l),
                         selected_bytes(&blocks, &hulls, &[l, l, l])
