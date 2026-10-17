@@ -238,6 +238,14 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                 }
             });
     });
+    ui.label(
+        RichText::new(format!(
+            "A ceiling of about {:.0} GB per hour of picture; Standard uses only what the picture needs.",
+            film.dcp.bandwidth_mbps as f64 / 8.0 * 3.6
+        ))
+        .small()
+        .color(t.text_faint),
+    );
     row(ui, t, "Higher bit rates", |ui| {
         if ui
             .checkbox(&mut film.dcp.higher_bitrates, "Enable (up to 500 Mbit/s)")
@@ -255,7 +263,8 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     }
     row(ui, t, "Encoder", |ui| {
         ui.selectable_value(&mut film.dcp.encoder, "native".into(), "KDCP (fast)");
-        ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG");
+        ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG")
+            .on_hover_text("Always fills the bandwidth (ignores Quality) and stops at 250 Mbit/s");
     });
 }
 

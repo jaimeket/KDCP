@@ -105,6 +105,12 @@ impl Dialogs {
                         p.default_bandwidth_mbps = v as u32;
                     }
                 });
+                row(ui, &t, "New film quality", |ui| {
+                    for q in kdcp_project::JpegQuality::ALL {
+                        let key = format!("{q:?}").to_lowercase();
+                        ui.selectable_value(&mut p.default_quality, key, q.label());
+                    }
+                });
                 section(ui, &t, "New films");
                 row(ui, &t, "Container", |ui| {
                     for (v, label) in [("flat", "Flat"), ("scope", "Scope"), ("full", "Full")] {

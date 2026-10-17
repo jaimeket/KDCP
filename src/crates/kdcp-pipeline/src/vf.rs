@@ -248,6 +248,8 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         reels: reels.len(),
         encoded: 0,
         cached: 0,
+        picture_mean_mbps: 0.0,
+        picture_peak_mbps: 0.0,
         elapsed: start.elapsed(),
         // A VF alone is incomplete by design; verify it together with its OV (Player).
         report: None,

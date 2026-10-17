@@ -66,6 +66,10 @@ pub struct MadeDcp {
     /// Frames encoded in this run, and frames reused from the cache.
     pub encoded: u64,
     pub cached: u64,
+    /// Achieved picture bit rate in Mbit/s: mean over the timeline and the largest frame
+    /// (0 for a version file, which has no picture of its own).
+    pub picture_mean_mbps: f64,
+    pub picture_peak_mbps: f64,
     pub elapsed: Duration,
     pub report: Option<kdcp_dcp::verify::Report>,
 }
@@ -92,6 +96,13 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             } else {
                 " (set dcp.higher_bitrates=true to go above the DCI limit, up to 500)"
             }
+        );
+    }
+    if film.dcp.higher_bitrates && film.dcp.encoder != "native" {
+        bail!(
+            "higher bit rates need the KDCP encoder (the {} encoder stops at {} Mbit/s)",
+            film.dcp.encoder,
+            kdcp_project::DCI_MAX_MBPS
         );
     }
     // 3D: the timeline, sound and subtitles come from the left eye's view of the film.
@@ -414,6 +425,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         frames: len,
         reels: reels.len(),
         encoded: video.encoded,
+        picture_mean_mbps: mbps(video.bytes, len, fps),
+        picture_peak_mbps: mbps(video.peak_frame_bytes, 1, fps),
         cached: video.cached,
         elapsed: start.elapsed(),
         report,
@@ -490,4 +503,28 @@ fn parse_key(e: &KeyEntry) -> anyhow::Result<ContentKey> {
         .try_into()
         .map_err(|_| anyhow!("keys.kdcp: key {} is not 16 bytes", e.id))?;
     Ok(ContentKey { id: e.id, key })
+}
+
+/// Bit rate in Mbit/s of `bytes` spread over `frames` frames at `fps`.
+fn mbps(bytes: u64, frames: u64, fps: kdcp_core::FrameRate) -> f64 {
+    bytes as f64 * 8.0 * fps.fps() as f64 / frames.max(1) as f64 / 1e6
+}
+
+#[cfg(test)]
+mod mbps_tests {
+    use super::mbps;
+    use kdcp_core::FrameRate;
+
+    #[test]
+    fn bit_rate_of_a_frame_budget() {
+        // 1,302,083 bytes per frame at 24 fps is the DCI limit, 250 Mbit/s.
+        assert!((mbps(1_302_083, 1, FrameRate::FPS_24) - 250.0).abs() < 0.001);
+        // The mean over 10 frames of 500,000 bytes at 25 fps.
+        assert!((mbps(5_000_000, 10, FrameRate::FPS_25) - 100.0).abs() < 0.001);
+        assert_eq!(
+            mbps(0, 0, FrameRate::FPS_24),
+            0.0,
+            "no frames: no division by zero"
+        );
+    }
 }

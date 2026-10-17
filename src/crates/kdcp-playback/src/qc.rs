@@ -20,7 +20,10 @@ pub struct PictureQc {
     pub mean_mbps: f64,
     pub max_mbps: f64,
     pub max_frame: u64,
-    /// Frames over [`LIMIT_MBPS`].
+    /// The limit frames were checked against, Mbit/s ([`LIMIT_MBPS`] unless the DCP was made
+    /// with higher bit rates on purpose).
+    pub limit_mbps: f64,
+    /// Frames over `limit_mbps`.
     pub over_limit: Vec<u64>,
     /// The ten highest-bitrate frames: (frame, Mbit/s).
     pub peaks: Vec<(u64, f64)>,
@@ -86,6 +89,16 @@ fn db(v: f64) -> f64 {
 /// total)` is called about once per second of picture; return `false` from `cancel` to stop.
 pub fn analyse(
     comp: &Composition,
+    progress: &dyn Fn(u64, u64),
+    cancel: &dyn Fn() -> bool,
+) -> Result<QcReport> {
+    analyse_with_limit(comp, LIMIT_MBPS, progress, cancel)
+}
+
+/// Like [`analyse`], checking the picture bit rate against `limit_mbps` instead of the DCI limit.
+pub fn analyse_with_limit(
+    comp: &Composition,
+    limit_mbps: f64,
     progress: &dyn Fn(u64, u64),
     cancel: &dyn Fn() -> bool,
 ) -> Result<QcReport> {
@@ -164,7 +177,7 @@ pub fn analyse(
         .unwrap_or(&(0, 0.0));
     let over_limit: Vec<u64> = sizes
         .iter()
-        .filter(|s| s.1 > LIMIT_MBPS)
+        .filter(|s| s.1 > limit_mbps)
         .map(|s| s.0)
         .collect();
     let mut peaks = sizes.clone();
@@ -175,6 +188,7 @@ pub fn analyse(
         mean_mbps,
         max_mbps,
         max_frame,
+        limit_mbps,
         over_limit,
         peaks,
     };
@@ -221,8 +235,9 @@ pub fn analyse(
             Level::Error,
             "bitrate-over-limit",
             format!(
-                "{} frame(s) exceed {LIMIT_MBPS} Mbit/s (first: {}, peak {:.1} Mbit/s)",
+                "{} frame(s) exceed {} Mbit/s (first: {}, peak {:.1} Mbit/s)",
                 picture.over_limit.len(),
+                picture.limit_mbps,
                 picture.over_limit[0],
                 picture.max_mbps
             ),

@@ -59,12 +59,14 @@ impl PipelineRunner {
         )?;
         let secs = made.elapsed.as_secs_f64();
         let mut summary = format!(
-            "{} frames, {} reel(s) in {:.0} s ({:.1} fps); {} from cache",
+            "{} frames, {} reel(s) in {:.0} s ({:.1} fps); {} from cache; picture {:.0} Mbit/s mean, {:.0} peak",
             made.frames,
             made.reels,
             secs,
             made.frames as f64 / secs.max(1e-9),
-            made.cached
+            made.cached,
+            made.picture_mean_mbps,
+            made.picture_peak_mbps
         );
         if let Some(r) = &made.report {
             let errors = r.errors().count();

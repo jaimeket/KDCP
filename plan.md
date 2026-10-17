@@ -9,8 +9,8 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.0.0 (2026-10-13).** Open work is in Phase 8 (reopened 2026-10-16: bitrate control), Phase 10, and Phase 9 for other
-platforms, §8.
+**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17. Open work is in Phase 10 and
+Phase 9 (other platforms), §8.
 
 ---
 
@@ -19,7 +19,7 @@ platforms, §8.
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
    `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
-2. Phases 0–7 are closed (1.0); Phase 8 was reopened on 2026-10-16 for bitrate control. New work comes from Phase 8, Phase 9 or Phase 10 in §8; Phase 10 is not
+2. Phases 0–8 are closed (1.0, plus the bitrate-control work of 2026-10-16/17). New work comes from Phase 9 or Phase 10 in §8; Phase 10 is not
    ordered, so agree the next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
@@ -136,9 +136,14 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   resume. (DCP-o-matic does the same.)
 - Image scaling uses `fast_image_resize` (SIMD). The colour conversion to XYZ uses a
   precomputed 3×3 matrix and LUTs for the gamma curves.
-- **GPU encoding on Apple Silicon is Phase 2.5** (user decision 2026-10-08). The measured
-  OpenJPEG baseline on the M1 is about 5.9 fps (2K, all cores), which is too slow for
-  features. See Phase 2.5 for the design, targets and fallback rule.
+- **Our own CPU encoder is the default** (Phase 2.5 and 8): the native pure-Rust encoder, about
+  2× OpenJPEG. GPU encoding was tried and parked (slower than the CPU on the M1). easyDCP
+  Creator+ on a Mac also encodes on the CPU only (Kakadu); its GPU encoder is CUDA on Windows.
+- **Constant-quality rate control** (Phase 8): the default `Standard` quality stops coding when
+  extra bytes no longer pay, so the bandwidth (default 250 Mbit/s, the DCI maximum) is a ceiling.
+  Measured on the M1, 60 s of Tears of Steel, 2K scope: Standard 50 s and 439 MB, against
+  easyDCP 4.3.5's 60 s and 426 MB, and our `Maximum` (fills the budget) 83 s and 1868 MB.
+  Always benchmark on real footage: a synthetic test pattern compresses far below the budget.
 - Later options: the grok encoder (AGPL, so only as an optional plugin) and remote encode
   servers.
 
@@ -798,81 +803,38 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
   opt-in (`--ignored`) and runs under a timeout.
 - Keep `target/` small (line-table debug info, no incremental) and delete scratch DCPs.
 
-### Phase 8 — Bitrate control (reopened 2026-10-16 at the user's request; not started)
-**Why.** Benchmark against easyDCP Creator+ 4.3.5 (60 s, 1440 frames, 2K scope, Apple M1, same
-synthetic clip, cold encode, output on the internal SSD): easyDCP 36–37 s (about 39–40 fps),
-KDCP 40.1–41.1 s (about 35–36 fps). KDCP's picture track was 708 MB (94.4 Mbit/s mean, peak
-99.5) against easyDCP's 357 MB (47.6 Mbit/s mean, with its 250 Mbit/s setting acting only as a
-ceiling). Sound was byte-identical (51,885,646 bytes). **Correction (same day):** the setting
-already exists (`dcp.bandwidth_mbps`, default 150, capped at 250), and the clip is content-limited:
-at 100, 150 and 250 the picture is the same 708 MB (94.4 Mbit/s, 40–41 s), while at **50** it is
-372 MB (49.5 Mbit/s) in **34.5 s**, which is smaller than easyDCP's 357 MB and faster than its
-36–37 s. So at matched bitrate KDCP already wins on this clip. Image quality was not settled: the PSNR runs were dominated by XYZ→RGB
-handling and easyDCP's demo watermark (see the last task).
+### Phase 8 — Bitrate control (reopened 2026-10-16 after the easyDCP benchmark; closed 2026-10-17)
+**Delivered** (details in §14 and git history, commits `e609763` … this phase):
+- **Default bandwidth 250 Mbit/s** (the DCI maximum) with a hard cap of 250, and an opt-in
+  **"Enable higher bit rates"** (`dcp.higher_bitrates`, up to 500, like easyDCP): not
+  DCI-compliant, so `make` warns (`j2k-over-dci`) and `verify`, `qc` and `dcpverify` still flag it.
+  Native encoder only (the OpenJPEG backend stops at 250 and refuses it).
+- **A real bug fixed:** `dcpverify` rejected every frame at 230–250 Mbit/s when one component
+  held most of the energy (the per-component rate loop fell short and was never checked). Now it
+  bisects on the component's own hulls, uses the absolute DCI component limit (1,041,666 bytes at
+  24 fps) and errors if it still can't comply. Regression test:
+  `luma_only_noise_stays_under_the_component_limit` (ignored, `--release`).
+- **Constant-quality rate control** (`dcp.quality = standard | high | maximum`, default
+  **standard**): a λ floor in rate control and in Tier-1's early stop. Standard was calibrated to
+  easyDCP's output size on real footage: 439 MB in 50 s vs easyDCP's 426 MB in 60 s (60 s of
+  Tears of Steel, 2K scope, M1); High 790 MB / 62 s; Maximum 1868 MB / 83 s. `dcpverify` 0
+  errors and ClairMeta success on Standard output (2K and 4K).
+- **UI and CLI:** Editor DCP tab (Bandwidth, Quality, Higher bit rates with a warning, a size
+  ceiling hint), Preferences defaults (bandwidth, quality), `kdcp set dcp.quality=…
+  dcp.higher_bitrates=true`, `kdcp info`, `kdcp make` prints the achieved mean and peak,
+  `kdcp qc --limit-mbps`, and the job summary shows mean and peak.
+- **Encode cache version 2** (the encoder output changed).
 
-**Rule (decided 2026-10-16, settled 2026-10-17).** The default is the **DCI maximum, 250
-Mbit/s** (done: `Film` and Preferences default 150 → 250; the cap stays 250). The user can lower
-it. Going **above DCI** is opt-in only ("Enable higher bit rates"), flagged by the verifier and
-QC, never silent; the ceiling there is the encoder's maximum for the format. Existing project
-files keep their saved value (files without the field get the new default).
-**Why 250 became safe:** a first try at 250 made `dcpverify` reject every frame of a luma-only
-noise clip ("image component too large", 1.19 MB against the 1,041,666-byte limit), while our
-verifier and ClairMeta passed it. Cause: when one component holds most of the energy, the rate
-loop (5% λ steps, 8 attempts) stopped short and nothing checked the component size. Fixed
-2026-10-17: per-component bisection, an absolute DCI component limit that no longer shrinks with
-the user's bitrate, and a hard error if a component is still over. OpenJPEG itself stops at
-about 200 Mbit/s on such frames (199.9 measured), which is the same limit. Now `dcpverify` shows
-no errors at 200 or 250 on three hard clips; on chroma-heavy noise we reach 248.9 Mbit/s and it
-only warns that frames are "close to the limit of 250 Mbit/s".
-
-- [x] **Project setting** `dcp.bandwidth_mbps`: default 250 (done 2026-10-17). **Opt-in higher
-      bit rates** (done 2026-10-17, modelled on easyDCP's "Enable Higher Bit Rates", which goes to
-      500 Mbps): `dcp.higher_bitrates=true` lifts the cap from 250 to 500 (`HIGHER_MAX_MBPS`);
-      off by default; unchecking clamps back to 250. Presets row and a lower floor are still
-      open (see the UI task). Confirm it is
-      part of the encode-cache key. Find and document the encoder's real maximum per format
-      (2K/4K, HFR, 3D) rather than assuming 250.
-- [ ] **Encoder**: the per-frame byte budget already comes from `bandwidth_mbps`. Check it for
-      the opt-in higher range, that the OpenJPEG backend and GPU path honour the same budget (or
-      are documented as ignoring it), and decide whether the budget stays a per-frame hard cap or
-      becomes a running average (constant quality, peaks allowed under the DCI cap).
-- [~] **CLI**: `kdcp set <project> dcp.bandwidth_mbps=<Mbps> dcp.higher_bitrates=true` and `kdcp info` (shows "higher bit rates, not DCI") work. Still open: `kdcp make` logging the achieved mean and peak.
-- [~] **UI** (Editor DCP tab has the "Higher bit rates" checkbox and a warning, done 2026-10-17; Preferences default, Batch and presets still open): Editor DCP tab "Bitrate" control (Max quality / Custom Mbit/s), a size estimate,
-      and a note on the quality trade-off; same setting in Batch jobs and presets.
-- [~] **Verifier/QC** (done 2026-10-17: with the opt-in, `make` warns `j2k-over-dci` per sampled frame instead of failing; standalone `kdcp verify`, `kdcp qc` and `dcpverify` still flag it as an error. Still open: QC reporting against the chosen target): verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
-      and peak bitrate against the chosen target.
-- [~] **Benchmark and docs** (done on real footage 2026-10-17: easyDCP 60 s / 426 MB vs KDCP 78 s / 1868 MB at the same 250 setting; see the progress log. Still open: re-run at matched size and update §2.4): repeat the easyDCP comparison at matched bitrates (about 50 and
-      100 Mbit/s) and record time, size and quality; update the speed claims in §2.4 and the
-      progress log. Do not claim parity until measured.
-- [~] **Quality measurement** (done inside KDCP: lower bitrates vs 250, 2026-10-17; still open: a colour-managed KDCP-vs-easyDCP comparison, e.g. feed both the same XYZ TIFF sequence through easyDCP's Standalone Transcoder with colour transform None): a colour-managed comparison (both DCPs decoded the same way, or
-      both against the source in the XYZ domain, avoiding watermark areas), using PSNR and SSIM,
-      to show whether the extra bytes at max quality are visible. This also feeds the open
-      per-frame PSNR/SSIM item in the QC report (Phase 10).
-- [x] **Per-component size accounting.** Done 2026-10-17: found why `dcpverify` saw "component 0" at nearly the whole frame (tile-part 0 holds nearly all the bytes when the energy is in one component; OpenJPEG too) and fixed the encoder. Regression test: `luma_only_noise_stays_under_the_component_limit` (ignored, `--release`). Still open: an opt-in `dcpverify` oracle run on a noise clip at the default.
-- [ ] **Visual weightings** (perceptual rate control). easyDCP offers "Use JPEG 2000 Visual
-      Weightings" (CPU only, Kakadu) and says it improves quality at low bitrates. Our rate
-      control minimises plain error (PCRD). Add contrast-sensitivity weights per subband to the
-      distortion metric as an option (default on at low bitrates if it measures better), and
-      show it in the Editor next to the bitrate control. Measure with a perceptual metric
-      (SSIM/MS-SSIM at least), not PSNR alone.
-- [ ] **Higher bitrates and lossless** (non-DCI): "Enable higher bit rates" above the DCI cap
-      and a lossless mode (reversible 5/3, no ICT), clearly marked as not DCI-compliant, for
-      archive and masters (as easyDCP's Transcoder does). Verifier and QC flag them.
-- [x] **Constant-quality (quality-driven) rate control** (done 2026-10-17, see the progress log; default is Standard, Maximum is the opt-in fill-the-budget mode; still open: per-preset calibration on more footage, a Preferences default, and a perceptual comparison against easyDCP): the biggest finding of the easyDCP
-      benchmark.** easyDCP's "250 Mbps" is only a ceiling: on real footage it wrote 426 MB (mean
-      56.8, peak 103.8 Mbit/s) in 60 s, while KDCP at the same setting fills the budget (249 Mbit/s,
-      1868 MB, 78 s). Add a quality floor to rate control: stop coding passes once the marginal
-      distortion slope falls below a target (λ never below a minimum), so the budget is a
-      ceiling and easy frames use fewer bytes. Calibrate presets (e.g. Visually lossless / High /
-      Standard) against easyDCP's size on Tears of Steel (about 57 Mbit/s) and measure PSNR/SSIM
-      per preset. Decide the default (a quality-driven default capped at 250 changes today's
-      "fill the budget" behaviour: ask the user). Related to visual weightings.
-- [~] **Match easyDCP's speed** (Standard quality: 50.0 s vs easyDCP's 60 s at the same size on the real clip; the synthetic clip, 4K and a second machine are still to test). easyDCP (Kakadu, CPU) does the 60 s / 1440-frame 2K scope test
-      in 36–37 s; KDCP takes 40–41 s at about twice the picture bytes. Target: beat 36 s at
-      the bitrate easyDCP produces (about 48 Mbit/s on that clip) and at max quality. Profile
-      decode, colour conversion, J2K and MXF writing; try the early-stop at lower targets.
-- [ ] Complete the Phase 10 item "Re-encode: bitrate change, 2K↔4K" in `kdcp edit` using the same
-      rate control (re-encode an existing DCP to a lower bitrate).
+**Lessons worth keeping**
+- easyDCP's "250 Mbps" is a ceiling: it wrote 57 Mbit/s on real footage. A fill-the-budget
+  default makes files 4× larger and 30% slower for no visible gain.
+- Our own verifier and ClairMeta passed frames that DCP-o-matic's `dcpverify` rejected. Run all
+  the oracles after any rate-control change, on hard content (luma-only noise found the bug).
+- OpenJPEG itself stops at about 200 Mbit/s on such frames (component limit 1,041,666 bytes).
+- Synthetic clips compress far below the budget; benchmark on real footage.
+- Visual weighting (experiment, reverted): down-weighting the finest bands gave no measurable
+  gain at 50, 25, 10 or 5 Mbit/s (PSNR, SSIM, MS-SSIM and VMAF within ±0.01 of plain MSE
+  control, on an H.264-source clip). Not shipped; see Phase 10.
 
 ### Phase 9 — Other platforms (created 2026-10-10 at the user's request; not started)
 - [ ] macOS Intel (x86_64) build and a universal `KDCP.app`: needs an Intel build host (or
@@ -920,8 +882,26 @@ only warns that frames are "close to the limit of 250 Mbit/s".
       Make DCP) and the Player.
 - [ ] Interop 3D oracle run (ClairMeta/dcpverify on an Interop stereo DCP).
 
+**Bitrate and quality (left over from Phase 8)**
+- [ ] **Colour-managed quality comparison against easyDCP:** feed both encoders the same XYZ
+      16-bit TIFF sequence (easyDCP's Standalone Transcoder with colour transform None) and
+      compare decoded XYZ with PSNR/SSIM. Phase 8 matched easyDCP's size and speed, not its
+      picture quality (colour handling differs, so decodes can't be compared directly).
+- [ ] **Calibrate Standard/High on more material:** one clip (Tears of Steel, H.264 source) was
+      used. Try a clean master, a grainy film scan and animation. At **4K** the 2K-calibrated
+      Standard gives a mean of 218 Mbit/s (peak at the 248 ceiling; High = Maximum), which is
+      constant quality per pixel at four times the pixels: run easyDCP on a 4K clip and
+      recalibrate, perhaps with a resolution-dependent λ.
+- [ ] **Visual weightings:** easyDCP offers them (CPU only, "improves quality at low bitrates").
+      Our simple band-weight experiment showed nothing (see Phase 8 lessons). Needs the JPEG2000
+      CSF tables, viewing-distance assumptions and a subjective test; low priority.
+- [ ] **True lossless and non-DCI formats:** reversible 5/3 transform, 12-bit and 4:2:2
+      output (easyDCP's Transcoder has Lossless, bit depth and 4:2:2). Different codec path.
+- [ ] **Presets row** (250 / 150 / 100 / 50) in the Editor and Batch; a `dcpverify` oracle test
+      (opt-in) on a noise clip at the default bandwidth.
+
 **Editing existing DCPs** (`kdcp edit` does metadata today)
-- [~] Re-encode: bitrate change, 2K↔4K. (Bitrate part is now in Phase 8.)
+- [~] Re-encode: bitrate change, 2K↔4K (the rate control it needs exists now; the decode → re-encode job in `kdcp edit` does not).
 - [~] Encrypt/decrypt with a KDM, trim or join reels, add or replace subtitles.
 
 **Player**
@@ -1551,3 +1531,21 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   or grainy source will land at other bitrates, which is the point of a constant quality; the
   λ values are in the encoder's internal units and may need re-tuning if the transform or
   weights change; "similar quality to easyDCP" is not measured (only size).
+- 2026-10-17 — **Phase 8 closed.** Last pieces: `kdcp make` prints and returns the achieved mean
+  and peak bitrate (`MadeDcp::picture_mean_mbps/peak`, also in the engine job summary);
+  `kdcp qc --limit-mbps` (QC and the verifier check against the chosen limit, so a DCP made with
+  higher bit rates can pass its own check); Preferences default quality; Editor size-ceiling
+  hint; the OpenJPEG backend refuses higher bit rates (it stops at 250, measured: 250.0 mean on
+  a 400 target) and ignores Quality (hover note). Checks: native at 400 with the opt-in: mean
+  340, peak 399 Mbit/s; `qc` flags it at the default limit and passes it at `--limit-mbps 500`.
+  **4K check** (10 s of Tears of Steel 4K, scope 4096×1716, Standard / High / Maximum): 218 /
+  247 / 247 Mbit/s mean, 28.6 / 29.7 / 30.1 s (8.4 / 8.1 / 8.0 fps), `dcpverify` 0 errors and 106
+  "close to the limit" warnings on Standard; Standard barely helps at 4K (it is budget-limited),
+  so 4K needs its own calibration against easyDCP (moved to Phase 10). **Visual weighting
+  experiment** (finest bands down-weighted, 240 frames of Tears of Steel, vs a Maximum 250
+  reference): at 50 / 25 / 10 / 5 Mbit/s PSNR 56.33→56.45, 53.75→53.80, 49.81→49.77,
+  46.22→46.26; SSIM within 0.0001; VMAF 99.92→99.92, 99.81→99.82, 98.81→98.80, 94.77→94.75: no
+  gain, reverted, moved to Phase 10. Not done (moved to Phase 10 with the data): colour-managed
+  comparison with easyDCP, more calibration footage, 4K calibration, true lossless, presets row,
+  a `dcpverify` oracle test at the default, bitrate re-encode in `kdcp edit`. Checks: fmt, clippy
+  `-D warnings` and `cargo test --workspace` pass.

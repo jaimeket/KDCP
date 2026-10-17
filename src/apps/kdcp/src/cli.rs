@@ -218,6 +218,12 @@ pub fn make(
         secs,
         made.frames as f64 / secs.max(1e-9)
     );
+    if made.picture_mean_mbps > 0.0 {
+        println!(
+            "  picture: mean {:.1}, peak {:.1} Mbit/s",
+            made.picture_mean_mbps, made.picture_peak_mbps
+        );
+    }
     if let Some(r) = &made.report {
         print_findings(r);
         if !r.is_ok() {
@@ -795,12 +801,14 @@ pub fn qc(
     json: bool,
     html: Option<&Path>,
     hashes: bool,
+    limit_mbps: f64,
 ) -> anyhow::Result<bool> {
     use anyhow::Context;
     let verify = kdcp_dcp::verify::verify(
         dcp,
         &kdcp_dcp::verify::Options {
             check_hashes: hashes,
+            allow_higher_bitrate: limit_mbps > kdcp_playback::qc::LIMIT_MBPS,
             ..Default::default()
         },
     );
@@ -821,8 +829,9 @@ pub fn qc(
     if !comp.missing_keys().is_empty() {
         anyhow::bail!("the DCP is encrypted: give a KDM for this machine with --kdm");
     }
-    let report = kdcp_playback::qc::analyse(
+    let report = kdcp_playback::qc::analyse_with_limit(
         &comp,
+        limit_mbps,
         &|done, total| {
             if !json {
                 eprint!("\r{done}/{total} frames");
@@ -913,7 +922,7 @@ table{{border-collapse:collapse}}td,th{{padding:2px 12px 2px 0;text-align:left}}
         p.mean_mbps,
         p.max_mbps,
         p.max_frame,
-        kdcp_playback::qc::LIMIT_MBPS,
+        p.limit_mbps,
         p.over_limit.len()
     );
     for (f, m) in &p.peaks {

@@ -97,6 +97,10 @@ enum Command {
         /// Skip re-hashing the essence (fast).
         #[arg(long)]
         no_hash: bool,
+        /// Picture bit rate limit in Mbit/s (default 250, the DCI limit). Raise it for a DCP
+        /// made with higher bit rates on purpose (`dcp.higher_bitrates`).
+        #[arg(long, default_value_t = 250.0)]
+        limit_mbps: f64,
     },
     /// Edit a finished DCP without its source: a new composition over the same track files
     /// (hard-linked), re-hashed and re-signed.
@@ -285,8 +289,17 @@ fn main() -> anyhow::Result<()> {
             json,
             html,
             no_hash,
+            limit_mbps,
         }) => {
-            if !cli::qc(&dcp, cpl, kdm.as_deref(), json, html.as_deref(), !no_hash)? {
+            if !cli::qc(
+                &dcp,
+                cpl,
+                kdm.as_deref(),
+                json,
+                html.as_deref(),
+                !no_hash,
+                limit_mbps,
+            )? {
                 std::process::exit(1);
             }
             Ok(())

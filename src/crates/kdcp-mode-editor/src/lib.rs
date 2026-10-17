@@ -885,6 +885,9 @@ impl Mode for EditorMode {
 fn apply_defaults(film: &mut Film, ctx: &AppContext) {
     let p = &ctx.prefs;
     film.dcp.bandwidth_mbps = p.default_bandwidth_mbps;
+    if let Ok(q) = serde_json::from_value(serde_json::Value::String(p.default_quality.clone())) {
+        film.dcp.quality = q;
+    }
     film.metadata.issuer = p.issuer.clone();
     film.metadata.creator = p.issuer.clone();
     let json = |s: &str| serde_json::Value::String(s.to_string());

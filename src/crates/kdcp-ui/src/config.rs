@@ -18,6 +18,8 @@ pub struct Preferences {
     pub max_parallel_jobs: usize,
     /// Default JPEG2000 bandwidth for new films, Mbit/s.
     pub default_bandwidth_mbps: u32,
+    /// Default JPEG2000 quality for new films: `standard`, `high` or `maximum`.
+    pub default_quality: String,
     /// Issuer/creator written into CPLs of new films.
     pub issuer: String,
     /// Mode open at launch (restored from last time).
@@ -41,6 +43,7 @@ impl Default for Preferences {
             encode_threads: None,
             max_parallel_jobs: 1,
             default_bandwidth_mbps: 250,
+            default_quality: "standard".into(),
             issuer: "KDCP".into(),
             last_mode: "Editor".into(),
             recent_projects: Vec::new(),

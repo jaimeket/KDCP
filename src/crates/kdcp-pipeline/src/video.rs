@@ -55,6 +55,9 @@ pub(crate) struct VideoResult {
     /// Frames encoded now / taken from the cache / repeats of the previous frame.
     pub encoded: u64,
     pub cached: u64,
+    /// Picture bytes written (every frame, repeats included) and the largest single frame.
+    pub bytes: u64,
+    pub peak_frame_bytes: u64,
 }
 
 /// Per-piece image settings, shared by the decode thread (keys) and the workers.
@@ -517,6 +520,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
     let mut reels = Vec::new();
     let mut current: Option<(TrackFileWriter, PictureReel)> = None;
     let (mut encoded, mut cached) = (0u64, 0u64);
+    let (mut bytes, mut peak_frame_bytes) = (0u64, 0u64);
     let start = Instant::now();
     let fps = job.film.frame_rate();
 
@@ -573,6 +577,8 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
             }
             let (w, _) = current.as_mut().expect("open reel");
             w.write_frame(&last)?;
+            bytes += last.len() as u64;
+            peak_frame_bytes = peak_frame_bytes.max(last.len() as u64);
             next += 1;
             if job.reels.iter().any(|r| r.end == next) {
                 let (w, reel) = current.take().expect("open reel");
@@ -599,5 +605,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
         reels,
         encoded,
         cached,
+        bytes,
+        peak_frame_bytes,
     })
 }

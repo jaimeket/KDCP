@@ -132,6 +132,8 @@ pub(crate) fn write_picture_3d(job: &EyeJob) -> anyhow::Result<VideoResult> {
         reels,
         encoded: l.encoded + r.encoded,
         cached: l.cached + r.cached,
+        bytes: l.bytes + r.bytes,
+        peak_frame_bytes: l.peak_frame_bytes.max(r.peak_frame_bytes),
     })
 }
 
