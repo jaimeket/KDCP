@@ -229,6 +229,15 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
             film.dcp.bandwidth_mbps = b as u32;
         }
     });
+    row(ui, t, "Quality", |ui| {
+        egui::ComboBox::from_id_salt("jpeg_quality")
+            .selected_text(film.dcp.quality.label())
+            .show_ui(ui, |ui| {
+                for q in kdcp_project::JpegQuality::ALL {
+                    ui.selectable_value(&mut film.dcp.quality, q, q.label());
+                }
+            });
+    });
     row(ui, t, "Higher bit rates", |ui| {
         if ui
             .checkbox(&mut film.dcp.higher_bitrates, "Enable (up to 500 Mbit/s)")

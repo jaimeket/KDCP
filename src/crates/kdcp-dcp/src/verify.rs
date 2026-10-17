@@ -490,6 +490,7 @@ fn check_pictures(
         bitrate_mbps: kdcp_j2k::MAX_BITRATE_MBPS,
         frame_rate: fps,
         allow_higher_bitrate: false,
+        quality: kdcp_j2k::Quality::Maximum,
     };
     // With the opt-in, check structure against the higher cap and report size over DCI separately.
     let checked = if options.allow_higher_bitrate {

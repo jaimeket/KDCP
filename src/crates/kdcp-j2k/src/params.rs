@@ -44,7 +44,49 @@ pub struct J2kParams {
     /// Opt in to bit rates above the DCI limit (up to [`MAX_HIGHER_BITRATE_MBPS`]). The result
     /// is not DCI-compliant: the DCI frame and component limits no longer apply.
     pub allow_higher_bitrate: bool,
+    /// How much of the bit budget to use. See [`Quality`].
+    pub quality: Quality,
 }
+
+/// How the native encoder spends the bit budget (`bitrate_mbps` is always the ceiling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// Constant quality: stop coding once extra bytes no longer improve the picture by more
+    /// than the target. Easy frames use few bytes, so files are much smaller and encoding is
+    /// faster. Calibrated against easyDCP's output size on real footage.
+    Standard,
+    /// Constant quality at a finer target than `Standard`.
+    High,
+    /// Fill the whole bit budget (the behaviour before this setting existed).
+    #[default]
+    Maximum,
+}
+
+impl Quality {
+    /// The rate-control threshold λ (distortion per byte, in the encoder's units) below which
+    /// no pass is kept; `None` for [`Quality::Maximum`]. `KDCP_J2K_QUALITY_LAMBDA` overrides it
+    /// for calibration.
+    pub fn lambda_floor(self) -> Option<f64> {
+        let base = match self {
+            Quality::Maximum => return None,
+            Quality::Standard => STANDARD_LAMBDA,
+            Quality::High => HIGH_LAMBDA,
+        };
+        static OVERRIDE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        let o = *OVERRIDE.get_or_init(|| {
+            std::env::var("KDCP_J2K_QUALITY_LAMBDA")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        });
+        Some(o.map_or(base, |v| if self == Quality::High { v * 0.25 } else { v }))
+    }
+}
+
+/// Calibrated 2026-10-17 on 60 s of Tears of Steel (2K scope): 439 MB, mean 58.7 Mbit/s, against
+/// easyDCP 4.3.5's 426 MB (mean 56.8) at its "250 Mbps" setting.
+const STANDARD_LAMBDA: f64 = 1024.0;
+/// A quarter of Standard: about 100 Mbit/s on the same footage (to be measured).
+const HIGH_LAMBDA: f64 = 256.0;
 
 /// DCI ceiling on picture bit rate.
 pub const MAX_BITRATE_MBPS: u32 = 250;
@@ -60,6 +102,7 @@ impl J2kParams {
             bitrate_mbps,
             frame_rate,
             allow_higher_bitrate: false,
+            quality: Quality::Maximum,
         }
     }
 
@@ -69,7 +112,13 @@ impl J2kParams {
             bitrate_mbps,
             frame_rate,
             allow_higher_bitrate: false,
+            quality: Quality::Maximum,
         }
+    }
+
+    pub fn with_quality(mut self, quality: Quality) -> Self {
+        self.quality = quality;
+        self
     }
 
     /// Allow bit rates above the DCI limit (not DCI-compliant output).
@@ -144,6 +193,21 @@ mod tests {
         assert_eq!(p.max_component_bytes(), 2_604_166);
         let p = J2kParams::cinema_2k(900, FrameRate::FPS_24).with_higher_bitrates(true);
         assert_eq!(p.max_codestream_bytes(), 2_604_166, "capped at 500");
+    }
+
+    #[test]
+    fn quality_floors_are_ordered() {
+        assert_eq!(Quality::Maximum.lambda_floor(), None);
+        let (s, h) = (
+            Quality::Standard.lambda_floor(),
+            Quality::High.lambda_floor(),
+        );
+        assert!(h.unwrap() < s.unwrap(), "High keeps more than Standard");
+        assert_eq!(
+            Quality::default(),
+            Quality::Maximum,
+            "library default is the old behaviour"
+        );
     }
 
     #[test]

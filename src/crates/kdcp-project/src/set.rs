@@ -130,6 +130,7 @@ mod tests {
             "dcp.container=scope",
             "dcp.bandwidth_mbps=200",
             "dcp.higher_bitrates=true",
+            "dcp.quality=high",
             "dcp.frame_rate=25",
             "markers.ffec=1440",
             "name=My Film",
@@ -143,6 +144,12 @@ mod tests {
         assert_eq!(f.dcp.container, Container::Scope);
         assert_eq!((f.dcp.bandwidth_mbps, f.markers.ffec), (200, Some(1440)));
         assert!(f.dcp.higher_bitrates);
+        assert_eq!(f.dcp.quality, crate::JpegQuality::High);
+        assert_eq!(
+            Film::new("y").dcp.quality,
+            crate::JpegQuality::Standard,
+            "default"
+        );
         assert_eq!(f.dcp.max_bandwidth_mbps(), 500);
         assert!(!Film::new("y").dcp.higher_bitrates, "off by default");
         assert_eq!(Film::new("y").dcp.max_bandwidth_mbps(), 250);

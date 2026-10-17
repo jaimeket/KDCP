@@ -858,7 +858,7 @@ only warns that frames are "close to the limit of 250 Mbit/s".
 - [ ] **Higher bitrates and lossless** (non-DCI): "Enable higher bit rates" above the DCI cap
       and a lossless mode (reversible 5/3, no ICT), clearly marked as not DCI-compliant, for
       archive and masters (as easyDCP's Transcoder does). Verifier and QC flag them.
-- [ ] **Constant-quality (quality-driven) rate control: the biggest finding of the easyDCP
+- [x] **Constant-quality (quality-driven) rate control** (done 2026-10-17, see the progress log; default is Standard, Maximum is the opt-in fill-the-budget mode; still open: per-preset calibration on more footage, a Preferences default, and a perceptual comparison against easyDCP): the biggest finding of the easyDCP
       benchmark.** easyDCP's "250 Mbps" is only a ceiling: on real footage it wrote 426 MB (mean
       56.8, peak 103.8 Mbit/s) in 60 s, while KDCP at the same setting fills the budget (249 Mbit/s,
       1868 MB, 78 s). Add a quality floor to rate control: stop coding passes once the marginal
@@ -867,7 +867,7 @@ only warns that frames are "close to the limit of 250 Mbit/s".
       Standard) against easyDCP's size on Tears of Steel (about 57 Mbit/s) and measure PSNR/SSIM
       per preset. Decide the default (a quality-driven default capped at 250 changes today's
       "fill the budget" behaviour: ask the user). Related to visual weightings.
-- [ ] **Match easyDCP's speed.** easyDCP (Kakadu, CPU) does the 60 s / 1440-frame 2K scope test
+- [~] **Match easyDCP's speed** (Standard quality: 50.0 s vs easyDCP's 60 s at the same size on the real clip; the synthetic clip, 4K and a second machine are still to test). easyDCP (Kakadu, CPU) does the 60 s / 1440-frame 2K scope test
       in 36–37 s; KDCP takes 40–41 s at about twice the picture bytes. Target: beat 36 s at
       the bitrate easyDCP produces (about 48 Mbit/s on that clip) and at max quality. Profile
       decode, colour conversion, J2K and MXF writing; try the early-stop at lower targets.
@@ -1526,3 +1526,28 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   (58 s vs 60 s), but easyDCP's 250 is a ceiling, not a target: it encodes to a quality level.
   Our encoder always fills the budget, so the 250 default makes files 4.4× larger and 30%
   slower than easyDCP's on this content. New Phase 8 task: constant-quality rate control.
+- 2026-10-17 — **Phase 8: quality-driven rate control (Standard / High / Maximum).** User
+  decision: the default must match easyDCP's size and speed; filling the bit budget is an option
+  ("Maximum"), not the default. (True lossless, 5/3 reversible, is a different non-DCI path and
+  stays a separate task.) `kdcp_j2k::Quality` (library default Maximum, so old callers are
+  unchanged) with a λ floor: rate control uses `max(λ from the budget, floor)`, and Tier-1 can
+  skip every pass below the floor from the first frame (cut = max(hint, floor) × margin).
+  Project: `dcp.quality = standard | high | maximum` (`JpegQuality`, default **standard**), Editor
+  combo, `kdcp info`. The bandwidth stays the ceiling. Calibration on `tos60.mov` (60 s, 2K
+  scope, M1), floor λ: 512 → 80 Mbit/s, 768 → 71, **1024 → 58.7 (439 MB)**; easyDCP wrote
+  426 MB (56.8). Presets: Standard λ 1024, High λ 256, Maximum no floor. Results, one cold run
+  each, on the same clip:
+  | preset | time | picture | mean / peak Mbit/s | PSNR / SSIM vs Maximum |
+  |---|---|---|---|---|
+  | Maximum | 83.3 s (17.3 fps) | 1868 MB | 249.2 / 249.3 | reference |
+  | High | 61.7 s (23.3 fps) | 790 MB | 105.4 / 172.1 | 57.9 dB / 0.9986 |
+  | **Standard** | **50.0 s (28.8 fps)** | **439 MB** | **58.7 / 115.1** | 55.8 dB / 0.9979 |
+  | easyDCP (250 setting) | 60 s | 426 MB | 56.8 / 103.8 | not comparable (colour) |
+  So Standard is about the same size as easyDCP and about 17% faster (50 s vs 60 s), and 40%
+  faster than Maximum at a quarter of the size. Standard output: `dcpverify` 0 errors and 0
+  warnings, ClairMeta success. Tests: `Quality` ordering, set paths, an encoder test (Standard
+  under half of Maximum's bytes and above 35 dB, High between them); fmt, clippy and the
+  workspace tests pass. Caveats: calibrated on one clip (Tears of Steel, H.264 source); a clean
+  or grainy source will land at other bitrates, which is the point of a constant quality; the
+  λ values are in the encoder's internal units and may need re-tuning if the transform or
+  weights change; "similar quality to easyDCP" is not measured (only size).

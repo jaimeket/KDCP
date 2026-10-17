@@ -60,7 +60,18 @@ impl J2kEncoder for NativeEncoder {
         use std::sync::atomic::Ordering;
         let hint = f64::from_bits(self.lambda_hint.load(Ordering::Relaxed));
         // A margin ≤ 0 disables early stopping (full coding of every block).
-        let cut = (hint > 0.0 && skip_margin() > 0.0).then_some(hint * skip_margin());
+        let from_hint = (hint > 0.0 && skip_margin() > 0.0).then_some(hint * skip_margin());
+        // With a quality floor, rate control never goes below it, so Tier-1 may skip every
+        // pass below it from the first frame on (with the same safety margin as the hint).
+        let from_floor = params
+            .quality
+            .lambda_floor()
+            .filter(|_| skip_margin() > 0.0)
+            .map(|f| f * skip_margin());
+        let cut = match (from_hint, from_floor) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         // Blocks that stopped too early are recoded inside (see `encode_frame_with`).
         let (stream, lambda) = encode_frame(image, params, cut)?;
         self.lambda_hint.store(lambda.to_bits(), Ordering::Relaxed);
@@ -240,7 +251,8 @@ pub(crate) fn encode_frame_with(
             for attempt in 0..8 {
                 if attempt == 0 {
                     let flat = FlatHulls::new(&hulls);
-                    let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead));
+                    let l = bisect(|l| flat.bytes_at(l), budget.saturating_sub(overhead))
+                        .max(params.quality.lambda_floor().unwrap_or(0.0));
                     debug_assert_eq!(
                         flat.bytes_at(l),
                         selected_bytes(&blocks, &hulls, &[l, l, l])
@@ -925,5 +937,62 @@ mod skip_tests {
         assert!(cut.len() <= params.max_codestream_bytes());
         let (a, b) = (psnr(&full), psnr(&cut));
         assert!(b > a - 0.5, "early stop lost too much: {a:.2} → {b:.2} dB");
+    }
+
+    /// Standard quality is a ceiling-based constant quality: a smooth image comes out much
+    /// smaller than at Maximum (which fills the budget) with little quality lost, and a frame
+    /// that is too busy for the budget is still bounded by it.
+    #[test]
+    fn standard_quality_uses_fewer_bytes_than_maximum() {
+        use crate::Quality;
+        let (w, h) = (512u32, 256u32);
+        let mut img = Xyz12Image::new(w, h);
+        for (i, px) in img.data_mut().as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 40;
+            *px = [
+                (x * 6 + n).min(4095) as u16,
+                (y * 12 + n).min(4095) as u16,
+                1500,
+            ];
+        }
+        let psnr = |cs: &[u8]| {
+            let b = OpenJpeg.decode(cs, 0).unwrap();
+            let mse = img
+                .data()
+                .iter()
+                .zip(b.data())
+                .map(|(&a, &b)| (a as f64 - b as f64).powi(2))
+                .sum::<f64>()
+                / img.data().len() as f64;
+            10.0 * (4095.0f64.powi(2) / mse).log10()
+        };
+        let base = J2kParams::cinema_2k(250, FrameRate::FPS_24);
+        let max = NativeEncoder::new()
+            .encode(&img, &base.with_quality(Quality::Maximum))
+            .unwrap();
+        let std = NativeEncoder::new()
+            .encode(&img, &base.with_quality(Quality::Standard))
+            .unwrap();
+        let high = NativeEncoder::new()
+            .encode(&img, &base.with_quality(Quality::High))
+            .unwrap();
+        assert!(
+            std.len() < max.len() / 2,
+            "standard {} vs maximum {}",
+            std.len(),
+            max.len()
+        );
+        assert!(std.len() <= high.len() && high.len() <= max.len());
+        assert!(
+            psnr(&std) > 35.0,
+            "standard lost too much: {:.1} dB",
+            psnr(&std)
+        );
+        assert!(psnr(&high) >= psnr(&std) - 0.01);
+        // Maximum still fills toward the budget; every mode stays under it.
+        for cs in [&max, &std, &high] {
+            assert!(cs.len() <= base.max_codestream_bytes());
+        }
     }
 }

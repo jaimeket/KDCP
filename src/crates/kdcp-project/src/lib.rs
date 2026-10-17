@@ -92,6 +92,35 @@ impl Default for Film {
     }
 }
 
+/// How much of the JPEG2000 bandwidth to use (the bandwidth is always the ceiling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JpegQuality {
+    /// Constant quality: easy frames use fewer bytes (smaller files, faster). The default.
+    #[default]
+    Standard,
+    /// Constant quality at a finer target.
+    High,
+    /// Fill the whole bandwidth, every frame (the largest and slowest output).
+    Maximum,
+}
+
+impl JpegQuality {
+    pub const ALL: [JpegQuality; 3] = [
+        JpegQuality::Standard,
+        JpegQuality::High,
+        JpegQuality::Maximum,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            JpegQuality::Standard => "Standard",
+            JpegQuality::High => "High",
+            JpegQuality::Maximum => "Maximum (fill the bandwidth)",
+        }
+    }
+}
+
 /// DCP container (aspect ratio of the picture area).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,6 +194,8 @@ pub struct DcpSettings {
     /// Allow a bandwidth above the DCI limit, up to [`HIGHER_MAX_MBPS`]. Off by default; the
     /// result is not DCI-compliant (verifier and QC flag it).
     pub higher_bitrates: bool,
+    /// How much of the bandwidth the encoder uses; see [`JpegQuality`].
+    pub quality: JpegQuality,
     pub encrypted: bool,
     pub reels: ReelMode,
     /// Sign the CPL and PKL (XMLDSig) with the KDCP signer certificate chain.
@@ -203,6 +234,7 @@ impl Default for DcpSettings {
             frame_rate: None,
             bandwidth_mbps: 250,
             higher_bitrates: false,
+            quality: JpegQuality::default(),
             encrypted: false,
             reels: ReelMode::Single,
             signed: true,

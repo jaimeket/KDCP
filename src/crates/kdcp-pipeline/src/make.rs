@@ -137,7 +137,12 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         Resolution::TwoK => J2kParams::cinema_2k(film.dcp.bandwidth_mbps, fps),
         Resolution::FourK => J2kParams::cinema_4k(film.dcp.bandwidth_mbps, fps),
     }
-    .with_higher_bitrates(film.dcp.higher_bitrates);
+    .with_higher_bitrates(film.dcp.higher_bitrates)
+    .with_quality(match film.dcp.quality {
+        kdcp_project::JpegQuality::Standard => kdcp_j2k::Quality::Standard,
+        kdcp_project::JpegQuality::High => kdcp_j2k::Quality::High,
+        kdcp_project::JpegQuality::Maximum => kdcp_j2k::Quality::Maximum,
+    });
     let kind: EncoderKind = film.dcp.encoder.parse().map_err(|e: String| anyhow!(e))?;
     let encoder = kind.create();
 
