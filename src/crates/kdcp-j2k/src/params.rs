@@ -37,13 +37,19 @@ impl Profile {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct J2kParams {
     pub profile: Profile,
-    /// Target bit rate in Mbit/s (DCP-o-matic's "JPEG2000 bandwidth"). Capped at 250.
+    /// Target bit rate in Mbit/s (DCP-o-matic's "JPEG2000 bandwidth"). Capped at 250, or at 500
+    /// with [`J2kParams::allow_higher_bitrate`].
     pub bitrate_mbps: u32,
     pub frame_rate: FrameRate,
+    /// Opt in to bit rates above the DCI limit (up to [`MAX_HIGHER_BITRATE_MBPS`]). The result
+    /// is not DCI-compliant: the DCI frame and component limits no longer apply.
+    pub allow_higher_bitrate: bool,
 }
 
 /// DCI ceiling on picture bit rate.
 pub const MAX_BITRATE_MBPS: u32 = 250;
+/// Ceiling when higher bit rates are enabled (what easyDCP's "Enable Higher Bit Rates" allows).
+pub const MAX_HIGHER_BITRATE_MBPS: u32 = 500;
 /// Ratio of the per-component limit to the whole-codestream limit: 1 041 666 / 1 302 083.
 const COMPONENT_FRACTION: f64 = 0.8;
 
@@ -53,6 +59,7 @@ impl J2kParams {
             profile: Profile::Cinema2K,
             bitrate_mbps,
             frame_rate,
+            allow_higher_bitrate: false,
         }
     }
 
@@ -61,12 +68,28 @@ impl J2kParams {
             profile: Profile::Cinema4K,
             bitrate_mbps,
             frame_rate,
+            allow_higher_bitrate: false,
+        }
+    }
+
+    /// Allow bit rates above the DCI limit (not DCI-compliant output).
+    pub fn with_higher_bitrates(mut self, allow: bool) -> Self {
+        self.allow_higher_bitrate = allow;
+        self
+    }
+
+    /// The highest bit rate this setting accepts.
+    pub fn bitrate_cap_mbps(&self) -> u32 {
+        if self.allow_higher_bitrate {
+            MAX_HIGHER_BITRATE_MBPS
+        } else {
+            MAX_BITRATE_MBPS
         }
     }
 
     /// Byte budget for one frame's codestream at the target bit rate.
     pub fn max_codestream_bytes(&self) -> usize {
-        let bits = self.bitrate_mbps.min(MAX_BITRATE_MBPS) as f64 * 1_000_000.0;
+        let bits = self.bitrate_mbps.min(self.bitrate_cap_mbps()) as f64 * 1_000_000.0;
         (bits / 8.0 / self.frame_rate.fps() as f64).floor() as usize
     }
 
@@ -75,6 +98,10 @@ impl J2kParams {
     /// the total budget already bounds every component, and a stricter per-component cap would
     /// only cost quality on frames whose energy sits in one component.
     pub fn max_component_bytes(&self) -> usize {
+        if self.allow_higher_bitrate {
+            // Outside the DCI limits: only the frame budget bounds a component.
+            return self.max_codestream_bytes();
+        }
         let dci_frame = MAX_BITRATE_MBPS as f64 * 1_000_000.0 / 8.0 / self.frame_rate.fps() as f64;
         let dci_component = (dci_frame.floor() * COMPONENT_FRACTION).floor() as usize;
         dci_component.min(self.max_codestream_bytes())
@@ -102,6 +129,21 @@ mod tests {
         assert_eq!(p.max_component_bytes(), 1_041_666);
         let p = J2kParams::cinema_2k(250, FrameRate::FPS_24);
         assert_eq!(p.max_component_bytes(), 1_041_666);
+    }
+
+    #[test]
+    fn higher_bitrates_are_opt_in_and_capped_at_500() {
+        let p = J2kParams::cinema_2k(500, FrameRate::FPS_24);
+        assert_eq!(
+            p.max_codestream_bytes(),
+            1_302_083,
+            "capped at 250 by default"
+        );
+        let p = p.with_higher_bitrates(true);
+        assert_eq!(p.max_codestream_bytes(), 2_604_166);
+        assert_eq!(p.max_component_bytes(), 2_604_166);
+        let p = J2kParams::cinema_2k(900, FrameRate::FPS_24).with_higher_bitrates(true);
+        assert_eq!(p.max_codestream_bytes(), 2_604_166, "capped at 500");
     }
 
     #[test]

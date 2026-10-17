@@ -282,11 +282,16 @@ fn project_info(path: &Path) -> anyhow::Result<()> {
     let (w, h) = film.container_size();
     println!("project \"{}\"", film.name);
     println!(
-        "  {:?} {:?} {w}×{h}, {} fps, {} Mbit/s, {} ch audio, {:?}{}",
+        "  {:?} {:?} {w}×{h}, {} fps, {} Mbit/s{}, {} ch audio, {:?}{}",
         film.dcp.standard,
         film.dcp.container,
         film.frame_rate().fps(),
         film.dcp.bandwidth_mbps,
+        if film.dcp.higher_bitrates {
+            " (higher bit rates, not DCI)"
+        } else {
+            ""
+        },
         film.audio.channels,
         film.dcp.content_kind,
         if film.dcp.encrypted {

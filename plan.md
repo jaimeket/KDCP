@@ -825,22 +825,21 @@ about 200 Mbit/s on such frames (199.9 measured), which is the same limit. Now `
 no errors at 200 or 250 on three hard clips; on chroma-heavy noise we reach 248.9 Mbit/s and it
 only warns that frames are "close to the limit of 250 Mbit/s".
 
-- [~] **Project setting** (exists as `dcp.bandwidth_mbps`, hard cap 250 in
-      `kdcp-j2k::MAX_BITRATE_MBPS`): default is now 250 (done 2026-10-17); the editor's "above
-      230" nags were removed. Still to do: an opt-in "higher bit rates" switch that lifts the cap
-      up to the encoder's maximum for that format, and a floor (suggest 50) with a presets row
-      (e.g. 250 / 150 / 100 / 50). Confirm it is
+- [x] **Project setting** `dcp.bandwidth_mbps`: default 250 (done 2026-10-17). **Opt-in higher
+      bit rates** (done 2026-10-17, modelled on easyDCP's "Enable Higher Bit Rates", which goes to
+      500 Mbps): `dcp.higher_bitrates=true` lifts the cap from 250 to 500 (`HIGHER_MAX_MBPS`);
+      off by default; unchecking clamps back to 250. Presets row and a lower floor are still
+      open (see the UI task). Confirm it is
       part of the encode-cache key. Find and document the encoder's real maximum per format
       (2K/4K, HFR, 3D) rather than assuming 250.
 - [ ] **Encoder**: the per-frame byte budget already comes from `bandwidth_mbps`. Check it for
       the opt-in higher range, that the OpenJPEG backend and GPU path honour the same budget (or
       are documented as ignoring it), and decide whether the budget stays a per-frame hard cap or
       becomes a running average (constant quality, peaks allowed under the DCI cap).
-- [ ] **CLI**: `kdcp set <project> dcp.bandwidth_mbps=<Mbps>`; `kdcp info` shows the target;
-      `kdcp make` logs the achieved mean and peak.
-- [ ] **UI**: Editor DCP tab "Bitrate" control (Max quality / Custom Mbit/s), a size estimate,
+- [~] **CLI**: `kdcp set <project> dcp.bandwidth_mbps=<Mbps> dcp.higher_bitrates=true` and `kdcp info` (shows "higher bit rates, not DCI") work. Still open: `kdcp make` logging the achieved mean and peak.
+- [~] **UI** (Editor DCP tab has the "Higher bit rates" checkbox and a warning, done 2026-10-17; Preferences default, Batch and presets still open): Editor DCP tab "Bitrate" control (Max quality / Custom Mbit/s), a size estimate,
       and a note on the quality trade-off; same setting in Batch jobs and presets.
-- [ ] **Verifier/QC**: verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
+- [~] **Verifier/QC** (done 2026-10-17: with the opt-in, `make` warns `j2k-over-dci` per sampled frame instead of failing; standalone `kdcp verify`, `kdcp qc` and `dcpverify` still flag it as an error. Still open: QC reporting against the chosen target): verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
       and peak bitrate against the chosen target.
 - [~] **Benchmark and docs** (KDCP side done 2026-10-17 on real footage, see the progress log; easyDCP side on the same clip still to run): repeat the easyDCP comparison at matched bitrates (about 50 and
       100 Mbit/s) and record time, size and quality; update the speed claims in §2.4 and the
@@ -1496,3 +1495,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   H.264, so all of these are close to transparent; a high-quality source would show more.
   PSNR/SSIM compare decodes of our own DCPs through the same pipeline (Y/U/V in the ProRes
   export); they say nothing about easyDCP. The easyDCP run of this clip is still to do.
+- 2026-10-17 — **Phase 8: opt-in higher bit rates.** Modelled on easyDCP's "Enable Higher Bit
+  Rates" checkbox (250 Mbps default, up to 500). `J2kParams::allow_higher_bitrate`
+  (`with_higher_bitrates`, cap 500, no DCI frame/component limits when on), `DcpSettings::
+  higher_bitrates` (default off, `max_bandwidth_mbps()`), `make` validation with a hint
+  ("set dcp.higher_bitrates=true …"), Editor checkbox with a warning, `kdcp info` note, verifier
+  option `allow_higher_bitrate` (frames over the DCI size become Warning `j2k-over-dci`, other
+  checks unchanged), encode-cache version bumped to v2 (the component-limit fix changed output).
+  Checked end to end on a 2 s real-footage slice: 400 without the flag is refused; with it
+  `make` succeeds (exit 0) with 3 warnings (mean 357, peak 399 Mbit/s); 500 works; 600 is
+  refused; standalone `kdcp verify`, `kdcp qc` and `dcpverify` flag the DCP as over the limit.
+  Tests: params (cap, component limit), set (`dcp.higher_bitrates`), pipeline (project and
+  encoder constants agree); fmt, clippy and `cargo test --workspace` pass. Not covered by a
+  unit test: the verifier's `j2k-over-dci` path (only the end-to-end run). Not tested: playback
+  of a higher-bitrate DCP in the Player.

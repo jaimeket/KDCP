@@ -60,6 +60,9 @@ pub struct Options {
     pub check_hashes: bool,
     /// How many picture frames per reel to check against the DCI JPEG2000 profile.
     pub j2k_frames_per_reel: usize,
+    /// The DCP was made with "higher bit rates" on purpose: frames above the DCI size limit
+    /// are a warning (`j2k-over-dci`), not an error. Everything else is still checked.
+    pub allow_higher_bitrate: bool,
 }
 
 impl Default for Options {
@@ -67,6 +70,7 @@ impl Default for Options {
         Options {
             check_hashes: true,
             j2k_frames_per_reel: 3,
+            allow_higher_bitrate: false,
         }
     }
 }
@@ -485,6 +489,17 @@ fn check_pictures(
         profile,
         bitrate_mbps: kdcp_j2k::MAX_BITRATE_MBPS,
         frame_rate: fps,
+        allow_higher_bitrate: false,
+    };
+    // With the opt-in, check structure against the higher cap and report size over DCI separately.
+    let checked = if options.allow_higher_bitrate {
+        J2kParams {
+            bitrate_mbps: kdcp_j2k::MAX_HIGHER_BITRATE_MBPS,
+            allow_higher_bitrate: true,
+            ..params
+        }
+    } else {
+        params
     };
     let n = tf.duration();
     let samples: Vec<u64> = match options.j2k_frames_per_reel {
@@ -497,11 +512,23 @@ fn check_pictures(
         match tf.read_frame(f, None) {
             Ok(cs) => match parse_j2k(&cs) {
                 Ok(info) => {
-                    for v in dci_violations(&info, &params) {
+                    for v in dci_violations(&info, &checked) {
                         r.push(
                             Severity::Error,
                             "j2k-profile",
                             format!("{} frame {f}: {v}", name(path)),
+                        );
+                    }
+                    if options.allow_higher_bitrate && cs.len() > params.max_codestream_bytes() {
+                        r.push(
+                            Severity::Warning,
+                            "j2k-over-dci",
+                            format!(
+                                "{} frame {f}: {} bytes is over the DCI limit of {} (higher bit rates are on): servers and verifiers may refuse this DCP",
+                                name(path),
+                                cs.len(),
+                                params.max_codestream_bytes()
+                            ),
                         );
                     }
                 }

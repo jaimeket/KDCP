@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub type Key = [u8; 32];
 
 /// Bump when encoder output changes in a way old cached frames must not be reused for.
-pub const CACHE_VERSION: &str = "kdcp-j2c-v1";
+pub const CACHE_VERSION: &str = "kdcp-j2c-v2";
 
 pub struct FrameCache {
     dir: Option<PathBuf>,

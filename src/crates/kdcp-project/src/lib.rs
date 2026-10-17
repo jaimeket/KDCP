@@ -162,6 +162,9 @@ pub struct DcpSettings {
     /// JPEG2000 bandwidth in Mbit/s. Default and cap: the DCI limit, 250. The encoder keeps every
     /// component under the DCI component limit (1,041,666 bytes at 24 fps) whatever this is.
     pub bandwidth_mbps: u32,
+    /// Allow a bandwidth above the DCI limit, up to [`HIGHER_MAX_MBPS`]. Off by default; the
+    /// result is not DCI-compliant (verifier and QC flag it).
+    pub higher_bitrates: bool,
     pub encrypted: bool,
     pub reels: ReelMode,
     /// Sign the CPL and PKL (XMLDSig) with the KDCP signer certificate chain.
@@ -171,6 +174,22 @@ pub struct DcpSettings {
     /// Stereoscopic (3D) DCP: picture assets hold a left and a right eye. Content says which
     /// eye it is for ([`VideoSettings::eye`]); 2D content is shown to both eyes.
     pub three_d: bool,
+}
+
+/// DCI ceiling on picture bandwidth, Mbit/s.
+pub const DCI_MAX_MBPS: u32 = 250;
+/// Ceiling with "higher bit rates" enabled, Mbit/s.
+pub const HIGHER_MAX_MBPS: u32 = 500;
+
+impl DcpSettings {
+    /// The highest bandwidth these settings allow.
+    pub fn max_bandwidth_mbps(&self) -> u32 {
+        if self.higher_bitrates {
+            HIGHER_MAX_MBPS
+        } else {
+            DCI_MAX_MBPS
+        }
+    }
 }
 
 impl Default for DcpSettings {
@@ -183,6 +202,7 @@ impl Default for DcpSettings {
             resolution: Resolution::TwoK,
             frame_rate: None,
             bandwidth_mbps: 250,
+            higher_bitrates: false,
             encrypted: false,
             reels: ReelMode::Single,
             signed: true,

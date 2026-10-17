@@ -224,10 +224,26 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     });
     row(ui, t, "Bandwidth", |ui| {
         let mut b = film.dcp.bandwidth_mbps as i64;
-        if hot_int(ui, t, &mut b, 50..=250, " Mbit/s").changed() {
+        let max = film.dcp.max_bandwidth_mbps() as i64;
+        if hot_int(ui, t, &mut b, 50..=max, " Mbit/s").changed() {
             film.dcp.bandwidth_mbps = b as u32;
         }
     });
+    row(ui, t, "Higher bit rates", |ui| {
+        if ui
+            .checkbox(&mut film.dcp.higher_bitrates, "Enable (up to 500 Mbit/s)")
+            .changed()
+        {
+            film.dcp.bandwidth_mbps = film.dcp.bandwidth_mbps.min(film.dcp.max_bandwidth_mbps());
+        }
+    });
+    if film.dcp.higher_bitrates {
+        ui.label(
+            RichText::new("Above 250 Mbit/s the DCP is outside the DCI standard: servers and verifiers may refuse it.")
+                .small()
+                .color(t.warning),
+        );
+    }
     row(ui, t, "Encoder", |ui| {
         ui.selectable_value(&mut film.dcp.encoder, "native".into(), "KDCP (fast)");
         ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG");

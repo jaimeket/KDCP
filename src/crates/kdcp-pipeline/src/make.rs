@@ -83,10 +83,15 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     if let Some(c) = film.content.iter().find(|c| c.examined.is_none()) {
         bail!("{} has not been examined", c.path.display());
     }
-    if film.dcp.bandwidth_mbps == 0 || film.dcp.bandwidth_mbps > kdcp_j2k::MAX_BITRATE_MBPS {
+    let max_bandwidth = film.dcp.max_bandwidth_mbps();
+    if film.dcp.bandwidth_mbps == 0 || film.dcp.bandwidth_mbps > max_bandwidth {
         bail!(
-            "JPEG2000 bandwidth must be 1–{} Mbit/s",
-            kdcp_j2k::MAX_BITRATE_MBPS
+            "JPEG2000 bandwidth must be 1–{max_bandwidth} Mbit/s{}",
+            if film.dcp.higher_bitrates {
+                ""
+            } else {
+                " (set dcp.higher_bitrates=true to go above the DCI limit, up to 500)"
+            }
         );
     }
     // 3D: the timeline, sound and subtitles come from the left eye's view of the film.
@@ -131,7 +136,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let params = match film.dcp.resolution {
         Resolution::TwoK => J2kParams::cinema_2k(film.dcp.bandwidth_mbps, fps),
         Resolution::FourK => J2kParams::cinema_4k(film.dcp.bandwidth_mbps, fps),
-    };
+    }
+    .with_higher_bitrates(film.dcp.higher_bitrates);
     let kind: EncoderKind = film.dcp.encoder.parse().map_err(|e: String| anyhow!(e))?;
     let encoder = kind.create();
 
@@ -390,6 +396,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             &dir,
             &kdcp_dcp::verify::Options {
                 check_hashes: false,
+                allow_higher_bitrate: film.dcp.higher_bitrates,
                 ..Default::default()
             },
         )

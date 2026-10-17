@@ -72,3 +72,16 @@ pub struct Progress {
     /// Frames per second (video stage only).
     pub fps: Option<f64>,
 }
+
+#[cfg(test)]
+mod bitrate_limits {
+    /// The project's limits and the encoder's must agree.
+    #[test]
+    fn project_and_encoder_limits_match() {
+        assert_eq!(kdcp_project::DCI_MAX_MBPS, kdcp_j2k::MAX_BITRATE_MBPS);
+        assert_eq!(
+            kdcp_project::HIGHER_MAX_MBPS,
+            kdcp_j2k::MAX_HIGHER_BITRATE_MBPS
+        );
+    }
+}
