@@ -87,7 +87,13 @@ fn walk(n: Node, style: &Span, smpte: bool, rate: f64, out: &mut Vec<Subtitle>) 
                     .map(|t| text_line(t, &inherited(t, c, style)))
                     .collect();
                 if !lines.is_empty() {
-                    out.push(Subtitle { start, end, lines });
+                    out.push(Subtitle {
+                        start,
+                        end,
+                        lines,
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                    });
                 }
             }
             _ => {}

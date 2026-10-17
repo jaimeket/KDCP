@@ -102,6 +102,59 @@ enum Command {
         #[arg(long, default_value_t = 250.0)]
         limit_mbps: f64,
     },
+    /// Merge compositions into one: a new CPL whose reels are theirs in order, over the same
+    /// track files (hard-linked; nothing is decoded, so encrypted DCPs merge without KDMs).
+    Merge {
+        /// Two or more DCP folders, in play order. `FOLDER:N` picks composition N (default 0).
+        #[arg(required = true, num_args = 2..)]
+        sources: Vec<String>,
+        /// Where to write the merged DCP (a new folder).
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Title of the merged composition (default: the first one's).
+        #[arg(long)]
+        title: Option<String>,
+        /// Leave the CPL and PKL unsigned.
+        #[arg(long)]
+        unsigned: bool,
+        /// Copy the track files instead of hard-linking them.
+        #[arg(long)]
+        copy: bool,
+        /// Replace the DCP files in an existing output folder.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Convert a subtitle file (SRT, ASS/SSA, DCP XML) to DCP subtitle XML, or a timed-text MXF.
+    Subs {
+        input: PathBuf,
+        /// Output file: `.xml`, or `.mxf` for a SMPTE timed-text track file.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// smpte or interop (an `.mxf` output is always SMPTE).
+        #[arg(long, default_value = "smpte")]
+        standard: String,
+        /// DCP frame rate.
+        #[arg(long, default_value_t = 24)]
+        fps: u32,
+        /// RFC 5646 language, e.g. `fr` (default: what the file says, else `en`).
+        #[arg(long)]
+        language: Option<String>,
+        /// Title written in the document (default: the input's file name).
+        #[arg(long)]
+        title: Option<String>,
+        /// Font size in DCP points (792 = picture height).
+        #[arg(long, default_value_t = 42)]
+        size: u32,
+        /// Fade each subtitle in over this many seconds.
+        #[arg(long, default_value_t = 0.0)]
+        fade_in: f64,
+        /// Fade each subtitle out over this many seconds.
+        #[arg(long, default_value_t = 0.0)]
+        fade_out: f64,
+        /// Shift all times by this many seconds (negative = earlier).
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        offset: f64,
+    },
     /// Edit a finished DCP without its source: a new composition over the same track files
     /// (hard-linked), re-hashed and re-signed.
     Edit {
@@ -326,6 +379,37 @@ fn main() -> anyhow::Result<()> {
             remove_marker,
             unsigned,
             copy,
+        }),
+        Some(Command::Merge {
+            sources,
+            output,
+            title,
+            unsigned,
+            copy,
+            force,
+        }) => cli::merge(&sources, &output, title, unsigned, copy, force),
+        Some(Command::Subs {
+            input,
+            output,
+            standard,
+            fps,
+            language,
+            title,
+            size,
+            fade_in,
+            fade_out,
+            offset,
+        }) => cli::subs(cli::SubsArgs {
+            input,
+            output,
+            standard,
+            fps,
+            language,
+            title,
+            size,
+            fade_in,
+            fade_out,
+            offset,
         }),
         Some(Command::Info { path }) => cli::info(&path),
         Some(Command::Export {

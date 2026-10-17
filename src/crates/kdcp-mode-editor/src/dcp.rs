@@ -266,6 +266,36 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
         ui.selectable_value(&mut film.dcp.encoder, "openjpeg".into(), "OpenJPEG")
             .on_hover_text("Always fills the bandwidth (ignores Quality) and stops at 250 Mbit/s");
     });
+    row(ui, t, "JPEG2000 content", |ui| {
+        egui::ComboBox::from_id_salt("reencode")
+            .selected_text(film.dcp.reencode.label())
+            .show_ui(ui, |ui| {
+                for r in kdcp_project::Reencode::ALL {
+                    ui.selectable_value(&mut film.dcp.reencode, r, r.label());
+                }
+            })
+            .response
+    })
+    .on_hover_text(
+        "For .j2c folders and DCP picture files: copy frames that already meet the DCI profile \
+         instead of decoding and encoding them. Fades, scaling and burned-in subtitles still \
+         need an encode.",
+    );
+    ui.collapsing("Server compatibility", |ui| {
+        ui.checkbox(
+            &mut film.dcp.compat.interop_annotation_text,
+            "Interop: write AnnotationText",
+        )
+        .on_hover_text("Some Interop servers reject it in the CPL, PKL and ASSETMAP");
+        ui.checkbox(
+            &mut film.dcp.compat.wild_audio,
+            "SMPTE: wild sound track with MCA labels",
+        )
+        .on_hover_text(
+            "Off writes a fixed 5.1 layout label instead (6 channels), with no MCA labels and no \
+             Bv2.1 composition metadata",
+        );
+    });
 }
 
 fn audio(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {

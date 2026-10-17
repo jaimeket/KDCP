@@ -205,6 +205,57 @@ pub struct DcpSettings {
     /// Stereoscopic (3D) DCP: picture assets hold a left and a right eye. Content says which
     /// eye it is for ([`VideoSettings::eye`]); 2D content is shown to both eyes.
     pub three_d: bool,
+    /// What to do with picture that is already JPEG2000 (a `.j2c` sequence or a DCP picture MXF).
+    pub reencode: Reencode,
+    /// Switches for picky servers and validators.
+    pub compat: Compat,
+}
+
+/// Whether already-compliant JPEG2000 picture is copied into the new MXF or encoded again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reencode {
+    /// Copy a frame when it is DCI-conformant for this DCP (size, bit depth, wavelet, bit rate)
+    /// and nothing changes it (fit, crop, fade, burn-in); decode and encode it otherwise.
+    #[default]
+    IfNecessary,
+    /// Always decode and encode.
+    Always,
+    /// Never encode: every frame must be copyable, else the make stops with the reason.
+    Never,
+}
+
+impl Reencode {
+    pub const ALL: [Reencode; 3] = [Reencode::IfNecessary, Reencode::Always, Reencode::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Reencode::IfNecessary => "Re-encode if necessary",
+            Reencode::Always => "Always re-encode",
+            Reencode::Never => "Never re-encode (copy JPEG2000 only)",
+        }
+    }
+}
+
+/// Server and validator compatibility switches.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Compat {
+    /// Write `AnnotationText` in an Interop CPL, PKL and ASSETMAP (some servers reject it).
+    pub interop_annotation_text: bool,
+    /// SMPTE sound is a "wild" track with Bv2.1 MCA labels (the default). Off writes a fixed
+    /// 5.1 channel-layout label (ST 429-2) instead, with no MCA labels and no Bv2.1
+    /// composition metadata, for servers and checkers that expect it. 6 channels only.
+    pub wild_audio: bool,
+}
+
+impl Default for Compat {
+    fn default() -> Self {
+        Compat {
+            interop_annotation_text: true,
+            wild_audio: true,
+        }
+    }
 }
 
 /// DCI ceiling on picture bandwidth, Mbit/s.
@@ -240,6 +291,8 @@ impl Default for DcpSettings {
             signed: true,
             encoder: "native".into(),
             three_d: false,
+            reencode: Reencode::default(),
+            compat: Compat::default(),
         }
     }
 }
@@ -474,6 +527,9 @@ pub struct Examined {
     pub duration_seconds: Option<f64>,
     pub video: Option<ExaminedVideo>,
     pub audio: Vec<ExaminedAudio>,
+    /// The picture is JPEG2000 X'Y'Z' (a `.j2c` folder or a DCP picture track file): frames can
+    /// be copied into the DCP without encoding ([`Reencode`]).
+    pub j2k: bool,
 }
 
 impl Default for Examined {
@@ -484,6 +540,7 @@ impl Default for Examined {
             duration_seconds: None,
             video: None,
             audio: Vec::new(),
+            j2k: false,
         }
     }
 }
@@ -622,6 +679,9 @@ pub struct TextSettings {
     pub y_offset: f64,
     /// Font size in DCP points (792 = picture height).
     pub size: u32,
+    /// Fade each subtitle in and out over this many seconds (0 = cut).
+    pub fade_in: f64,
+    pub fade_out: f64,
 }
 
 impl Default for TextSettings {
@@ -633,6 +693,8 @@ impl Default for TextSettings {
             x_offset: 0.0,
             y_offset: 0.0,
             size: 42,
+            fade_in: 0.0,
+            fade_out: 0.0,
         }
     }
 }

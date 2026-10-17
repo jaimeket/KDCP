@@ -21,9 +21,10 @@ use kdcp_j2k::{J2kEncoder, J2kParams};
 use kdcp_media::{FitRequest, ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
 use kdcp_mxf::{ContentKey, Essence, PictureInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
-use kdcp_project::{ContentType, Film};
+use kdcp_project::{ContentType, Film, Reencode};
 
 use crate::cache::{CACHE_VERSION, FrameCache, Key, file_identity};
+use crate::j2k_source::{J2kMedia, J2kSource, copy_problem};
 use crate::{CancelToken, Cancelled, Progress, Stage};
 
 /// One written picture track file.
@@ -48,6 +49,8 @@ pub(crate) struct VideoJob<'a> {
     pub progress: &'a (dyn Fn(Progress) + Sync),
     /// Subtitles to burn into the picture.
     pub burn: Option<&'a crate::text::BurnIn>,
+    /// Whether JPEG2000 content is copied or encoded again.
+    pub reencode: Reencode,
 }
 
 pub(crate) struct VideoResult {
@@ -55,6 +58,8 @@ pub(crate) struct VideoResult {
     /// Frames encoded now / taken from the cache / repeats of the previous frame.
     pub encoded: u64,
     pub cached: u64,
+    /// Frames of JPEG2000 content copied without encoding.
+    pub copied: u64,
     /// Picture bytes written (every frame, repeats included) and the largest single frame.
     pub bytes: u64,
     pub peak_frame_bytes: u64,
@@ -70,6 +75,10 @@ struct PieceVideo {
     used_frames: u64,
     fade_in: u64,
     fade_out: u64,
+    /// The content is JPEG2000.
+    j2k: bool,
+    /// Why this piece's frames can never be copied (its settings change the picture), if so.
+    copy_block: Option<String>,
 }
 
 enum Work {
@@ -79,20 +88,33 @@ enum Work {
         image: Option<(Arc<Rgb16Image>, usize)>,
         fade: f32,
         /// Burn-in subtitles showing on this frame.
-        burn: Vec<usize>,
+        burn: Vec<(usize, f32)>,
         key: Key,
     },
     Cached {
         index: u64,
         key: Key,
     },
+    /// A JPEG2000 frame copied as it is.
+    Copy {
+        index: u64,
+        data: Vec<u8>,
+    },
+}
+
+/// Where a finished frame came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Encoded,
+    Cached,
+    Copied,
 }
 
 enum Done {
     Frame {
         index: u64,
         data: Vec<u8>,
-        encoded: bool,
+        origin: Origin,
     },
     /// Same picture as the previous frame (repeats, consecutive black).
     Same(u64),
@@ -137,6 +159,8 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
                     .saturating_sub(c.timing.trim_start + c.timing.trim_end),
                 fade_in: v.fade_in,
                 fade_out: v.fade_out,
+                j2k: c.examined.as_ref().is_some_and(|e| e.j2k),
+                copy_block: copy_block(c, container, sar),
             })
         })
         .collect();
@@ -176,6 +200,32 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         drop(done_rx); // unblocks any thread still sending
         result
     })
+}
+
+/// Why no frame of `c` can be copied as it is into a `container` DCP: its settings scale,
+/// crop or move the picture, or it is not the container's size. `None`: frames may be copied.
+fn copy_block(c: &kdcp_project::Content, container: (u32, u32), sar: f64) -> Option<String> {
+    let v = &c.video;
+    let ex = c.examined.as_ref()?.video.as_ref()?;
+    if (ex.width, ex.height) != container {
+        return Some(format!(
+            "it is {}×{} and the DCP picture {}×{}",
+            ex.width, ex.height, container.0, container.1
+        ));
+    }
+    if v.crop != kdcp_image::Crop::default() {
+        return Some("it is cropped".into());
+    }
+    if v.offset_x != 0.0 || v.offset_y != 0.0 {
+        return Some("it is offset".into());
+    }
+    if (sar - 1.0).abs() > 1e-6 {
+        return Some("its pixels are not square".into());
+    }
+    if matches!(v.fit, kdcp_image::fit::FitMode::Custom { .. }) {
+        return Some("it is scaled".into());
+    }
+    None
 }
 
 /// The image settings of a video content item in a `container` (and its sample aspect).
@@ -235,6 +285,17 @@ impl Reader {
             video: true,
             audio: None,
         };
+        if ex.j2k {
+            let src = J2kSource::open(&c.path)?
+                .with_context(|| format!("{} is no longer JPEG2000", c.path.display()))?;
+            return Ok(Reader::Stream {
+                fps: rate.to_f64(),
+                src: Box::new(J2kMedia::new(src, &c.path, rate)),
+                pos: 0,
+                last: None,
+                last_fit: None,
+            });
+        }
         let src = match ex.kind {
             ContentType::Still => {
                 let img = kdcp_media::load_image(&c.path)
@@ -353,6 +414,7 @@ fn decode_all(
     stop: &dyn Fn() -> bool,
 ) -> anyhow::Result<()> {
     let mut readers: HashMap<usize, Reader> = HashMap::new();
+    let mut j2k_sources: HashMap<usize, J2kSource> = HashMap::new();
     let mut prev: Option<Key> = None;
     let piece_index = |p: &Piece| {
         job.playlist
@@ -392,8 +454,59 @@ fn decode_all(
             h.update(format!("{burn:?}").as_bytes());
             *h.finalize().as_bytes()
         };
+        // JPEG2000 content is copied when the frame passes every check (see `Reencode`).
+        let copy = match source {
+            Some((piece, pi, frame, fade))
+                if prev != Some(key)
+                    && job.reencode != Reencode::Always
+                    && piece_video[pi].as_ref().is_some_and(|p| p.j2k) =>
+            {
+                let pv = piece_video[pi].as_ref().expect("video piece");
+                let c = &job.film.content[piece.content];
+                let why = if let Some(b) = &pv.copy_block {
+                    Some(b.clone())
+                } else if fade < 1.0 {
+                    Some("it fades".into())
+                } else if !burn.is_empty() {
+                    Some("subtitles are burned into this frame".into())
+                } else {
+                    None
+                };
+                let outcome = match why {
+                    Some(w) => Err(format!("{}: {w}", c.path.display())),
+                    None => {
+                        let src = match j2k_sources.entry(piece.content) {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(J2kSource::open(&c.path)?.with_context(|| {
+                                    format!("{} is no longer JPEG2000", c.path.display())
+                                })?)
+                            }
+                        };
+                        let cs = src.codestream(frame)?;
+                        match copy_problem(&cs, &job.params) {
+                            None => Ok(cs),
+                            Some(p) => Err(format!("{}: {p}", src.describe(frame))),
+                        }
+                    }
+                };
+                match outcome {
+                    Ok(cs) => Some(cs),
+                    Err(why) if job.reencode == Reencode::Never => {
+                        return Err(anyhow!(
+                            "can't copy DCP frame {index} without encoding ({why}); \
+                             set dcp.reencode to if_necessary to allow it"
+                        ));
+                    }
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
         let sent = if prev == Some(key) {
             done_tx.send(Done::Same(index)).is_ok()
+        } else if let Some(data) = copy {
+            work_tx.send(Work::Copy { index, data }).is_ok()
         } else if job.cache.contains(&key) {
             work_tx.send(Work::Cached { index, key }).is_ok()
         } else {
@@ -436,11 +549,16 @@ fn worker(
 ) {
     for work in work_rx {
         let done = match work {
+            Work::Copy { index, data } => Done::Frame {
+                index,
+                data,
+                origin: Origin::Copied,
+            },
             Work::Cached { index, key } => match job.cache.get(&key) {
                 Some(data) => Done::Frame {
                     index,
                     data,
-                    encoded: false,
+                    origin: Origin::Cached,
                 },
                 None => Done::Failed(anyhow!("cached frame {index} disappeared; re-run make")),
             },
@@ -456,7 +574,7 @@ fn worker(
                     Done::Frame {
                         index,
                         data,
-                        encoded: true,
+                        origin: Origin::Encoded,
                     }
                 }
                 Err(e) => Done::Failed(e.context(format!("frame {index}"))),
@@ -474,13 +592,13 @@ fn encode(
     container: (u32, u32),
     image: Option<(Arc<Rgb16Image>, usize)>,
     fade: f32,
-    burn: &[usize],
+    burn: &[(usize, f32)],
 ) -> anyhow::Result<Vec<u8>> {
     let burn_into = |rgb: &mut kdcp_image::RgbF32Image| {
         if let Some(b) = job.burn {
-            for &i in burn {
+            for &(i, opacity) in burn {
                 let (lines, size) = b.lines(i);
-                kdcp_subs::Burner::new(size as f64).burn(rgb, lines);
+                kdcp_subs::Burner::new(size as f64).burn_faded(rgb, lines, opacity);
             }
         }
     };
@@ -519,7 +637,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
     let mut last: Vec<u8> = Vec::new();
     let mut reels = Vec::new();
     let mut current: Option<(TrackFileWriter, PictureReel)> = None;
-    let (mut encoded, mut cached) = (0u64, 0u64);
+    let (mut encoded, mut cached, mut copied) = (0u64, 0u64, 0u64);
     let (mut bytes, mut peak_frame_bytes) = (0u64, 0u64);
     let start = Instant::now();
     let fps = job.film.frame_rate();
@@ -533,12 +651,12 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
             Done::Frame {
                 index,
                 data,
-                encoded: e,
+                origin,
             } => {
-                if e {
-                    encoded += 1;
-                } else {
-                    cached += 1;
+                match origin {
+                    Origin::Encoded => encoded += 1,
+                    Origin::Cached => cached += 1,
+                    Origin::Copied => copied += 1,
                 }
                 pending.insert(index, Some(data));
             }
@@ -605,6 +723,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
         reels,
         encoded,
         cached,
+        copied,
         bytes,
         peak_frame_bytes,
     })

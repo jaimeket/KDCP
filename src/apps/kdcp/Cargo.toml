@@ -16,6 +16,7 @@ kdcp-dcp.workspace = true
 kdcp-kdm.workspace = true
 kdcp-crypto.workspace = true
 kdcp-mxf.workspace = true
+kdcp-subs.workspace = true
 kdcp-ui.workspace = true
 kdcp-engine.workspace = true
 kdcp-export.workspace = true

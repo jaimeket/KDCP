@@ -27,6 +27,9 @@ pub struct PackageOptions<'a> {
     pub annotation: String,
     pub issue_date: Timestamp,
     pub ids: &'a dyn IdGen,
+    /// Write `AnnotationText` in the CPL, PKL and ASSETMAP. Off drops it everywhere (a
+    /// compatibility switch for Interop servers that reject it).
+    pub annotation_text: bool,
 }
 
 /// What was written, for logs and the Player.
@@ -98,7 +101,7 @@ pub fn write_package(
         };
         assets.push(PackageAsset {
             id: tf.id,
-            annotation: Some(tf.file_name.clone()),
+            annotation: options.annotation_text.then(|| tf.file_name.clone()),
             hash,
             size,
             mime,
@@ -107,12 +110,15 @@ pub fn write_package(
     }
 
     // 2. CPL.
+    if !options.annotation_text {
+        cpl.annotation = None;
+    }
     let cpl_name = format!("cpl_{}.xml", cpl.id);
     let cpl_xml = cpl.to_xml(options.standard, options.signer)?;
     write(dir, &cpl_name, &cpl_xml)?;
     assets.push(PackageAsset {
         id: cpl.id,
-        annotation: Some(cpl.content_title.clone()),
+        annotation: options.annotation_text.then(|| cpl.content_title.clone()),
         hash: hash_bytes(cpl_xml.as_bytes()),
         size: cpl_xml.len() as u64,
         mime: if options.standard == Standard::Interop {
@@ -126,7 +132,7 @@ pub fn write_package(
     // 3. PKL.
     let pkl = Pkl {
         id: options.ids.new_uuid(),
-        annotation: Some(options.annotation.clone()),
+        annotation: options.annotation_text.then(|| options.annotation.clone()),
         issue_date: options.issue_date,
         issuer: options.issuer.clone(),
         creator: options.creator.clone(),
@@ -145,7 +151,9 @@ pub fn write_package(
     );
     let map = AssetMap {
         id: options.ids.new_uuid(),
-        annotation: Some(&options.annotation),
+        annotation: options
+            .annotation_text
+            .then_some(options.annotation.as_str()),
         issue_date: options.issue_date,
         issuer: &options.issuer,
         creator: &options.creator,

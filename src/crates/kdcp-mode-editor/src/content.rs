@@ -441,6 +441,14 @@ fn text(ui: &mut egui::Ui, t: &Tokens, c: &mut Content) {
             tx.size = s as u32;
         }
     });
+    row(ui, t, "Fade", |ui| {
+        if hot_number(ui, t, &mut tx.fade_in, 0.0..=5.0, 0.05, 2, " s in").changed() {
+            tx.fade_in = tx.fade_in.max(0.0);
+        }
+        if hot_number(ui, t, &mut tx.fade_out, 0.0..=5.0, 0.05, 2, " s out").changed() {
+            tx.fade_out = tx.fade_out.max(0.0);
+        }
+    });
 }
 
 fn timing(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_rate: kdcp_core::FrameRate) {

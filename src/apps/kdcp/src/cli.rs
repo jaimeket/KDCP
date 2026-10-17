@@ -210,11 +210,12 @@ pub fn make(
     let secs = made.elapsed.as_secs_f64();
     println!("made {}", made.dir.display());
     println!(
-        "  {} frames in {} reel(s); {} encoded, {} from cache; {:.1} s ({:.1} fps)",
+        "  {} frames in {} reel(s); {} encoded, {} from cache, {} copied; {:.1} s ({:.1} fps)",
         made.frames,
         made.reels,
         made.encoded,
         made.cached,
+        made.copied,
         secs,
         made.frames as f64 / secs.max(1e-9)
     );
@@ -1053,5 +1054,184 @@ pub fn edit(a: EditArgs) -> anyhow::Result<()> {
     if !report.is_ok() {
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// `kdcp merge <dcp>[:N] <dcp>[:N] … -o <out>`
+pub fn merge(
+    sources: &[String],
+    output: &Path,
+    title: Option<String>,
+    unsigned: bool,
+    copy: bool,
+    force: bool,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let parsed = sources
+        .iter()
+        .map(|s| {
+            // A trailing `:N` is a composition index (Windows drive letters have no digits-only tail).
+            match s.rsplit_once(':') {
+                Some((path, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                    Ok((PathBuf::from(path), n.parse::<usize>()?))
+                }
+                _ => Ok((PathBuf::from(s), 0)),
+            }
+        })
+        .collect::<anyhow::Result<Vec<_>>>()
+        .context("sources")?;
+    let signer = if unsigned {
+        None
+    } else {
+        Some(kdcp_pipeline::certs::load_or_create_signer(
+            &kdcp_pipeline::certs::config_dir(),
+        )?)
+    };
+    let done = kdcp_pipeline::merge::merge_dcps(
+        &parsed,
+        output,
+        &kdcp_pipeline::merge::MergeOptions {
+            title,
+            copy,
+            overwrite: force,
+            verify: true,
+        },
+        signer.as_ref(),
+    )?;
+    println!(
+        "wrote {} ({} frames in {} reels, composition {})",
+        done.dir.display(),
+        done.frames,
+        done.reels,
+        done.cpl_id
+    );
+    for w in &done.warnings {
+        println!("  warning: {w}");
+    }
+    if let Some(r) = &done.report {
+        print_findings(r);
+        if !r.is_ok() {
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
+pub struct SubsArgs {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub standard: String,
+    pub fps: u32,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub size: u32,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub offset: f64,
+}
+
+/// `kdcp subs <input> -o <out.xml|out.mxf> [--standard smpte|interop] [--fade-in S] [--fade-out S]`
+pub fn subs(a: SubsArgs) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use kdcp_core::{FrameRate, Timestamp, Uuid};
+    let fps = FrameRate::new(a.fps).map_err(|e| anyhow::anyhow!("--fps {}: {e}", a.fps))?;
+    let loaded = kdcp_subs::Subtitles::load(&a.input)?.normalised();
+    let length = loaded.entries.iter().map(|e| e.end).fold(0.0, f64::max) + a.offset.max(0.0);
+    let subs = loaded
+        .shifted(a.offset, length.max(1.0))
+        .with_fades(a.fade_in, a.fade_out);
+    let language = a
+        .language
+        .or_else(|| subs.language.clone())
+        .unwrap_or_else(|| "en".into());
+    let title = a.title.unwrap_or_else(|| {
+        a.input
+            .file_stem()
+            .map_or_else(|| "Subtitles".into(), |s| s.to_string_lossy().into_owned())
+    });
+    let mxf = a
+        .output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mxf"));
+    let interop = a.standard.eq_ignore_ascii_case("interop");
+    if mxf && interop {
+        bail!("Interop subtitles are XML plus a font, not an MXF: use a .xml output");
+    }
+    if !interop && !a.standard.eq_ignore_ascii_case("smpte") {
+        bail!("--standard is smpte or interop");
+    }
+    let doc_id = Uuid::new_v4();
+    let font_uuid = Uuid::new_v4();
+    let xml = if interop {
+        kdcp_subs::write_interop(
+            &subs,
+            &kdcp_subs::InteropOptions {
+                id: doc_id,
+                movie_title: &title,
+                reel_number: 1,
+                language: &language,
+                frame_rate: fps,
+                font_id: "theFont",
+                font_uri: "font.ttf",
+                size: a.size,
+                reel_duration: length,
+            },
+        )
+    } else {
+        kdcp_subs::write_smpte(
+            &subs,
+            &kdcp_subs::SmpteOptions {
+                id: doc_id,
+                content_title: &title,
+                annotation: Some(&title),
+                issue_date: Timestamp::now(),
+                reel_number: 1,
+                language: &language,
+                frame_rate: fps,
+                font_id: "font",
+                font_uuid,
+                size: a.size,
+                reel_duration: length,
+            },
+        )
+    };
+    if mxf {
+        use kdcp_mxf::{Essence, TimedTextInfo, TrackFileWriter, WriterOptions};
+        let frames = (length * a.fps as f64).ceil() as u64;
+        let mut w = TrackFileWriter::create(
+            &a.output,
+            Essence::TimedText(TimedTextInfo {
+                edit_rate: fps,
+                duration: frames,
+                resource_id: doc_id,
+                namespace: kdcp_subs::SMPTE_SUBTITLE_NS.into(),
+                language: language.clone(),
+            }),
+            WriterOptions {
+                asset_id: Uuid::new_v4(),
+                ..WriterOptions::default()
+            },
+        )?;
+        w.write_frame(xml.as_bytes())?;
+        w.write_resource(
+            font_uuid,
+            "application/x-font-opentype",
+            kdcp_subs::DEFAULT_FONT,
+        )?;
+        w.finish()?;
+    } else {
+        std::fs::write(&a.output, xml).with_context(|| a.output.display().to_string())?;
+        if interop {
+            let font = a.output.with_file_name("font.ttf");
+            std::fs::write(&font, kdcp_subs::DEFAULT_FONT)
+                .with_context(|| font.display().to_string())?;
+        }
+    }
+    println!(
+        "wrote {} ({} subtitles, {})",
+        a.output.display(),
+        subs.entries.len(),
+        if interop { "Interop" } else { "SMPTE" }
+    );
     Ok(())
 }

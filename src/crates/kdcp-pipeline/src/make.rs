@@ -66,6 +66,8 @@ pub struct MadeDcp {
     /// Frames encoded in this run, and frames reused from the cache.
     pub encoded: u64,
     pub cached: u64,
+    /// Frames of JPEG2000 content copied without encoding.
+    pub copied: u64,
     /// Achieved picture bit rate in Mbit/s: mean over the timeline and the largest frame
     /// (0 for a version file, which has no picture of its own).
     pub picture_mean_mbps: f64,
@@ -104,6 +106,12 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             film.dcp.encoder,
             kdcp_project::DCI_MAX_MBPS
         );
+    }
+    if film.dcp.standard == Standard::Smpte
+        && !film.dcp.compat.wild_audio
+        && film.audio.channels != 6
+    {
+        bail!("compat.wild_audio=false writes the 5.1 layout label and needs 6 audio channels");
     }
     // 3D: the timeline, sound and subtitles come from the left eye's view of the film.
     let eyes = film.dcp.three_d.then(|| {
@@ -212,6 +220,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         cancel: &opts.cancel,
         progress,
         burn: burn.as_ref(),
+        reencode: film.dcp.reencode,
     };
     let video = match &eyes {
         None => write_picture(&picture_job)?,
@@ -331,7 +340,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             })
             .collect(),
         reels: cpl_reels,
-        metadata: Some(CompositionMetadata {
+        // The Bv2.1 metadata describes the MCA labels, so a wild-audio DCP has none.
+        metadata: film.dcp.compat.wild_audio.then(|| CompositionMetadata {
             id: Uuid::new_v4(),
             full_title: film.name.clone(),
             title_language: film.audio.language.clone(),
@@ -387,6 +397,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             annotation: name.clone(),
             issue_date: now,
             ids: &RandomIds,
+            annotation_text: annotation_text(film),
         },
         |done| {
             progress(Progress {
@@ -428,9 +439,15 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         picture_mean_mbps: mbps(video.bytes, len, fps),
         picture_peak_mbps: mbps(video.peak_frame_bytes, 1, fps),
         cached: video.cached,
+        copied: video.copied,
         elapsed: start.elapsed(),
         report,
     })
+}
+
+/// Whether the CPL, PKL and ASSETMAP carry `AnnotationText` (the Interop compatibility switch).
+pub(crate) fn annotation_text(film: &Film) -> bool {
+    film.dcp.standard != Standard::Interop || film.dcp.compat.interop_annotation_text
 }
 
 /// DCP files KDCP writes (removed from an existing output folder when overwriting).

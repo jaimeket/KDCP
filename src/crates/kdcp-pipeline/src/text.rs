@@ -32,7 +32,8 @@ pub(crate) fn load(film: &Film, playlist: &Playlist) -> anyhow::Result<Vec<Place
         let c = &film.content[p.content];
         let subs = Subtitles::load(&c.path)
             .with_context(|| format!("{}", c.path.display()))?
-            .normalised();
+            .normalised()
+            .with_fades(c.text.fade_in, c.text.fade_out);
         // File time 0 is at DCP frame `start - trim_start`; keep only the piece's span.
         let offset = (p.start as f64 - p.trim_start as f64) / fps;
         let mut placed = subs.shifted(offset, p.end() as f64 / fps);
@@ -72,8 +73,9 @@ fn offset_line(l: &mut Line, c: &Content) {
 
 /// Burn-in subtitles indexed by DCP frame.
 pub(crate) struct BurnIn {
-    /// (first frame, end frame, lines, font size).
-    entries: Vec<(u64, u64, Vec<Line>, u32)>,
+    /// (first frame, end frame, subtitle, font size).
+    entries: Vec<(u64, u64, Subtitle, u32)>,
+    fps: f64,
     /// Hash of everything above, part of every frame's cache key.
     pub fingerprint: [u8; 32],
 }
@@ -81,14 +83,14 @@ pub(crate) struct BurnIn {
 impl BurnIn {
     pub fn new(texts: &[PlacedText], fps: FrameRate) -> Option<BurnIn> {
         let fps = fps.fps() as f64;
-        let mut entries: Vec<(u64, u64, Vec<Line>, u32)> = texts
+        let mut entries: Vec<(u64, u64, Subtitle, u32)> = texts
             .iter()
             .filter(|t| t.burn_in)
             .flat_map(|t| {
                 t.subs.entries.iter().map(move |e| {
                     let first = (e.start * fps).round() as u64;
                     let end = (e.end * fps).round() as u64;
-                    (first, end, e.lines.clone(), t.size)
+                    (first, end, e.clone(), t.size)
                 })
             })
             .filter(|e| e.1 > e.0)
@@ -102,23 +104,30 @@ impl BurnIn {
         Some(BurnIn {
             fingerprint: *h.finalize().as_bytes(),
             entries,
+            fps,
         })
     }
 
     /// Indices of the subtitles showing at `frame` (for cache keys) and their lines with sizes.
-    pub fn at(&self, frame: u64) -> Vec<usize> {
+    pub fn at(&self, frame: u64) -> Vec<(usize, f32)> {
         self.entries
             .iter()
             .enumerate()
             .take_while(|(_, e)| e.0 <= frame)
             .filter(|(_, e)| frame < e.1)
-            .map(|(i, _)| i)
+            .map(|(i, _)| (i, self.opacity(i, frame)))
             .collect()
     }
 
     pub fn lines(&self, index: usize) -> (&[Line], u32) {
         let e = &self.entries[index];
-        (&e.2, e.3)
+        (&e.2.lines, e.3)
+    }
+
+    /// Opacity of subtitle `index` on `frame` (below 1 while it fades in or out).
+    pub fn opacity(&self, index: usize, frame: u64) -> f32 {
+        let e = &self.entries[index].2;
+        e.opacity_at((frame as f64 + 0.5) / self.fps) as f32
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::j2k_source::{J2K_COLOUR, J2kSource};
 use anyhow::Context;
 use kdcp_core::Rational;
 use kdcp_media::{IMAGE_EXTENSIONS, MediaBackend, MediaInfo, StreamSelection};
@@ -9,6 +10,30 @@ use kdcp_project::{Content, ContentType, Examined, ExaminedAudio, ExaminedVideo}
 
 /// Probes a file, image-sequence folder or still image.
 pub fn examine(path: &Path) -> anyhow::Result<Examined> {
+    if let Some(src) = J2kSource::open(path)? {
+        let rate = src.rate.unwrap_or(Rational::integer(24));
+        let frames = src.frames();
+        return Ok(Examined {
+            kind: if path.is_dir() {
+                ContentType::ImageSequence
+            } else {
+                ContentType::Movie
+            },
+            format: "jpeg2000".into(),
+            duration_seconds: Some(frames as f64 / rate.to_f64()),
+            video: Some(ExaminedVideo {
+                width: src.width,
+                height: src.height,
+                frame_rate: rate,
+                sample_aspect: Rational::integer(1),
+                frames,
+                colour_space: "xyz".into(),
+                full_range: true,
+            }),
+            audio: Vec::new(),
+            j2k: true,
+        });
+    }
     if path.is_dir() {
         let seq = kdcp_media::ImageSequenceBackend::default()
             .open(path, StreamSelection::default())
@@ -29,6 +54,7 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
             duration_seconds: Some(subs.entries.iter().map(|e| e.end).fold(0.0, f64::max)),
             video: None,
             audio: Vec::new(),
+            j2k: false,
         });
     }
     let is_image = path
@@ -51,6 +77,7 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
                 full_range: true,
             }),
             audio: Vec::new(),
+            j2k: false,
         });
     }
     let src = kdcp_media::open_movie(
@@ -68,6 +95,10 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
 /// audio mapping for `dcp_channels`).
 pub fn examine_content(content: &mut Content, dcp_channels: u16) -> anyhow::Result<()> {
     let ex = examine(&content.path)?;
+    if ex.j2k {
+        // X'Y'Z' picture is shown in P3 for the preview and re-encoded from it.
+        content.video.colour = J2K_COLOUR;
+    }
     content.set_examined(ex, dcp_channels);
     Ok(())
 }
@@ -112,6 +143,7 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
                 peak_dbfs: None,
             })
             .collect(),
+        j2k: false,
     }
 }
 

@@ -923,25 +923,35 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 - [ ] Emailing KDMs (`lettre`); TMS upload (FTP/SCP).
 
 **Competitive gaps vs easyDCP Creator+ 4.3.5** (found 2026-10-16 from its manual, changelog and
-Standalone Transcoder; "likely" means not confirmed in KDCP, check first, then build)
-- [ ] **No-re-encode modes:** "force no re-encoding" (pack compliant J2K sources, only write the
-      MXF), "copy MXF" (reuse whole track files), "re-encode if necessary" (check size, bit
-      depth, bitrate, wavelets). Likely missing; big speed win for already-DCI J2K sources.
-- [ ] **Trim track files:** encode only the frames the composition uses from a long source.
-- [ ] **Standalone J2K transcoder:** image sequence (DPX/TIFF/J2K) to DCI J2K frames or MXF,
-      with start/end index, scaling, letterboxing, colour transform; CLI and GUI (batch mode).
-- [ ] **Non-DCP outputs:** IMF (including 29.97 and 59.94 fps), 12-bit, 4:2:2 subsampling.
-      Larger scope; decide if we want IMF at all.
-- [ ] **Dolby Atmos / DTS:X aux data tracks:** packaging passthrough (already listed above as
-      Atmos/IAB passthrough; raise its priority).
-- [ ] **Sign Language Video track (RDD 52):** video track in the Bv2.1 profile, padded to 2 s
-      blocks, with VP9 input. Today we only have the MCA label.
-- [ ] **Mixed 2K/4K and 2D/3D tracks in one DCP:** check what we support, and add what is missing.
-- [ ] **Merge CPLs, and an encrypted DCP as the basis of a new one via KDM** (see Editing
-      existing DCPs).
-- [ ] **Server compatibility switches:** wild-track audio format, CPL standalone attribute
-      yes/no, Interop AnnotationText on/off.
-- [ ] **SRT converter:** fade-in and fade-out, and a CLI option for SRT conversion.
+Standalone Transcoder; built 2026-10-17 except where marked)
+- [x] **No-re-encode modes:** `dcp.reencode` = `if_necessary` (default) / `always` / `never`. A
+      `.j2c`/`.j2k` folder or a DCP picture MXF is content (`Examined.j2k`); each frame whose
+      codestream passes `inspect::dci_violations` for the DCP's profile and bit rate, whose piece
+      is the container's size with no crop, offset, scale, fade or burned-in subtitle, is copied
+      into the new MXF. Others are decoded (XYZ → P3 RGB) and encoded again; `never` stops with
+      the reason instead. "Copy MXF" is the same path (frames are read and rewritten, so the DCP
+      gets new keys and reels); reusing a whole existing DCP's track files is `kdcp edit` /
+      `kdcp merge`. Encrypted or 3D source MXFs are refused with a pointer to those.
+- [x] **Trim track files:** a trim only ever encoded (or copied) the frames the composition uses;
+      now tested for copied J2K as well.
+- [ ] **Standalone J2K transcoder:** *not built, by decision.*
+- [ ] **Non-DCP outputs (IMF, 12-bit, 4:2:2):** *decided against.* KDCP makes DCPs; IMF is a
+      different standard with its own validators and workflows (revisit only on user demand).
+- [ ] **Dolby Atmos / DTS:X aux data tracks:** not built. Needs the IAB/Atmos MXF descriptor
+      layout and a validator to check against; no sample file or oracle here.
+- [ ] **Sign Language Video track (RDD 52):** not built, for the same reason (VP9 in MXF, 2 s
+      padding rules, no oracle).
+- [x] **Mixed 2K/4K and 2D/3D in one DCP:** make each part as its own DCP, then `kdcp merge`
+      (reels keep their own picture size and 2D/3D flag; the merge warns about the mix; our
+      verifier passes it). Per-clip resolution inside one project is not supported.
+- [x] **Merge CPLs, and an encrypted DCP as the basis of a new one:** `kdcp merge A B:1 -o OUT`
+      (`kdcp_pipeline::merge`). Nothing is decoded, so encrypted DCPs merge and edit without
+      their KDMs.
+- [~] **Server compatibility switches:** done: `dcp.compat.interop_annotation_text` and
+      `dcp.compat.wild_audio` (off writes a 5.1 layout label instead of MCA and drops the Bv2.1
+      metadata). Not done: "CPL standalone attribute" (its meaning in easyDCP is unconfirmed).
+- [x] **SRT converter:** fade-in and fade-out (`text.fade_in/out`, in SMPTE and Interop
+      `FadeUpTime`/`FadeDownTime` and in burn-in), and `kdcp subs in.srt -o out.xml|out.mxf`.
 - [ ] **Windows with GPU encoding (CUDA)** is easyDCP's GPU story; ours is Phase 9 and the
       parked `gpu` feature. Only revisit if CPU speed stops being enough.
 - Where we are ahead (keep it that way): KDM and DKDM creation, batch queue and watch
@@ -1562,3 +1572,18 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   the limit" warnings on our Standard output (easyDCP's: 101); `kdcp verify` OK. Also checked in
   scope 4096×1716: Standard 786 MB / 86 s with the 2K λ. Caveat: one clip. fmt, clippy
   `-D warnings`, `cargo test --workspace` pass.
+- 2026-10-17 — **Competitive gaps vs easyDCP (first pass).** Built: JPEG2000 copy modes
+  (`dcp.reencode`, `kdcp-pipeline::j2k_source`: `.j2c` folders and DCP picture MXFs as content,
+  per-frame conformance check, copy or decode + encode; `make` prints "N copied"), `kdcp merge`
+  (several compositions into one over the same track files, FFOC/LFOC rewritten, one of each other
+  marker kept, warnings for mixed sound, picture sizes, 2D/3D and subtitle coverage; also the way to
+  mix 2K/4K and 2D/3D), compatibility switches (`dcp.compat.*`), subtitle fades (SMPTE/Interop
+  fade times and burn-in opacity, cache keys include the opacity) and `kdcp subs`. Editor: "JPEG2000
+  content" and "Server compatibility" in the DCP tab, "Fade" in the content's Timed Text tab.
+  Tests: `kdcp-testkit/tests/competitive.rs` (copy is byte-identical and reports copied/encoded
+  counts; always/never/fade behave; trimmed J2K; compat; merge; mixed 2K/4K/3D) and a subtitle fade
+  unit test. Not done, with reasons in §8: Atmos and sign-language tracks (no oracle), IMF
+  (decided against), standalone transcoder (excluded), "CPL standalone attribute" (meaning
+  unconfirmed). Caveats: a decoded J2K frame is converted through P3 and clips beyond the P3 gamut
+  and above the 48 cd/m² white; a copy is checked for the DCI profile but not for temporal bit
+  rate (a stream under the per-frame limit passes).

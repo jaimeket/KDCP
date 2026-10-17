@@ -132,6 +132,7 @@ pub(crate) fn write_picture_3d(job: &EyeJob) -> anyhow::Result<VideoResult> {
         reels,
         encoded: l.encoded + r.encoded,
         cached: l.cached + r.cached,
+        copied: l.copied + r.copied,
         bytes: l.bytes + r.bytes,
         peak_frame_bytes: l.peak_frame_bytes.max(r.peak_frame_bytes),
     })
@@ -152,6 +153,7 @@ fn clone_job<'a>(j: &VideoJob<'a>) -> VideoJob<'a> {
         cancel: j.cancel,
         progress: j.progress,
         burn: j.burn,
+        reencode: j.reencode,
     }
 }
 

@@ -52,6 +52,9 @@ pub(crate) fn write_sound(
     let mca = mca_for(film);
     // Interop has no MCA labels (they are a Bv2.1 / SMPTE feature).
     let interop = film.dcp.standard == kdcp_dcp::Standard::Interop;
+    // With the wild-audio switch off, SMPTE sound carries a 5.1 layout label instead.
+    let labelled = !interop && film.dcp.compat.wild_audio;
+    let layout_51 = !interop && !film.dcp.compat.wild_audio;
     let mut streams: HashMap<usize, AudioStream> = HashMap::new();
     let mut out = Vec::new();
     for reel in reels {
@@ -63,8 +66,8 @@ pub(crate) fn write_sound(
                 edit_rate: fps,
                 sample_rate: rate,
                 channels: channels as u32,
-                channel_assignment: None,
-                mca: (!interop).then(|| mca.clone()),
+                channel_assignment: layout_51.then_some(kdcp_mxf::ul::CHANNELS_51),
+                mca: labelled.then(|| mca.clone()),
             }),
             WriterOptions {
                 asset_id: id,

@@ -124,8 +124,52 @@ pub fn edit_dcp(
         m.id = Uuid::new_v4();
     }
 
-    // The files this composition needs that live in the source folder: its assets, and (for
-    // Interop subtitles) the fonts next to the subtitle XML.
+    let files = composition_files(&dcp, &cpl, src);
+    prepare_output(out, false)?;
+    link_files(src, out, &files, opts.copy)?;
+    let tracks: Vec<TrackFileEntry> = files
+        .iter()
+        .map(|(id, rel)| TrackFileEntry {
+            id: *id,
+            file_name: rel.to_string_lossy().replace('\\', "/"),
+        })
+        .collect();
+    let pkl_source = dcp.pkls.first().map(|p| &p.pkl);
+    let (issuer, creator) = (cpl.issuer.clone(), cpl.creator.clone());
+    let annotation = pkl_source
+        .and_then(|p| p.annotation.clone())
+        .filter(|_| opts.title.is_none())
+        .unwrap_or_else(|| cpl.content_title.clone());
+    write_package(
+        out,
+        &mut cpl,
+        &tracks,
+        &PackageOptions {
+            standard: dcp.standard,
+            signer,
+            issuer,
+            creator,
+            annotation,
+            issue_date: now,
+            ids: &RandomIds,
+            annotation_text: true,
+        },
+        |_| {},
+    )?;
+    Ok(EditedDcp {
+        dir: out.to_path_buf(),
+        cpl_id: cpl.id,
+    })
+}
+
+/// The files of `cpl` that live in the DCP folder `src`, as (asset id, path relative to
+/// `src`): its assets, and (for Interop subtitles) the fonts next to the subtitle XML. Assets of
+/// another DCP (a version file's OV) stay where they are.
+pub(crate) fn composition_files(
+    dcp: &Dcp,
+    cpl: &kdcp_dcp::cpl::Cpl,
+    src: &Path,
+) -> Vec<(Uuid, PathBuf)> {
     let mut ids: Vec<Uuid> = Vec::new();
     for r in &cpl.reels {
         ids.extend(r.picture.iter().map(|p| p.asset.id));
@@ -137,7 +181,6 @@ pub fn edit_dcp(
         let Some(path) = dcp.assets.get(id) else {
             continue;
         };
-        // Referenced assets of another DCP (a version file's OV) stay where they are.
         let Ok(rel) = path.strip_prefix(src) else {
             continue;
         };
@@ -164,47 +207,27 @@ pub fn edit_dcp(
             }
         }
     }
+    files
+}
 
-    prepare_output(out, false)?;
-    for (_, rel) in &files {
+/// Hard-links (or copies, across volumes or with `copy`) each file from `src` into `out`.
+pub(crate) fn link_files(
+    src: &Path,
+    out: &Path,
+    files: &[(Uuid, PathBuf)],
+    copy: bool,
+) -> anyhow::Result<()> {
+    for (_, rel) in files {
         let (from, to) = (src.join(rel), out.join(rel));
+        if to.exists() {
+            continue; // the same track file reached from two compositions
+        }
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if opts.copy || std::fs::hard_link(&from, &to).is_err() {
+        if copy || std::fs::hard_link(&from, &to).is_err() {
             std::fs::copy(&from, &to).with_context(|| from.display().to_string())?;
         }
     }
-    let tracks: Vec<TrackFileEntry> = files
-        .iter()
-        .map(|(id, rel)| TrackFileEntry {
-            id: *id,
-            file_name: rel.to_string_lossy().replace('\\', "/"),
-        })
-        .collect();
-    let pkl_source = dcp.pkls.first().map(|p| &p.pkl);
-    let (issuer, creator) = (cpl.issuer.clone(), cpl.creator.clone());
-    let annotation = pkl_source
-        .and_then(|p| p.annotation.clone())
-        .filter(|_| opts.title.is_none())
-        .unwrap_or_else(|| cpl.content_title.clone());
-    write_package(
-        out,
-        &mut cpl,
-        &tracks,
-        &PackageOptions {
-            standard: dcp.standard,
-            signer,
-            issuer,
-            creator,
-            annotation,
-            issue_date: now,
-            ids: &RandomIds,
-        },
-        |_| {},
-    )?;
-    Ok(EditedDcp {
-        dir: out.to_path_buf(),
-        cpl_id: cpl.id,
-    })
+    Ok(())
 }

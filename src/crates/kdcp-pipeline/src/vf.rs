@@ -230,6 +230,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
             annotation: name.clone(),
             issue_date: now,
             ids: &RandomIds,
+            annotation_text: crate::make::annotation_text(&film),
         },
         |done| {
             progress(Progress {
@@ -248,6 +249,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         reels: reels.len(),
         encoded: 0,
         cached: 0,
+        copied: 0,
         picture_mean_mbps: 0.0,
         picture_peak_mbps: 0.0,
         elapsed: start.elapsed(),

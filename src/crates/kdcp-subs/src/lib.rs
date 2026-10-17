@@ -49,6 +49,23 @@ pub struct Subtitle {
     pub start: f64,
     pub end: f64,
     pub lines: Vec<Line>,
+    /// Seconds to fade in at `start` and out before `end` (0 = cut).
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+impl Subtitle {
+    /// Opacity (0–1) at `t` seconds: ramps up over `fade_in` and down over `fade_out`.
+    pub fn opacity_at(&self, t: f64) -> f64 {
+        let mut a: f64 = 1.0;
+        if self.fade_in > 0.0 {
+            a = a.min((t - self.start) / self.fade_in);
+        }
+        if self.fade_out > 0.0 {
+            a = a.min((self.end - t) / self.fade_out);
+        }
+        a.clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -137,6 +154,11 @@ impl Subtitles {
         }
     }
 
+    /// Parses SubRip text (for tests and tools that already hold the text).
+    pub fn load_str_srt(text: &str) -> Subtitles {
+        srt::parse(text).expect("SRT parses")
+    }
+
     /// Parses SMPTE or Interop DCP subtitle XML (times are seconds from the start of the file).
     pub fn parse_dcp_xml(xml: &str) -> Result<Subtitles> {
         dcsubtitle::parse(xml)
@@ -147,6 +169,17 @@ impl Subtitles {
         self.entries
             .retain(|e| e.end > e.start && e.lines.iter().any(|l| !l.text().trim().is_empty()));
         self.entries.sort_by(|a, b| a.start.total_cmp(&b.start));
+        self
+    }
+
+    /// Sets the fade-in and fade-out (seconds) of every subtitle, each limited to half the
+    /// subtitle's length so the two never overlap.
+    pub fn with_fades(mut self, fade_in: f64, fade_out: f64) -> Subtitles {
+        for e in &mut self.entries {
+            let half = (e.end - e.start) / 2.0;
+            e.fade_in = fade_in.clamp(0.0, half);
+            e.fade_out = fade_out.clamp(0.0, half);
+        }
         self
     }
 
@@ -162,6 +195,8 @@ impl Subtitles {
                     start,
                     end,
                     lines: e.lines.clone(),
+                    fade_in: e.fade_in,
+                    fade_out: e.fade_out,
                 })
             })
             .collect();
@@ -305,6 +340,8 @@ mod tests {
                 start: 1.0,
                 end: 3.0,
                 lines: stack_bottom(vec![parse_tags("x")], HAlign::Center),
+                fade_in: 0.0,
+                fade_out: 0.0,
             }],
         };
         let s = subs.shifted(-2.0, 10.0);

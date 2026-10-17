@@ -97,6 +97,8 @@ pub(crate) fn parse(text: &str) -> Result<Subtitles> {
                     start,
                     end,
                     lines: dialogue(text, &style),
+                    fade_in: 0.0,
+                    fade_out: 0.0,
                 });
             }
         }

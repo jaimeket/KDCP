@@ -202,6 +202,7 @@ pub fn build_test_dcp_as(
         annotation: spec.title.clone(),
         issue_date: now,
         ids: &RandomIds,
+        annotation_text: true,
     };
     let package = write_package(dir, &mut cpl, &tracks, &options, |_| {})?;
     Ok(BuiltDcp {

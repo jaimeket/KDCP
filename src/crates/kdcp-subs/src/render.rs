@@ -50,9 +50,15 @@ impl Burner {
 
     /// Draws `lines` into `img` (R'G'B', 0–1, interleaved).
     pub fn burn(&self, img: &mut RgbF32Image, lines: &[Line]) {
+        self.burn_faded(img, lines, 1.0);
+    }
+
+    /// Like [`Burner::burn`] with the text at `opacity` (0–1), for fading subtitles.
+    pub fn burn_faded(&self, img: &mut RgbF32Image, lines: &[Line], opacity: f32) {
         let (w, h) = (img.width() as usize, img.height() as usize);
         let data = img.data_mut();
         self.render(w, h, lines, &mut |ix, iy, a_out, a_fill, tint| {
+            let (a_out, a_fill) = (a_out * opacity, a_fill * opacity);
             let p = (iy * w + ix) * 3;
             for c in 0..3 {
                 let v = data[p + c] * (1.0 - a_out); // black border

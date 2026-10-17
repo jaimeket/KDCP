@@ -34,6 +34,8 @@ pub(crate) fn parse(text: &str) -> Result<Subtitles> {
             start,
             end,
             lines: stack_bottom(text_lines, HAlign::Center),
+            fade_in: 0.0,
+            fade_out: 0.0,
         });
     }
     Ok(Subtitles {

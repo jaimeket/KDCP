@@ -85,10 +85,12 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
     }
     for (i, s) in subs.entries.iter().enumerate() {
         x += &format!(
-            "      <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"00:00:00:00\" FadeDownTime=\"00:00:00:00\">\n",
+            "      <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"{}\" FadeDownTime=\"{}\">\n",
             i + 1,
             tc(s.start),
-            tc(s.end)
+            tc(s.end),
+            tc(s.fade_in),
+            tc(s.fade_out)
         );
         for line in &s.lines {
             let valign = match line.v_align {
@@ -169,10 +171,12 @@ pub fn write_interop(subs: &Subtitles, o: &InteropOptions) -> String {
     }
     for (i, s) in subs.entries.iter().enumerate() {
         x += &format!(
-            "    <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"0\" FadeDownTime=\"0\">\n",
+            "    <Subtitle SpotNumber=\"{}\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"{}\" FadeDownTime=\"{}\">\n",
             i + 1,
             tc(s.start),
-            tc(s.end)
+            tc(s.end),
+            (s.fade_in * 250.0).round().max(0.0) as u64,
+            (s.fade_out * 250.0).round().max(0.0) as u64
         );
         for line in &s.lines {
             let valign = match line.v_align {
@@ -245,6 +249,57 @@ fn esc(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fades_are_written_and_clamped() {
+        let subs = Subtitles::load_str_srt(
+            "1\n00:00:01,000 --> 00:00:03,000\nHi\n\n2\n00:00:05,000 --> 00:00:05,500\nShort\n",
+        )
+        .with_fades(0.5, 0.5);
+        // The short subtitle's fades are limited to half its length each.
+        assert_eq!(subs.entries[1].fade_in, 0.25);
+        let o = SmpteOptions {
+            id: Uuid::nil(),
+            content_title: "t",
+            annotation: None,
+            issue_date: Timestamp::now(),
+            reel_number: 1,
+            language: "en",
+            frame_rate: FrameRate::FPS_24,
+            font_id: "f",
+            font_uuid: Uuid::nil(),
+            size: 42,
+            reel_duration: 10.0,
+        };
+        let xml = write_smpte(&subs, &o);
+        assert!(
+            xml.contains("FadeUpTime=\"00:00:00:12\" FadeDownTime=\"00:00:00:12\""),
+            "{xml}"
+        );
+        let iop = write_interop(
+            &subs,
+            &InteropOptions {
+                id: Uuid::nil(),
+                movie_title: "t",
+                reel_number: 1,
+                language: "English",
+                frame_rate: FrameRate::FPS_24,
+                font_id: "f",
+                font_uri: "f.ttf",
+                size: 42,
+                reel_duration: 10.0,
+            },
+        );
+        assert!(
+            iop.contains("FadeUpTime=\"125\" FadeDownTime=\"125\""),
+            "{iop}"
+        );
+        let e = &subs.entries[0];
+        assert_eq!(e.opacity_at(1.0), 0.0);
+        assert!((e.opacity_at(1.25) - 0.5).abs() < 1e-9);
+        assert_eq!(e.opacity_at(2.0), 1.0);
+        assert!((e.opacity_at(2.75) - 0.5).abs() < 1e-9);
+    }
+
     use super::*;
     use crate::{Subtitle, parse_tags, stack_bottom};
 
@@ -256,6 +311,8 @@ mod tests {
                 start: 4.5,
                 end: 6.002,
                 lines: stack_bottom(vec![parse_tags("A <i>b</i>")], HAlign::Center),
+                fade_in: 0.0,
+                fade_out: 0.0,
             }],
         };
         let xml = write_interop(
@@ -292,6 +349,8 @@ mod tests {
                     vec![parse_tags("A & <i>b</i>"), parse_tags("c")],
                     HAlign::Center,
                 ),
+                fade_in: 0.0,
+                fade_out: 0.0,
             }],
         };
         let xml = write_smpte(

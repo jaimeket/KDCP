@@ -158,9 +158,9 @@ impl Previewer {
             }
         };
         if let Some(b) = &self.burn {
-            for i in b.at(index) {
+            for (i, opacity) in b.at(index) {
                 let (lines, size) = b.lines(i);
-                kdcp_subs::Burner::new(size as f64).burn(&mut rgb, lines);
+                kdcp_subs::Burner::new(size as f64).burn_faded(&mut rgb, lines, opacity);
             }
         }
         Ok(rgb)
