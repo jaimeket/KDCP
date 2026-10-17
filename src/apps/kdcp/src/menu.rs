@@ -28,6 +28,8 @@ pub struct NativeMenu {
     // Kept alive: dropping the `Menu` would not remove it from the app, but muda's items
     // refer back to it.
     _menu: Menu,
+    /// Clicks forwarded by the event handler (muda stops feeding its own channel once a handler is set).
+    events: crossbeam_channel::Receiver<MenuId>,
 }
 
 impl NativeMenu {
@@ -120,16 +122,24 @@ impl NativeMenu {
         menu.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
         help.set_as_help_menu_for_nsapp();
-        // Both in-process: the handler only forwards the id to the UI thread.
-        MenuEvent::set_event_handler(Some(move |_| wake()));
-        NativeMenu { items, _menu: menu }
+        // The handler forwards the id to the UI thread and wakes it.
+        let (tx, events) = crossbeam_channel::unbounded();
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            let _ = tx.send(ev.id);
+            wake();
+        }));
+        NativeMenu {
+            items,
+            _menu: menu,
+            events,
+        }
     }
 
     /// The actions clicked since the last call.
     pub fn poll(&self) -> Vec<Action> {
         let mut out = Vec::new();
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if let Some(a) = self.action(&ev.id) {
+        while let Ok(id) = self.events.try_recv() {
+            if let Some(a) = self.action(&id) {
                 out.push(a);
             }
         }
