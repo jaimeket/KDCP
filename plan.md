@@ -841,7 +841,7 @@ only warns that frames are "close to the limit of 250 Mbit/s".
       and a note on the quality trade-off; same setting in Batch jobs and presets.
 - [~] **Verifier/QC** (done 2026-10-17: with the opt-in, `make` warns `j2k-over-dci` per sampled frame instead of failing; standalone `kdcp verify`, `kdcp qc` and `dcpverify` still flag it as an error. Still open: QC reporting against the chosen target): verifier checks every frame against the DCI cap and warns when a target or result goes above it; `kdcp qc` reports mean
       and peak bitrate against the chosen target.
-- [~] **Benchmark and docs** (KDCP side done 2026-10-17 on real footage, see the progress log; easyDCP side on the same clip still to run): repeat the easyDCP comparison at matched bitrates (about 50 and
+- [~] **Benchmark and docs** (done on real footage 2026-10-17: easyDCP 60 s / 426 MB vs KDCP 78 s / 1868 MB at the same 250 setting; see the progress log. Still open: re-run at matched size and update §2.4): repeat the easyDCP comparison at matched bitrates (about 50 and
       100 Mbit/s) and record time, size and quality; update the speed claims in §2.4 and the
       progress log. Do not claim parity until measured.
 - [~] **Quality measurement** (done inside KDCP: lower bitrates vs 250, 2026-10-17; still open: a colour-managed KDCP-vs-easyDCP comparison, e.g. feed both the same XYZ TIFF sequence through easyDCP's Standalone Transcoder with colour transform None): a colour-managed comparison (both DCPs decoded the same way, or
@@ -858,6 +858,15 @@ only warns that frames are "close to the limit of 250 Mbit/s".
 - [ ] **Higher bitrates and lossless** (non-DCI): "Enable higher bit rates" above the DCI cap
       and a lossless mode (reversible 5/3, no ICT), clearly marked as not DCI-compliant, for
       archive and masters (as easyDCP's Transcoder does). Verifier and QC flag them.
+- [ ] **Constant-quality (quality-driven) rate control: the biggest finding of the easyDCP
+      benchmark.** easyDCP's "250 Mbps" is only a ceiling: on real footage it wrote 426 MB (mean
+      56.8, peak 103.8 Mbit/s) in 60 s, while KDCP at the same setting fills the budget (249 Mbit/s,
+      1868 MB, 78 s). Add a quality floor to rate control: stop coding passes once the marginal
+      distortion slope falls below a target (λ never below a minimum), so the budget is a
+      ceiling and easy frames use fewer bytes. Calibrate presets (e.g. Visually lossless / High /
+      Standard) against easyDCP's size on Tears of Steel (about 57 Mbit/s) and measure PSNR/SSIM
+      per preset. Decide the default (a quality-driven default capped at 250 changes today's
+      "fill the budget" behaviour: ask the user). Related to visual weightings.
 - [ ] **Match easyDCP's speed.** easyDCP (Kakadu, CPU) does the 60 s / 1440-frame 2K scope test
       in 36–37 s; KDCP takes 40–41 s at about twice the picture bytes. Target: beat 36 s at
       the bitrate easyDCP produces (about 48 Mbit/s on that clip) and at max quality. Profile
@@ -1509,3 +1518,11 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   encoder constants agree); fmt, clippy and `cargo test --workspace` pass. Not covered by a
   unit test: the verifier's `j2k-over-dci` path (only the end-to-end run). Not tested: playback
   of a higher-bitrate DCP in the Player.
+- 2026-10-17 — **easyDCP on the real clip.** Same `tos60.mov` (60 s, 2K scope, 24 fps), easyDCP
+  Creator+ 4.3.5 demo, setting 250 Mbps, force re-encode, CPU 8 cores, internal SSD: **60 s**,
+  picture 425,740,196 bytes (`qc`: mean 56.8, peak 103.8 Mbit/s), sound 51,885,646 bytes (same
+  as ours). KDCP at 250 (v1.0.0 + Phase 8 default): 78.2 s, 1868 MB, mean 249.2. KDCP at
+  100 / 50: 56.6 s / 58.0 s, 745 / 371 MB. So at a similar size (50 Mbit/s) KDCP is on par
+  (58 s vs 60 s), but easyDCP's 250 is a ceiling, not a target: it encodes to a quality level.
+  Our encoder always fills the budget, so the 250 default makes files 4.4× larger and 30%
+  slower than easyDCP's on this content. New Phase 8 task: constant-quality rate control.
