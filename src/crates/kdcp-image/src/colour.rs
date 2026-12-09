@@ -191,6 +191,11 @@ pub fn dcdm_encode(v: f64) -> u16 {
 /// `2^f` (degree 5), fitted at Chebyshev nodes. Relative error below 1e-6, i.e. about 0.003 of
 /// a code: the result equals `dcdm_encode` except, rarely, by one code right at a rounding
 /// boundary (tested). Per sample in f64, `dcdm_encode` was a quarter of a make's CPU time.
+///
+/// The polynomials use fused multiply-adds where the CPU has them (always on ARM): the
+/// multiply-then-add chain was the limit, and fusing it made frame conversion about 2× faster
+/// (GPUa.md, round 3). Results can differ by one code between FMA and non-FMA builds, at the
+/// same rounding boundaries.
 #[inline(always)]
 pub fn dcdm_encode_fast(v: f32) -> u16 {
     #[allow(clippy::excessive_precision)]
@@ -221,17 +226,31 @@ pub fn dcdm_encode_fast(v: f32) -> u16 {
     let u = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000) - 1.0;
     let mut p = LOG2[6];
     for c in LOG2[..6].iter().rev() {
-        p = p * u + c;
+        p = madd(p, u, *c);
     }
     let t = (e + p) * (1.0 / 2.6);
     let n = t.floor();
     let f = t - n;
     let mut q = EXP2[5];
     for c in EXP2[..5].iter().rev() {
-        q = q * f + c;
+        q = madd(q, f, *c);
     }
     let y = f32::from_bits(((n as i32 + 127) << 23) as u32) * q;
     (y * 4095.0 + 0.5).min(4095.0) as u16
+}
+
+/// `a·b + c`, fused where that is one instruction. Without hardware FMA, `mul_add` is a slow
+/// library call, so plain arithmetic is used there.
+#[inline(always)]
+fn madd(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
+    {
+        a * b + c
+    }
 }
 
 /// Linear XYZ (DCDM scale, Y = 1 at 48 cd/m²) → linear RGB of a display with `primaries`,
@@ -281,26 +300,37 @@ impl XyzConverter {
         let (w, h) = (img.width(), img.height());
         let mut out = Xyz12Image::new(w, h);
         let stride = w as usize * 3;
+        // 65536 entries, so a u16 index needs no bounds check.
+        let lin: &[f32; 65536] = self.linearise.as_slice().try_into().expect("16-bit table");
+        // Groups of rows per task, reusing the row buffers.
+        const ROWS: usize = 16;
         out.data_mut()
-            .par_chunks_mut(stride)
-            .zip(img.data().par_chunks(stride))
+            .par_chunks_mut(stride * ROWS)
+            .zip(img.data().par_chunks(stride * ROWS))
             .for_each(|(dst, src)| {
-                // Pass 1: linearise (table) and matrix into linear XYZ; pass 2: DCDM-encode
-                // the whole row, branch-free and vectorised.
-                let mut xyz = vec![0f32; dst.len()];
-                for (d, s) in xyz
-                    .as_chunks_mut::<3>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<3>().0)
-                {
-                    let rgb = [0, 1, 2].map(|i| self.linearise[to_u16(s[i]) as usize]);
-                    for (out_c, row) in d.iter_mut().zip(&self.matrix) {
-                        *out_c = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
+                let mut idx = vec![0u16; stride];
+                let mut xyz = vec![0f32; stride];
+                for (dst, src) in dst.chunks_mut(stride).zip(src.chunks(stride)) {
+                    // Separate passes over the row, so the first and last vectorise: table
+                    // indices; table lookups and the matrix into linear XYZ; DCDM encoding.
+                    for (i, &s) in idx.iter_mut().zip(src) {
+                        *i = to_u16(s);
                     }
-                }
-                for (d, &v) in dst.iter_mut().zip(&xyz) {
-                    *d = dcdm_encode_fast(v);
+                    for (d, p) in xyz
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(idx.as_chunks::<3>().0)
+                    {
+                        let (r, g, b) =
+                            (lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]);
+                        for (out_c, row) in d.iter_mut().zip(&self.matrix) {
+                            *out_c = row[0] * r + row[1] * g + row[2] * b;
+                        }
+                    }
+                    for (d, &v) in dst.iter_mut().zip(&xyz) {
+                        *d = dcdm_encode_fast(v);
+                    }
                 }
             });
         out

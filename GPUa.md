@@ -3,8 +3,10 @@
 > **2026-12-09: speed round 3 under way.** R3.0 baseline done after a reboot (2K 38.0 fps =
 > 2.12× OpenJPEG, 4K 14.1 = 2.6×). R3.1.1 done (+1.5–3% Tier-1). The rest of the NEON work was
 > dropped (user decision). R3.1.4 measured and replaced by a Standard early-stop margin of 0.7:
-> **+9% at 2K Standard, the app default, at the same size.** Next: R3.2 CPU front-end fusion.
-> Read "Round 3 log (2026-12-09)" below, then "Resume here".
+> **+9% at 2K Standard, the app default, at the same size.** R3.2 found the front end is
+> 31% (2K) / 41% (4K) of a frame. The colour conversion is now 2× faster: **real `kdcp make`
+> +4.5% (2K)**. Fusion and NEON were measured and dropped. Read "Round 3 log (2026-12-09)" below,
+> then "Resume here".
 
 > **2026-10-09: Phase 2.5 closed by user decision** at 1.56× (2K) and 1.7× (4K) OpenJPEG, with
 > quality within 0.1 dB. The native encoder is the default (`kdcp_j2k::EncoderKind::Native`).
@@ -33,7 +35,7 @@
 | R3.0 Round 3 baseline | **done 2026-12-09** (after reboot) | 2K 38.0 fps (OpenJPEG 17.9, 2.12×), 4K 14.1 (OpenJPEG 5.4, 2.6×); `bench_t1` full 174 ms, early stop 136 ms |
 | R3.1 NEON Tier-1 | **closed 2026-12-09** | R3.1.1 active-column bitmask kept, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3 dropped (user decision, < 2% expected) |
 | R3.1.4 Early-stop waste | **done 2026-12-09** | The scene-cut λ estimate was not needed; Standard's floor margin went 0.5 → 0.7 instead, with λ re-matched (2K 990, 4K 1150): +9% 2K / +5–8% 4K at the same size, −0.04/−0.06 dB |
-| R3.2 Fused / GPU-resident front end | planned | Replaces 2.5d; reuses KetKino's zero-copy GPU path |
+| R3.2 Front end | **colour done 2026-12-09** | FMA DCDM + vectorisable passes: colour 2K 18.7 → 11.3 ms, 4K 75 → 44 ms (1 thread); real make 24.1 → 25.2 fps. Fusion into the DWT and hand NEON measured, no gain. Resize (15%) next |
 | R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
 
 **Current step:** **B: CPU encoder deep optimisation.**
@@ -543,16 +545,70 @@ JPEG2000 into KetKino.
   at 2K High). The hint depends on which frame finished last. Compare those modes over 2–3
   runs, not one.
 
+**R3.2: front end (2026-12-09).**
+- **New `bench_frontend` example:** times each per-frame stage on one thread, the way a pipeline
+  worker runs it (`RAYON_NUM_THREADS=1`).
+- **Per frame before the change, ms (1 thread, Standard):**
+
+  | Stage | 2K | 4K |
+  |---|---|---|
+  | crop + `to_f32` | 3.6 | 2.7 |
+  | resize (Lanczos3) | 25.0 | 51.5 |
+  | place | 3.0 | 9.3 |
+  | **colour** | **18.7–25.9** | **75–80** |
+  | encode | 90–128 | 200–210 |
+
+  So the front end is 31% of a 2K frame and 41% of a 4K one. `bench_encoders` never saw this,
+  because it prepares frames before timing. The round 3 plan assumed colour was 0.3% (from
+  OpenJPEG's profile); it is 14% (2K) and 23% (4K).
+- **Colour, what limited it:** the DCDM polynomial's serial multiply-then-add chain (~1.5
+  ns/sample) and the 256 KB table gather (~0.9 ns/sample). Measured on one 4K frame, 1 thread:
+
+  | Variant | ms | Output |
+  |---|---|---|
+  | current | 74–83 | reference |
+  | vectorisable passes per row (indices / gather + matrix / DCDM) | 55–59 | identical |
+  | hand NEON (`vld3q`/`vst3`, intrinsics) | 55 | identical |
+  | **passes + fused multiply-add polynomial (kept)** | **33.5** | 0.0035% of codes differ, by 1 |
+  | hand NEON + FMA | 45 | same as the kept variant |
+  | 4097-entry table with interpolation | 49–62 | ≈1% differ, by 1 |
+
+- **Kept:** `dcdm_encode_fast` uses `mul_add`, on aarch64 or x86 with the `fma` feature (plain
+  arithmetic otherwise, so x86 builds without FMA can differ by one code at rounding
+  boundaries). The converter runs three passes per row, groups of 16 rows per rayon task, and a
+  fixed-size table, so lookups have no bounds checks. `fast_dcdm_matches_dcdm_encode` still
+  passes. In the pipeline, colour is 2K 11.3 ms, 4K 44 ms.
+- **Real `kdcp make`** (30 s of ToS, 2K scope Standard, 720 frames, 3 alternating pairs):
+  23.8–24.3 → **25.0–25.3 fps (+4.5%)**, identical mean/peak bit rate.
+- **NEON is not worth it here.** LLVM's auto-vectorised FMA code beat hand intrinsics by 25%,
+  and intrinsics need an `unsafe` exception (`unsafe_code = "deny"`). Dropped, as the user asked
+  if it didn't pay off.
+- **Fusing colour into the DWT is not worth it.** Reusing the X'Y'Z' buffer (no allocation or
+  page faults) made no measurable difference, and fusion would mainly save that. Page reclaims
+  are ~2.9 K per 4K frame (~46 MB): the allocator already reuses most buffers.
+- **FMA in the DWT lifting does nothing** (2K 8.3 ms, 4K 36.9 ms either way): it's
+  memory-bound, so reverted. At 4K the DWT is 12% of a frame (28 MB planes per component).
+- **u16 resize is no faster.** `fast_image_resize` 6.1 has NEON only for integer types (none
+  for `F32x3`), but `U16x3` was no faster (2K 15.7 vs 18.5 ms, 4K 48 vs 46). It also changes
+  1.1% of codes, by up to 228 near black. Dropped.
+- **Real make phases (30 s clip):** picture 0–21.0 s (34.5 fps, CPU-saturated, 4.4 cores
+  busy), then **sound 21.0–28.4 s: 26% of the make**, then hashing 0.2 s.
+  - The ToS sound is MPEG audio decoded by `puremp3`, which panics or asserts on thousands of
+    packets (caught, packets skipped).
+  - Sound runs after picture, not alongside it.
+  - This is outside R3.2 but is the biggest real-world lever found. Check whether it also
+    decodes from the file start to reach the trim point.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0, R3.1.1 and R3.1.4:**
-1. **R3.2 CPU front-end fusion:** fuse `XyzConverter` into the `forward_2d_from` row callback
-   (the 12-bit frame is never stored) and quantise at `emit`. Expected 3–5%. Note that
-   `bench_encoders` prepares XYZ outside the timed region, so measure with the real pipeline (or
-   time the prep) to see the gain.
-2. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
-3. R3.3 GPU Tier-1 only on Pro/Max hardware.
-4. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
+**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4 and R3.2 colour:**
+1. **Sound phase (26% of a real make on ToS):** run sound alongside picture, and look at the
+   `puremp3` panics (they lose packets too: an audio-quality bug, not just speed).
+2. **Resize (15% of a frame):** our own separable Lanczos3 in f32 with FMA, checked against
+   `fast_image_resize` output.
+3. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
+4. R3.3 GPU Tier-1 only on Pro/Max hardware.
+5. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 
 **Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
 absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality
