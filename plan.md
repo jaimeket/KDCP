@@ -9,8 +9,8 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17. Open work is in Phase 10 and
-Phase 9 (other platforms), §8.
+**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17. Open work is in Phase 11
+(sound inputs, **current focus** since 2026-12-09), Phase 10 and Phase 9 (other platforms), §8.
 
 ---
 
@@ -19,8 +19,8 @@ Phase 9 (other platforms), §8.
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
    `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
-2. Phases 0–8 are closed (1.0, plus the bitrate-control work of 2026-10-16/17). New work comes from Phase 9 or Phase 10 in §8; Phase 10 is not
-   ordered, so agree the next item with the user.
+2. Phases 0–8 are closed (1.0, plus the bitrate-control work of 2026-10-16/17). New work comes from Phase 11 (current focus, ordered), then Phase 9 or Phase 10 in §8;
+   Phase 10 is not ordered, so agree the next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
    broken.
@@ -34,6 +34,10 @@ Phase 9 (other platforms), §8.
    §2.3. Use them only as **behavioural references** (field names, UX, defaults) and as
    **validation oracles**. Implement from the SMPTE specs listed in §3.
 8. Commit after each completed task with a clear message (`phase-N: <task>`).
+9. **Anything under `ketkino/`, and any KDCP-side improvement Ketkino could use, goes into
+   `ketkinoChanges.md`** (repo root, gitignored; handover notes for the Ketkino team). Add a
+   **Planned** entry when the work is planned, and change it to **Done** with the commit and the
+   results when it lands. Newest first.
 
 ---
 
@@ -870,7 +874,8 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
     Preferences "Encoder: Auto / GPU / CPU / OpenJPEG", oracle tests per encoder, and
     `cargo xtask bench-encoders` for bigger Macs.
 - [ ] Native encoder speed, round 3 (optional): Tier-1 context-modelling redesign, T2/rate-control
-      remainder, a λ estimate for the first frames in flight.
+      remainder, a λ estimate for the first frames in flight. **Paused 2026-12-09:** Tier-1
+      modelling is the only idea left and its payoff is uncertain; Phase 11 (sound) comes first.
 - [ ] Optional grok encoder plugin (AGPL, separate download).
 - [ ] `RemoteEngine` + headless `kdcp engine serve` (IPC over local or network sockets) so
       several KDCP nodes share frames.
@@ -921,6 +926,16 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
       path, an audio upmixer.
 - [ ] DCP-o-matic project import.
 
+**Audio codecs: innovate** (added 2026-12-09; only after Phase 11 ships on the native path)
+- [ ] **Measure first:** audio decode as a share of `kdcp make` time (`bench_audio`, real makes).
+      AAC/E-AC-3 decode is a few ms per second of sound, so the expected answer is **leave
+      AudioToolbox as it is**. Go on only if the numbers show a real cost or a quality/feature gap.
+- [ ] If it pays: NEON (Rust `core::arch::aarch64` intrinsics, or assembly where they fall short)
+      in our own decoders' hot loops (IMDCT, SBR QMF banks, the AC-3/E-AC-3 transform), each
+      checked against AudioToolbox and ffmpeg.
+- [ ] Our own decoders for platforms without AudioToolbox (Phase 9): E-AC-3 from ETSI TS 102 366,
+      HE-AAC SBR/PS, ALAC. Needs the AAC licence question answered again for those platforms.
+
 **Delivery**
 - [ ] Emailing KDMs (`lettre`); TMS upload (FTP/SCP).
 
@@ -958,6 +973,102 @@ Standalone Transcoder; built 2026-10-17 except where marked)
       parked `gpu` feature. Only revisit if CPU speed stops being enough.
 - Where we are ahead (keep it that way): KDM and DKDM creation, batch queue and watch
   folders, QC reports, MP4/ProRes export, native arm64 without a demo watermark, open source.
+
+### Phase 11 — Sound inputs: every common format (created 2026-12-09; **current focus**)
+Every common sound source must work in a DCP: MP3, MP4/M4A, WAV, AAC and Dolby AC-3/E-AC-3. The
+user chose this over more encoder speed on 2026-12-09. Tier-1 context-modelling is the only
+encoder idea left, and its payoff is uncertain (GPUa.md round 3), so it waits (Phase 10). Decoding
+lives in Ketkino (`ketkino/`, its own rules in `ketkino.md`); KDCP-side work is in `kdcp-media`,
+`kdcp-audio`, `kdcp-pipeline` and the Editor. Clean-room as always: implement from the specs. Don't
+translate FFmpeg (LGPL), fdk-aac or the 3GPP/ISO reference code (non-MIT licences).
+
+**Licences (checked 2026-12-09, not legal advice):**
+- **AC-3:** the patents expired in 2017. Decoding is in scope.
+- **E-AC-3:** the last US patent (US7516064) appears to have expired on 2026-01-30. This rests on
+  press and Google Patents, not on a statement from Dolby. Decoding is in scope; re-check before
+  release.
+- **The word "Dolby" and its logos are trademarks** and need a licence. The UI, CLI, docs and
+  website say **"AC-3"** and **"E-AC-3"**, never "Dolby", "Dolby Digital (Plus)" or a Dolby logo.
+- **On hold (licence needed):** Dolby TrueHD and Dolby Atmos. This covers Atmos objects carried
+  inside E-AC-3 (JOC) and Atmos/IAB authoring. An E-AC-3 stream with JOC is decoded to its 5.1/7.1
+  bed, with a warning. Atmos/IAB *passthrough* in a DCP stays in Phase 10 (no oracle).
+- **DTS:** not asked for; out of scope.
+- **AAC (LC and HE-AAC):** patent-pooled (Via LA) until about 2028 (baseline) and 2031
+  (extensions). **Decided 2026-12-09 (§12, §13): AAC decoding and encoding go through Apple's
+  AudioToolbox on macOS** (native, licensed by Apple). Our own `filmcraft-aac` code stays out of
+  the shipped macOS path: it is kept for tests and for Phase 9 platforms, which need their own
+  decision.
+- **Native first, everywhere it exists.** On this Mac (macOS 15) AudioToolbox also decodes ALAC,
+  AC-3, E-AC-3 (`'ec-3'`), HE-AAC v1/v2 (`'aach'`/`'aacp'`) and MP3 (`afconvert -hf`). So ALAC and
+  E-AC-3 go through AudioToolbox first as well, with Apple holding the licences. Our own decoders
+  come later and only if the native path falls short (Phase 10, "Audio codecs: innovate"). AC-3
+  keeps our working, patent-free decoder; AudioToolbox is its cross-check.
+
+**Where we are and what is missing** (audited in the code on 2026-12-09):
+
+| Format | Containers | Works today | Missing |
+|---|---|---|---|
+| PCM | WAV/BWF, RF64, AIFF/AIFF-C, MOV/MP4 (`lpcm`, `sowt`, `twos`, `in24`, `fl32`, `ipcm`), MXF, MKV | Demux and decode | Corpus coverage: 8-bit, 32/64-bit float, RF64 > 4 GB, WAVE_FORMAT_EXTENSIBLE channel masks, the BWF `bext` time reference |
+| MP3 | `.mp3`, MP4, MKV | nanomp3 (about 128 dB vs ffmpeg), gapless LAME delay/padding, exact trims | MPEG-2/2.5 low sample rates, mono, free format, ID3/APE tags at either end; reporting frames replaced by silence |
+| AAC | ADTS `.aac`, MP4/M4A, MOV, MKV, TS | AAC-LC in our own decoder (to be replaced by AudioToolbox) | **AudioToolbox decode** (LC, HE-AAC v1/v2, multichannel); gapless (edit list, `iTunSMPB`); **AudioToolbox encode** for export |
+| ALAC | MP4/M4A, MOV, CAF | Sample entry parsed | **AudioToolbox decode** |
+| AC-3 | `.ac3`, MP4 (`ac-3`), MKV, TS, MOV | Decode, 74.8 dB vs ffmpeg | Cinema defaults: DRC (`dynrng`) is applied today; it must be off. Dialnorm is read but not reported. Lt/Rt (`dsurmod`) is not flagged. The channel order to MCA needs a test |
+| E-AC-3 | `.ec3`/`.eac3`, MP4 (`ec-3`), MKV, TS | Sample entry parsed; our decoder refuses bsid 16 | **AudioToolbox decode** (S7 below) |
+
+Tasks, in order:
+- [ ] **S0. Corpus and oracle.** Add one short file per row and variant above to
+      `ketkino/testdata/corpus.toml`: 2.0, 5.1 and 7.1 where the format allows; 44.1 and 48 kHz;
+      and a 30 s music + speech clip with a sync beep. Make the files with tools that are only
+      test-time dependencies: the `ffmpeg` CLI (AC-3, E-AC-3, ALAC, LC AAC, MP3), and macOS
+      `afconvert` for HE-AAC v1/v2 (`-d aach` / `-d aacp`), which ffmpeg's built-in encoder
+      can't make. Write a decode test against ffmpeg for each file: lossless formats bit-exact,
+      lossy ≥ 70 dB SNR. Also write an **end-to-end test**: `kdcp make` on each file must give a
+      sound MXF with the exact length, a beep offset of 0 samples (±1 after resampling), channels
+      in the right MCA order, and ≥ 70 dB SNR against the ffmpeg decode run through our resampler.
+- [ ] **S1. No silent sound tracks.** This is the MP3 lesson (§14, 2026-12-09). An unsupported
+      codec or profile is an error at `add` time and in the Editor's content list (for example
+      "Audio: HE-AAC v2, not supported"), not a silent track later. Frames replaced by silence
+      after a decode error are counted. `make` prints the count, and `kdcp qc` reports it.
+      Over 1% of the track is a warning; a whole silent track is an error.
+- [ ] **S2. PCM, WAV and AIFF hardening:** the corpus rows above. Read the channel mask and map
+      it to the DCP layout. A 64-bit float WAV and a > 4 GB RF64 are read correctly. Use the BWF
+      time reference as the content's start timecode (shown, not applied).
+- [ ] **S3. MP3 remainder:** MPEG-2/2.5, mono, free format and tags. Resample 22.05/24 kHz to
+      48 kHz with a test.
+- [ ] **S4. AAC through AudioToolbox.** Add a `ketkino-hw::audio` module (AudioConverter FFI;
+      `ketkino-hw` is the only crate allowed `unsafe`, and every block gets a `// SAFETY:` note).
+      Packets in with their `AudioStreamPacketDescription`, the ASC/`esds` as the magic cookie,
+      planar f32 out with the channel layout. The registry picks it first for `CodecId::Aac` on
+      macOS; `KETKINO_HW=0` does not fall back to our AAC code in release builds (an error
+      instead). It must handle LC, HE-AAC v1/v2 (the output rate is the SBR rate, for example 48
+      kHz from a 24 kHz core), 5.1/7.1 and PCE layouts, and the decoder delay (priming) for
+      gapless decoding from the MP4 edit list and `iTunSMPB`. Seeks pre-roll like MP3. The AAC
+      *encoder* in `kdcp-export` and `ketkino` moves to AudioToolbox the same way (LC, VBR
+      quality and bit rate, priming written into the edit list). Acceptance: the S0 SNR on
+      `afconvert` and ffmpeg-made files, a 2-hour no-drift test, and export files that play in
+      QuickTime with no click at the start.
+- [ ] **S5. ALAC through AudioToolbox** (the same module; the `alac` cookie is the magic cookie).
+      Bit-exact against ffmpeg. Also a CAF demuxer if the corpus shows Logic/Pro Tools exports
+      need it (decide in S0).
+- [ ] **S6. AC-3 for cinema:** DRC off by default (a cinema mix must not be compressed). Show
+      dialnorm in the content's Audio tab, and leave the level to the user's gain. Flag Lt/Rt
+      stereo ("matrix-encoded surround, mapped as L/R"). Test L R C LFE Ls Rs → MCA for 5.1 and
+      for every `acmod`, including 1+1 (dual mono: use the first program, with a warning).
+- [ ] **S7. E-AC-3 through AudioToolbox** (the same module, format `'ec-3'`). Feed whole sync
+      frames, with the independent and dependent substreams together, so 7.1 comes out as one
+      8-channel block. The MP4 `dec3`, MKV and TS paths already reach the decoder. Set the
+      converter's dynamic-range compression to none, as in S6. JOC/Atmos objects are not
+      rendered: the bed comes out, with a warning. Acceptance: the S0 numbers on 5.1 and 7.1
+      files at 3 common bit rates. Our own decoder (ETSI TS 102 366) is not built now; it is in
+      Phase 10, "Audio codecs: innovate".
+- [ ] **S8. Editor and CLI:** the Audio tab and `kdcp info` show codec, profile, layout, rate
+      and the warnings above. The automatic channel matrix uses the decoder's layout for every
+      new format (5.1 and 7.1 to the DCP's MCA labels; stereo to L/R). A test does this per
+      format.
+- [ ] **S9. Close:** run fmt, clippy `-D warnings` and `cargo test --workspace` in `src/` and
+      in `ketkino/`. Make one DCP per format and pass it through ClairMeta, dcpverify and
+      `kdcp verify`. Listen in the Player for 5.1 and 7.1 (manual QA, §10). Tick K7 in
+      `ketkino.md`, and add a log entry (§14) with the SNR numbers.
 
 ---
 
@@ -1004,7 +1115,8 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 | OpenJPEG speed | Phase 2.5: our own native + GPU encoder, plus frame parallelism and the encode cache. |
 | GPU Tier-1 slower than expected (research shows modest gains) | Per-stage CPU/GPU placement, chosen by self-benchmark; the hybrid fallback rule in Phase 2.5 bounds the effort. |
 | Our encoder produces non-conformant or worse-looking codestreams | Bit-identical GPU↔native tests, OpenJPEG decode of every frame, three conformance oracles, PSNR gate against OpenJPEG. |
-| Media decode coverage gaps in Ketkino (E-AC-3, AVI, 10-bit H.264 4:2:2…) | Listed in `ketkino.md` K7; fix as users report; the `ffmpeg` binary can pre-convert in the meantime. |
+| Media decode coverage gaps in Ketkino (AVI, 10-bit H.264 4:2:2…) | Sound gaps (HE-AAC, ALAC, E-AC-3) are Phase 11; others are listed in `ketkino.md` K7 and fixed as users report them; the `ffmpeg` binary can pre-convert in the meantime. A gap must fail loudly, never write a silent track (Phase 11 S1). |
+| Patents and trademarks on audio codecs (AAC pool, Dolby) | Phase 11 licence notes: AC-3/E-AC-3 decode only, never the Dolby name or logo; TrueHD/Atmos on hold; AAC licensing is an open question (§12). |
 | Real-time 4K playback on CPU | Adaptive `reduce`, a prefetch ring, and GPU colour conversion. |
 | Licence contamination from DCP-o-matic | Clean-room rule (§0.7), behaviour-only reference, and this documented decision. |
 | Spec documents are paywalled (SMPTE) | Use the public SMPTE drafts and RDD 52, the ISDCF docs, DCI spec v1.4.x (public), and ClairMeta's rule set as references. |
@@ -1024,6 +1136,13 @@ Standalone Transcoder; built 2026-10-17 except where marked)
   Preferences.
 - **Public repository** URL (GitHub org/name) for `Cargo.toml` `repository` and CI. Default:
   none.
+- **AAC on Windows/Linux** (Phase 9): macOS uses AudioToolbox (answered 2026-12-09, below).
+  Other platforms need their own answer (Media Foundation on Windows; Linux has no licensed
+  system codec).
+
+**Answered on 2026-12-09:**
+6. AAC patent licence: **use Apple's AudioToolbox** for AAC decode and encode on macOS. Native and
+   licensed by Apple; improve later (NEON, own code) only if it pays (Phase 10).
 
 ## 13. Decision log
 | Date | Decision | Reason |
@@ -1059,6 +1178,9 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 | 2026-10-13 | **KDCP 1.0.0.** Phases 0–8 closed and condensed in §8; open and partly done items moved to Phase 10 | User decision: the current build is 1.0 |
 | 2026-10-17 | Default bandwidth 250 Mbit/s (DCI max), after fixing the per-component limit; the editor 230 warnings removed | User asked for the DCI standard; `dcpverify` showed 250 was unsafe until the encoder enforced the component limit |
 | 2026-10-16 | Phase 8 reopened for bitrate control; default stays best quality, user may lower it | User decision after the easyDCP benchmark: KDCP wrote about 2× the picture bytes and ran about 10% slower |
+| 2026-12-09 | New Phase 11, sound inputs (MP3, MP4/M4A, WAV, AAC incl. HE-AAC, ALAC, AC-3, E-AC-3), is the current focus; encoder Tier-1 modelling paused | User decision: payoff of more encoder work is uncertain; sound must handle every common source |
+| 2026-12-09 | AAC decode and encode through AudioToolbox on macOS; ALAC and E-AC-3 too; our own codecs off the shipped macOS path, innovation (NEON, own decoders) later and only if measured to pay | User decision: "native and safe first, then innovate". AudioToolbox holds the AAC and Dolby licences and already decodes every format we need |
+| 2026-12-09 | Dolby: AC-3 and E-AC-3 decoding in scope (patents expired 2017 / apparently 2026-01-30); TrueHD and Atmos (incl. JOC objects) on hold; never use the Dolby name or logo | User: "if Dolby needs a licence, hold it". Decoding the old formats needs none; the trademark and Atmos do |
 | 2026-10-16 | Compete with easyDCP Creator+: visual weightings, higher-bitrate/lossless and a speed target added to Phase 8; feature gaps listed in Phase 10 | User decision after inspecting easyDCP (Kakadu on CPU, CUDA GPU on Windows only) |
 
 ## 14. Progress log

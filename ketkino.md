@@ -444,7 +444,7 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - AV1 threading and SIMD;
   - HEVC 4:2:2;
   - interlaced paths.
-- [ ] Missing formats as users report them: E-AC-3, ALAC, AVI, Opus/FLAC encode, AV1 encode
+- [ ] Missing formats as users report them (HE-AAC, ALAC and E-AC-3 are scheduled in KDCP `plan.md` Phase 11, 2026-12-09): AVI, Opus/FLAC encode, AV1 encode
       (`rav1e`).
 
 ### Later (not scheduled)
