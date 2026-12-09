@@ -8,6 +8,10 @@
 > +4.5% (2K)**. Fusion and NEON were measured and dropped. Read "Round 3 log (2026-12-09)" below,
 > then "Resume here".
 >
+> **2026-12-09: resize done (R3.2 closed).** Our own Lanczos3 replaces `fast_image_resize` for
+> the picture: **real `kdcp make` +11% at 2K (34.6 → 38.6 fps), +10% at 4K (13.5 → 14.8)**,
+> same bit rates, within 2e-6 of the old output.
+>
 > **2026-12-09: MP3 sound fixed.** Trimmed MP3 sources gave DCPs with **silent sound**, and
 > untrimmed ones had glitches (puremp3). Now nanomp3, matching ffmpeg at 128 dB, and audio
 > trims are exact. Real make 25 → 34 fps on ToS (the 7 s of failed decoding is gone).
@@ -39,7 +43,7 @@
 | R3.0 Round 3 baseline | **done 2026-12-09** (after reboot) | 2K 38.0 fps (OpenJPEG 17.9, 2.12×), 4K 14.1 (OpenJPEG 5.4, 2.6×); `bench_t1` full 174 ms, early stop 136 ms |
 | R3.1 NEON Tier-1 | **closed 2026-12-09** | R3.1.1 active-column bitmask kept, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3 dropped (user decision, < 2% expected) |
 | R3.1.4 Early-stop waste | **done 2026-12-09** | The scene-cut λ estimate was not needed; Standard's floor margin went 0.5 → 0.7 instead, with λ re-matched (2K 990, 4K 1150): +9% 2K / +5–8% 4K at the same size, −0.04/−0.06 dB |
-| R3.2 Front end | **colour done 2026-12-09** | FMA DCDM + vectorisable passes: colour 2K 18.7 → 11.3 ms, 4K 75 → 44 ms (1 thread); real make 24.1 → 25.2 fps. Fusion into the DWT and hand NEON measured, no gain. Resize (15%) next |
+| R3.2 Front end | **done 2026-12-09** | Colour: FMA DCDM + vectorisable passes, 2K 18.7 → 11.3 ms, 4K 75 → 44 ms (1 thread), real make +4.5%. **Resize: own Lanczos3, 1.6–2.4× faster, real make +11% (2K) / +10% (4K).** Fusion into the DWT and hand NEON measured, no gain |
 | R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
 
 **Current step:** **B: CPU encoder deep optimisation.**
@@ -648,14 +652,57 @@ JPEG2000 into KetKino.
   - The old `mp3_matches_ffmpeg` test used a pure sine, which puremp3 decodes correctly, so it
     never caught this.
 
+**R3.2: resize (2026-12-09).**
+- **Before:** `fast_image_resize` 6.1 does `F32x3` in plain scalar code (f64 sums, one channel
+  at a time; it has SIMD only for integer pixels), and `resize` copied the whole source first
+  to get the mutable buffer that `from_slice_u8` wants.
+- **Now (`kdcp-image/src/resize.rs`):** our own separable Lanczos3.
+  - The weights are built exactly as `fast_image_resize` builds them (Pillow's method: window
+    3 × max(scale, 1) each side, zero end weights trimmed, normalised in f64), then stored in
+    f32.
+  - Each output row is made with no intermediate image: a vertical pass sums whole source rows
+    into one row buffer (vectorises fully), then a horizontal pass filters that buffer.
+  - The horizontal pass sums each pixel as 4 lanes (R, G, B and the next pixel's R) with FMA,
+    4 pixels per step, with the window length fixed at compile time (7, 9, 11, 13, 15; other
+    sizes fall back to a plain loop). Groups of 16 output rows per rayon task.
+- **Speed, one thread, ms per frame:**
+
+  | Case | Old | New |
+  |---|---|---|
+  | 1920×800 → 2048×853 (2K scope) | 17.8 | 11.2 (1.6×) |
+  | 1920×800 → 4096×1707 (4K scope) | 46.2 | 27.2 (1.7×) |
+  | 4096×1714 → 2048×857 | 52.8 | 22.1 (2.4×) |
+  | 3840×2160 → 2048×1152 | 64.7 | 27.3 (2.4×) |
+
+- **Real `kdcp make`** (same 30 s ToS project, Standard, Swapouts unchanged):
+  - 2K scope, 2 alternating pairs: **20.7–20.8 s → 18.5–18.7 s (34.6 → 38.4–38.8 fps, +11%)**.
+  - 4K scope, 1 pair: **53.2 s → 48.7 s (13.5 → 14.8 fps, +10%)**.
+  - Mean/peak bit rates identical (2K 90.9/169.4, 4K 150.3/248.1 Mbit/s).
+  - The make gains more than the 1-thread front-end numbers suggest, probably because the old
+    path also copied every source frame and touched more memory under a full machine.
+- **Output:** within 2e-6 of `fast_image_resize` (test `matches_fast_image_resize`: noise plus
+  hard edges, up, down, large down, one axis unchanged, odd and 1×1 sizes). A 12-bit code step
+  is about 2.4e-4, so codes can only change at rounding boundaries.
+- **What didn't work** (all measured, all slower):
+  - The first 4-lane attempt: LLVM saw the 4th lane was never stored, dropped it and went back
+    to scalar code. Storing all 4 lanes over the next pixel's red is what keeps it vector.
+  - One pixel at a time was bound by its 7-long FMA chain; 4 pixels per step overlap the chains.
+  - Hand NEON (`vfmaq_n_f32`, 1 or 2 sums per pixel, overlapping or 3-lane stores): 15–30%
+    slower than the auto-vectorised code. It also needs an `unsafe` call into a
+    `#[target_feature(enable = "neon")]` function. Dropped.
+  - Filtering horizontally first is no cheaper for upscales: the vertical pass at the 4096
+    output width costs what the horizontal pass saves.
+- `fast_image_resize` stays for the bilinear 16-bit preview resize.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.2 colour and the MP3 fix:**
-1. **Sound alongside picture:** the sound pass still runs after picture. With MP3 fixed, the
-   whole make is now 21.0 s for a 20.8 s picture pass, so there is under 1% left to win.
-2. **Resize (15% of a frame):** our own separable Lanczos3 in f32 with FMA, checked against
-   `fast_image_resize` output.
-3. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
+**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.2 (colour, resize) and the MP3 fix:**
+1. **Where a 2K frame goes now** (`bench_frontend`, 1 thread, 112.8 ms): encode 89.0 ms (79%),
+   colour 11.0 (10%), resize 8.6 (8%), crop + `to_f32` and place 4.2 (4%). The encoder is the
+   lever again.
+2. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
+3. **Sound alongside picture:** under 1% left to win (the make is 18.7 s for an ~18.5 s
+   picture pass). Not worth it.
 4. R3.3 GPU Tier-1 only on Pro/Max hardware.
 5. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 

@@ -242,7 +242,7 @@ pub fn dcdm_encode_fast(v: f32) -> u16 {
 /// `a·b + c`, fused where that is one instruction. Without hardware FMA, `mul_add` is a slow
 /// library call, so plain arithmetic is used there.
 #[inline(always)]
-fn madd(a: f32, b: f32, c: f32) -> f32 {
+pub(crate) fn madd(a: f32, b: f32, c: f32) -> f32 {
     #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
     {
         a.mul_add(b, c)
