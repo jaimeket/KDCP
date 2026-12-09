@@ -23,6 +23,11 @@ pub struct Mp3Decoder {
     next: Option<Timestamp>,
     pcm: Vec<f32>,
     out: VecDeque<Frame>,
+    /// Frames decoded since the start or the last flush; the first few may lack bit-reservoir
+    /// data, which is expected and not counted as concealment.
+    frames: u64,
+    /// Sample frames put out as silence because they couldn't be decoded.
+    concealed: u64,
 }
 
 impl Mp3Decoder {
@@ -34,6 +39,8 @@ impl Mp3Decoder {
             next: None,
             pcm: vec![0.0; nanomp3::MAX_SAMPLES_PER_FRAME],
             out: VecDeque::new(),
+            frames: 0,
+            concealed: 0,
         })
     }
 
@@ -58,14 +65,20 @@ impl Mp3Decoder {
                     self.emit(planes, info.sample_rate, packet_time);
                 }
                 Ok(_) => {}
-                Err(DecodeError::ReservoirUnavailable(info) | DecodeError::Corrupt(info) | DecodeError::UnsupportedLayer(info)) => {
+                Err(e @ (DecodeError::ReservoirUnavailable(info) | DecodeError::Corrupt(info) | DecodeError::UnsupportedLayer(info))) => {
                     let n = samples_per_frame(info.layer, info.sample_rate);
                     let ch = info.channels.num() as usize;
+                    // A frame's bit reservoir reaches back at most 511 bytes: a few frames after
+                    // a start or a seek. Missing it there is normal (the caller pre-rolls).
+                    if !matches!(e, DecodeError::ReservoirUnavailable(_)) || self.frames >= 4 {
+                        self.concealed += n as u64;
+                    }
                     self.emit(vec![vec![0.0; n]; ch], info.sample_rate, packet_time);
                 }
                 // Junk or tags between frames: skipped, no audio.
                 Err(_) => {}
             }
+            self.frames += 1;
             self.consume(used);
         }
     }
@@ -131,5 +144,10 @@ impl Decoder for Mp3Decoder {
         self.starts.clear();
         self.next = None;
         self.out.clear();
+        self.frames = 0;
+    }
+
+    fn concealed_samples(&self) -> u64 {
+        self.concealed
     }
 }

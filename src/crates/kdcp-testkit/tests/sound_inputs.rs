@@ -47,7 +47,7 @@ const FILES: &[(&str, usize, bool, Status)] = &[
         "gen/sync_51_heaac.m4a",
         6,
         false,
-        Gap("S4: HE-AAC decoded as LC"),
+        Gap("S4: HE-AAC refused until AudioToolbox"),
     ),
     ("gen/sync_51_alac.m4a", 6, false, Gap("S5: no ALAC decoder")),
     ("gen/sync_51.ac3", 6, false, Gap("S6: no raw AC-3 demuxer")),
@@ -125,7 +125,16 @@ fn make_and_read(dir: &Path, file: &Path) -> Result<Vec<Vec<f32>>, String> {
         },
     )
     .map_err(|e| format!("make: {e:#}"))?;
-    for entry in std::fs::read_dir(&made.dir).unwrap() {
+    let planes = read_sound(&made.dir);
+    if planes.is_empty() {
+        return Err("no sound track in the DCP".into());
+    }
+    Ok(planes)
+}
+
+/// The DCP's sound track as planar f32 (empty if it has none).
+fn read_sound(dcp: &Path) -> Vec<Vec<f32>> {
+    for entry in std::fs::read_dir(dcp).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "mxf") {
             continue;
@@ -144,9 +153,9 @@ fn make_and_read(dir: &Path, file: &Path) -> Result<Vec<Vec<f32>>, String> {
                 planes[i % channels].push(v as f32 / 8_388_608.0);
             }
         }
-        return Ok(planes);
+        return planes;
     }
-    Err("no sound track in the DCP".into())
+    Vec::new()
 }
 
 /// Where the beep starts: the first sample past the threshold after `BEEP_AFTER`.
@@ -306,5 +315,187 @@ fn known_gaps_still_fail() {
         fixed.is_empty(),
         "these now pass: mark them Works in FILES:\n{}",
         fixed.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------- S1: no silent sound tracks
+
+fn film_with(path: &Path) -> anyhow::Result<Film> {
+    let mut film = Film::new("Sound Test");
+    film.dcp.content_kind = ContentKind::Test;
+    film.dcp.frame_rate = Some(kdcp_core::FrameRate::FPS_24);
+    film.isdcf.rating = Some("NR".into());
+    let mut c = Content::new(path.to_path_buf());
+    examine_content(&mut c, film.audio.channels)?;
+    film.content.push(c);
+    Ok(film)
+}
+
+fn make(film: &Film, dir: &Path) -> anyhow::Result<kdcp_pipeline::MadeDcp> {
+    make_dcp(
+        film,
+        &MakeOptions {
+            project_dir: Some(dir.join("project")),
+            ..MakeOptions::default()
+        },
+    )
+}
+
+/// A sound file we can't decode fails when it's added, with the reason.
+#[test]
+fn undecodable_sound_files_fail_when_added() {
+    for (name, why) in [
+        ("gen/sync_51_heaac.m4a", "HE-AAC"),
+        ("gen/sync_51_alac.m4a", "alac"),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("SKIPPED: {name}");
+            continue;
+        }
+        let err = film_with(&path).err().map(|e| format!("{e:#}"));
+        eprintln!("{name}: {err:?}");
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains(why)),
+            "{name}: {err:?}"
+        );
+    }
+}
+
+/// A movie whose sound we can't decode is added (its picture is fine), its stream is marked, and
+/// make stops before encoding, unless the sound is turned off.
+#[test]
+fn a_movie_with_undecodable_sound_is_marked_and_make_stops() {
+    let Some(ffmpeg) = require(Tool::Ffmpeg) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("he.mp4");
+    let ok = std::process::Command::new(&ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=1",
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+        ])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac_at",
+            "-profile:a",
+            "4",
+            "-b:a",
+            "64k",
+        ])
+        .arg(&clip)
+        .status()
+        .unwrap()
+        .success();
+    if !ok {
+        eprintln!("SKIPPED: this ffmpeg has no AudioToolbox AAC encoder");
+        return;
+    }
+    let mut film = film_with(&clip).unwrap();
+    let problem = film.content[0].examined.as_ref().unwrap().audio[0]
+        .problem
+        .clone();
+    assert!(
+        problem.as_deref().is_some_and(|p| p.contains("HE-AAC")),
+        "{problem:?}"
+    );
+    let err = make(&film, dir.path()).unwrap_err().to_string();
+    assert!(
+        err.contains("can't be used") && err.contains("HE-AAC"),
+        "{err}"
+    );
+    film.content[0].audio.use_audio = false;
+    make(&film, dir.path()).unwrap();
+}
+
+/// Damaged sound is silence of the right length, so sync holds, and make reports it.
+#[test]
+fn damaged_sound_is_reported_and_keeps_sync() {
+    let src = corpus_dir().join("gen/sync_stereo.mp3");
+    if !src.exists() {
+        eprintln!("SKIPPED: gen/sync_stereo.mp3");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = std::fs::read(&src).unwrap();
+    // About 3% of the file, well after the beep at 2 s.
+    let at = data.len() * 6 / 10;
+    let n = data.len() * 3 / 100;
+    for b in &mut data[at..at + n] {
+        *b ^= 0x5A;
+    }
+    let bad = dir.path().join("damaged.mp3");
+    std::fs::write(&bad, data).unwrap();
+    let film = film_with(&bad).unwrap();
+    let made = make(&film, dir.path()).unwrap();
+    eprintln!(
+        "concealed {:.3} s; warnings {:?}",
+        made.concealed_audio_seconds, made.warnings
+    );
+    assert!(
+        made.concealed_audio_seconds > 0.1,
+        "the damage wasn't counted"
+    );
+    assert!(
+        made.warnings
+            .iter()
+            .any(|w| w.contains("couldn't be decoded")),
+        "{:?}",
+        made.warnings
+    );
+    // Sync: the track is still exactly 10 s long.
+    let planes = read_sound(&made.dir);
+    assert_eq!(planes[0].len(), SECONDS * RATE);
+}
+
+/// A sound file that is all digital silence gets a warning.
+#[test]
+fn silent_sound_gets_a_warning() {
+    let Some(ffmpeg) = require(Tool::Ffmpeg) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("silence.wav");
+    assert!(
+        std::process::Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "1",
+                "-c:a",
+                "pcm_s24le"
+            ])
+            .arg(&wav)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let made = make(&film_with(&wav).unwrap(), dir.path()).unwrap();
+    assert!(
+        made.warnings.iter().any(|w| w.contains("digital silence")),
+        "{:?}",
+        made.warnings
     );
 }

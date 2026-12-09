@@ -18,6 +18,30 @@ impl AudioTimeline {
         self.end = None;
     }
 
+    /// The longest gap in the timestamps filled with silence; a longer jump is a discontinuity
+    /// (a timestamp reset, a concatenated file), not missing audio.
+    const MAX_GAP_SECONDS: f64 = 10.0;
+
+    /// Sample frames missing between the previous frame's end and `a`'s start: a gap in the
+    /// timestamps, as left by damaged or dropped packets. Jitter within 1.5 container ticks (or
+    /// 2 ms) is not a gap.
+    pub(crate) fn gap_before(&self, a: &ketkino_core::AudioFrame) -> usize {
+        let (Some(pts), Some((end, rate))) = (a.pts, self.end) else { return 0 };
+        if rate != a.sample_rate as f64 {
+            return 0;
+        }
+        let gap = pts.seconds() - end;
+        if gap <= (pts.time_base.as_f64() * 1.5).max(0.002) || gap > Self::MAX_GAP_SECONDS {
+            return 0;
+        }
+        (gap * rate).round() as usize
+    }
+
+    /// Where the previous frame ended, in seconds.
+    pub(crate) fn end_seconds(&self) -> Option<f64> {
+        self.end.map(|e| e.0)
+    }
+
     /// Audio frames carry the container's timestamps, which can be coarser than a sample (Matroska
     /// counts in milliseconds). Consecutive frames are made contiguous when their timestamps agree
     /// within a tick, then anything before time zero (encoder delay) is cut, and anything past the
@@ -58,12 +82,25 @@ impl AudioTimeline {
     }
 }
 
+/// Whether lenient reading must still fail on `e`: an unsupported audio stream (a codec or
+/// profile the decoder lacks) is never skipped over, or it would play as silence. Once the stream
+/// has decoded (`last_samples > 0`), "unsupported" is damaged data that happens to parse as a
+/// feature the decoder lacks, and is concealed like any other damage. Video keeps the old
+/// behaviour (any rejected packet is skipped).
+fn fatal(e: &Error, lane: &Lane) -> bool {
+    lane.info.kind == StreamKind::Audio && matches!(e, Error::Unsupported(_)) && lane.last_samples == 0
+}
+
 struct Lane {
     info: StreamInfo,
     dec: Box<dyn Decoder>,
     queue: VecDeque<Frame>,
     drained: bool,
     timeline: AudioTimeline,
+    /// Audio sample frames put out as silence for packets the decoder rejected (lenient mode).
+    concealed: u64,
+    /// Samples in the last audio frame: the length of a rejected packet with no duration.
+    last_samples: usize,
 }
 
 pub struct MediaReader {
@@ -81,7 +118,7 @@ impl MediaReader {
         for &s in streams {
             let info = demux.info().streams.get(s).cloned().ok_or_else(|| Error::invalid("no such stream"))?;
             let dec = open_decoder_opts(&info, opts)?;
-            lanes.push(Lane { info, dec, queue: VecDeque::new(), drained: false, timeline: AudioTimeline::default() });
+            lanes.push(Lane { info, dec, queue: VecDeque::new(), drained: false, timeline: AudioTimeline::default(), concealed: 0, last_samples: 0 });
         }
         demux.select(streams);
         Ok(MediaReader { demux, lanes, eof: false, lenient: false })
@@ -97,6 +134,12 @@ impl MediaReader {
 
     pub fn stream(&self, stream: usize) -> Result<&StreamInfo> {
         Ok(&self.lanes[self.lane(stream)?].info)
+    }
+
+    /// Audio sample frames of `stream` replaced by silence so far: frames its decoder couldn't
+    /// decode, plus packets it rejected in lenient mode.
+    pub fn concealed_samples(&self, stream: usize) -> u64 {
+        self.lane(stream).map_or(0, |l| self.lanes[l].concealed + self.lanes[l].dec.concealed_samples())
     }
 
     /// Which decoder implementation runs `stream`.
@@ -124,17 +167,50 @@ impl MediaReader {
         loop {
             match lane.dec.receive() {
                 Ok(Some(f)) => {
+                    if let Frame::Audio(a) = &f {
+                        lane.last_samples = a.samples;
+                        // A jump in the timestamps is audio that never arrived: fill it.
+                        let gap = lane.timeline.gap_before(a);
+                        if gap > 0 {
+                            let mut s = ketkino_core::AudioFrame::silence(a.format, a.layout.clone(), a.sample_rate, gap);
+                            let tb = a.pts.map(|p| p.time_base).unwrap_or(ketkino_core::Rational::new(1, a.sample_rate as i64));
+                            s.pts = lane.timeline.end_seconds().map(|e| Timestamp::new((e / tb.as_f64()).round() as i64, tb));
+                            lane.concealed += gap as u64;
+                            if let Some(s) = lane.timeline.tidy(Frame::Audio(s), lane.info.duration) {
+                                lane.queue.push_back(s);
+                            }
+                        }
+                    }
                     if let Some(f) = lane.timeline.tidy(f, lane.info.duration) {
                         lane.queue.push_back(f);
                     }
                 }
                 Ok(None) => return Ok(()),
-                Err(e) if self.lenient => {
+                Err(e) if self.lenient && !fatal(&e, lane) => {
                     log::debug!("skipping a frame the decoder failed on: {e}");
                     return Ok(());
                 }
                 Err(e) => return Err(e),
             }
+        }
+    }
+
+    /// Puts out silence for an audio packet the decoder rejected, as long as the packet (its
+    /// duration, else the last frame's length), so audio read without timestamps stays in sync.
+    fn conceal(&mut self, l: usize, p: &ketkino_core::Packet) {
+        let lane = &mut self.lanes[l];
+        let Some(a) = lane.info.audio.as_ref().filter(|a| a.sample_rate > 0 && a.channels > 0) else { return };
+        let rate = a.sample_rate;
+        let n = p.duration.map(|d| (d.seconds() * rate as f64).round() as usize).filter(|&n| n > 0).unwrap_or(lane.last_samples);
+        if n == 0 {
+            return;
+        }
+        let pts = p.pts.or(p.dts).map(|t| Timestamp::new(t.value, lane.info.time_base));
+        let planes = vec![vec![0f32; n]; a.channels as usize];
+        let f = Frame::Audio(ketkino_core::AudioFrame::from_planar_f32(&planes, rate, pts));
+        lane.concealed += n as u64;
+        if let Some(f) = lane.timeline.tidy(f, lane.info.duration) {
+            lane.queue.push_back(f);
         }
     }
 
@@ -145,7 +221,7 @@ impl MediaReader {
                 if !self.lanes[l].drained {
                     let r = self.lanes[l].dec.send(None);
                     if let Err(e) = r
-                        && !self.lenient
+                        && (!self.lenient || fatal(&e, &self.lanes[l]))
                     {
                         return Err(e);
                     }
@@ -160,7 +236,10 @@ impl MediaReader {
                 if let Some(l) = self.lanes.iter().position(|l| l.info.index == p.stream) {
                     match self.lanes[l].dec.send(Some(&p)) {
                         Ok(()) => {}
-                        Err(e) if self.lenient => log::debug!("skipping a packet the decoder rejected: {e}"),
+                        Err(e) if self.lenient && !fatal(&e, &self.lanes[l]) => {
+                            log::debug!("skipping a packet the decoder rejected: {e}");
+                            self.conceal(l, &p);
+                        }
                         Err(e) => return Err(e),
                     }
                     self.collect(l)?;

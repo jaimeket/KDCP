@@ -36,6 +36,19 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
         }
         if let Some(ex) = &c.examined
             && let Some(a) = ex.audio.get(c.audio.stream)
+            && c.audio.use_audio
+            && let Some(p) = &a.problem
+        {
+            out.push((
+                Level::Warning,
+                format!(
+                    "{name}: its sound can't be used ({p}). Make DCP will stop; turn off \
+                     \"Use audio\", choose another stream, or convert the file."
+                ),
+            ));
+        }
+        if let Some(ex) = &c.examined
+            && let Some(a) = ex.audio.get(c.audio.stream)
             && c.has_audio()
             && a.channels as usize > film.audio.channels as usize
         {

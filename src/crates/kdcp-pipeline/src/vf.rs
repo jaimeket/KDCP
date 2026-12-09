@@ -107,6 +107,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     } else {
         (None, None)
     };
+    crate::audio::check_audio_streams(&film)?;
     let sound = if new_audio {
         Some(write_sound(
             &film,
@@ -120,6 +121,11 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     } else {
         None
     };
+    let (warnings, concealed_audio_seconds) = match &sound {
+        Some((_, stats)) => crate::audio::sound_warnings(&film, stats)?,
+        None => (Vec::new(), 0.0),
+    };
+    let sound = sound.map(|(reels, _)| reels);
     let text = crate::text::write_tracks(
         &film,
         &texts,
@@ -255,5 +261,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         elapsed: start.elapsed(),
         // A VF alone is incomplete by design; verify it together with its OV (Player).
         report: None,
+        warnings,
+        concealed_audio_seconds,
     })
 }

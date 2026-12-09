@@ -115,6 +115,12 @@ pub trait MediaSource: Send {
     /// The next block of audio, or `None` at the end.
     fn next_audio(&mut self) -> Result<Option<AudioBlock>>;
 
+    /// Audio samples (per channel, at the source rate) put out as silence so far because they
+    /// couldn't be decoded (damaged data). Sound passes warn when this is large.
+    fn concealed_audio_samples(&self) -> u64 {
+        0
+    }
+
     /// Decodes the next video frame without converting it; false at the end. Cheaper than
     /// [`next_video`](Self::next_video) for frames that will not be looked at.
     fn skip_video(&mut self) -> Result<bool> {

@@ -1026,11 +1026,21 @@ Tasks, in order:
       reason")`. `known_gaps_still_fail` makes a fix update the table. `survey` (ignored)
       prints everything. Baseline: 17 of 50 decode, and 5 of 9 sync files make correct DCPs.
       The new gaps it found are listed under each task below.
-- [ ] **S1. No silent sound tracks.** This is the MP3 lesson (§14, 2026-12-09). An unsupported
-      codec or profile is an error at `add` time and in the Editor's content list (for example
-      "Audio: HE-AAC v2, not supported"), not a silent track later. Frames replaced by silence
-      after a decode error are counted. `make` prints the count, and `kdcp qc` reports it.
-      Over 1% of the track is a warning; a whole silent track is an error.
+- [x] **S1. No silent sound tracks** (done 2026-12-10, see §14). Examine decodes the first frame
+      of every audio stream and stores `ExaminedAudio::problem`. A sound-only file that can't be
+      decoded fails at `add`. A movie is added with the problem shown: the `add` warning names the
+      `kdcp set` keys, and the Editor shows it in the list ("sound not supported"), the Audio
+      tab and the hints. `make` (and VF) stops before encoding while that stream is used.
+      Ketkino: AAC refuses HE-AAC (explicit, or implicit at the first packet). In lenient
+      reading, an unsupported audio stream fails until it has decoded; after that it counts as
+      damage. Rejected audio packets and timestamp gaps (≤ 10 s) become silence of their
+      length, so sync holds. The raw MP3 demuxer keeps the place of frames lost to damage.
+      Decoders count concealed samples (`Decoder::concealed_samples`, readers,
+      `MediaSource::concealed_audio_samples`). `make` reports the seconds concealed
+      (`MadeDcp::concealed_audio_seconds`), warns above 1% (`MadeDcp::warnings`, printed by the
+      CLI and the engine's job summary), fails when a source's sound is entirely concealed, and
+      warns on digital silence. `kdcp qc` reads finished DCPs, so it can't see this; the make
+      report is where it shows.
 - [ ] **S2. PCM, WAV and AIFF hardening:** the corpus rows above. Found in S0: **an RF64 file
       isn't sniffed** (the WAV demuxer reads RF64; `probe.rs` doesn't know the header). Read the channel mask and map
       it to the DCP layout. A 64-bit float WAV and a > 4 GB RF64 are read correctly. Use the BWF
@@ -1734,3 +1744,13 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   HE-AAC silently wrong (962 samples early, 3 dB SNR), AAC 7.1, raw ADTS, ALAC, CAF, raw AC-3 and
   E-AC-3, E-AC-3 decode, RF64 sniffing, MP3 with an ID3 cover (no audio); ALAC fails at make,
   not at add (S1). `cargo fmt` also reformatted `kdcp-image/src/resize.rs` (left from R3.2).
+- 2026-12-10 — **Phase 11 S1: no silent sound tracks.** See the S1 entry in §8 for the design.
+  Tests: `ketkino-codec/tests/sound_inputs.rs::damaged_audio_is_concealed_and_counted` (3000
+  damaged bytes: AAC 144000 = 144000 samples with 8192 concealed; MP3 132300 = 132300 with 6912;
+  the MP3 lost 6 frames without a trace before) and `kdcp-testkit/tests/sound_inputs.rs`
+  (HE-AAC and ALAC sound files fail at add; a movie with HE-AAC sound is marked, make stops,
+  and makes with `use_audio` off; 3% damage in an MP3 gives 0.31 s concealed, a warning and an
+  exact 10 s track; a silent WAV gets a warning). Known probe differences (HE-AAC rate, E-AC-3
+  in TS, the MP3 cover stream) are pending, with their tasks, in `probe_oracle.rs`. fmt and
+  clippy `-D warnings` clean in both workspaces. Ketkino `cargo test --workspace` and KDCP
+  project/media/pipeline/engine/editor plus testkit media/pipeline/playback tests pass.

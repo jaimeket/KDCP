@@ -56,11 +56,11 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/aac_44k.m4a", Bar::Lossy { edge: 0 }, Works),
     ("gen/aac_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
     ("gen/sync_51_aac.m4a", Bar::Lossy { edge: 0 }, Works),
-    ("gen/heaac_v1_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
-    ("gen/heaac_v2_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC v2 decoded as LC: 24 kHz mono core, no error")),
-    ("gen/heaac_v1_51.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
+    ("gen/heaac_v1_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
+    ("gen/heaac_v2_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC v2 refused (Unsupported) until AudioToolbox")),
+    ("gen/heaac_v1_51.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
     ("gen/heaac_v1_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
-    ("gen/sync_51_heaac.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
+    ("gen/sync_51_heaac.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
     // ALAC (S5)
     ("gen/alac_stereo16.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
     ("gen/alac_51_24.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
@@ -226,4 +226,45 @@ fn known_gaps_still_fail() {
         }
     }
     assert!(fixed.is_empty(), "these now pass: mark them Works in FILES:\n{}", fixed.join("\n"));
+}
+
+/// Reads all of `data`'s first audio stream leniently (as KDCP does): sample frames and the
+/// number concealed.
+fn read_lenient(data: Vec<u8>) -> (u64, u64) {
+    let demux = ketkino_format::open(Arc::new(ketkino_core::MemorySource(data))).unwrap();
+    let a = demux.info().streams.iter().position(|s| s.kind == StreamKind::Audio).unwrap();
+    let mut r = ketkino_codec::MediaReader::new(demux, &[a], ketkino_codec::DecoderOptions { hw: HwPolicy::Auto, gpu_surfaces: false }).unwrap();
+    r.lenient = true;
+    let mut samples = 0u64;
+    while let Some(f) = r.next_frame(a).unwrap() {
+        if let Frame::Audio(f) = f {
+            samples += f.samples as u64;
+        }
+    }
+    (samples, r.concealed_samples(a))
+}
+
+/// Phase 11 S1: damaged audio comes out as silence of the right length (so sound read without
+/// timestamps keeps its sync) and is counted, so callers can warn.
+#[test]
+fn damaged_audio_is_concealed_and_counted() {
+    for name in ["gen/aac_stereo.m4a", "gen/mp3_stereo.mp3"] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("SKIPPED: {name} not in the corpus");
+            continue;
+        }
+        let good = std::fs::read(&path).unwrap();
+        let (clean, none) = read_lenient(good.clone());
+        assert_eq!(none, 0, "{name}: nothing to conceal in the clean file");
+        let mut bad = good;
+        let mid = bad.len() / 2;
+        for b in &mut bad[mid..mid + 3000] {
+            *b ^= 0x5A;
+        }
+        let (samples, concealed) = read_lenient(bad);
+        eprintln!("{name}: {clean} samples clean, {samples} damaged, {concealed} concealed");
+        assert!(concealed > 0, "{name}: the damage wasn't counted");
+        assert!(samples.abs_diff(clean) <= 1152, "{name}: {samples} samples vs {clean} clean: sync lost");
+    }
 }

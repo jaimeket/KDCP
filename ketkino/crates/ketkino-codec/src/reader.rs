@@ -38,6 +38,11 @@ impl StreamReader {
         Ok(StreamReader { reader, stream: info, ready: VecDeque::new(), last_seek_discarded: 0 })
     }
 
+    /// Audio sample frames replaced by silence so far (see [`MediaReader::concealed_samples`]).
+    pub fn concealed_samples(&self) -> u64 {
+        self.reader.concealed_samples(self.stream.index)
+    }
+
     /// Which decoder implementation is running.
     pub fn decoder_name(&self) -> &'static str {
         self.reader.decoder_name(self.stream.index)

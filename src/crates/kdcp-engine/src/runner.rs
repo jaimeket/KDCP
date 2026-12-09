@@ -68,6 +68,9 @@ impl PipelineRunner {
             made.picture_mean_mbps,
             made.picture_peak_mbps
         );
+        for w in &made.warnings {
+            summary.push_str(&format!("; warning: {w}"));
+        }
         if let Some(r) = &made.report {
             let errors = r.errors().count();
             if errors > 0 {

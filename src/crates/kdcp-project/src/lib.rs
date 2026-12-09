@@ -579,6 +579,10 @@ pub struct ExaminedAudio {
     /// Integrated loudness (LUFS) if measured.
     pub lufs: Option<f64>,
     pub peak_dbfs: Option<f64>,
+    /// Why this stream can't be used (a codec or profile we can't decode yet), found by
+    /// decoding its first frame when the content is examined. `None` when it decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// The content's Video tab.

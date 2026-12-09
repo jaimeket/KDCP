@@ -22,6 +22,18 @@ pub(crate) struct SoundReel {
     pub file_name: String,
 }
 
+/// What the sound pass saw of one piece's audio.
+pub(crate) struct SoundStats {
+    /// Index into `film.content`.
+    pub content: usize,
+    /// Seconds of source audio decoded, and how many of them were put out as silence because
+    /// they couldn't be decoded (damaged data).
+    pub decoded_seconds: f64,
+    pub concealed_seconds: f64,
+    /// Whether any sample was not zero.
+    pub audible: bool,
+}
+
 /// The MCA labelling for the film's channel count (5.1 for up to 8 channels, else 7.1DS).
 pub(crate) fn mca_for(film: &Film) -> Mca {
     let n = film.audio.channels as usize;
@@ -33,6 +45,71 @@ pub(crate) fn mca_for(film: &Film) -> Mca {
     Mca::standard(field, n, &film.audio.language)
 }
 
+/// Fails when content whose audio is used has a stream we can't decode (found at examine), so a
+/// make never ends with a silent or missing sound track.
+pub(crate) fn check_audio_streams(film: &Film) -> anyhow::Result<()> {
+    for c in film.content.iter().filter(|c| c.audio.use_audio) {
+        let Some(ex) = &c.examined else { continue };
+        if let Some(p) = ex
+            .audio
+            .get(c.audio.stream)
+            .and_then(|a| a.problem.as_ref())
+        {
+            anyhow::bail!(
+                "{}: audio stream {} can't be used: {p}. Turn off its audio, choose another \
+                 stream, or convert the file",
+                c.path.display(),
+                c.audio.stream + 1
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Damaged audio: below this share concealed (put out as silence) the make just reports it.
+const CONCEALED_WARN_FRACTION: f64 = 0.01;
+
+/// Warnings (and the error for a source whose sound is all lost) from the sound pass, and the
+/// total seconds concealed.
+pub(crate) fn sound_warnings(
+    film: &Film,
+    stats: &[SoundStats],
+) -> anyhow::Result<(Vec<String>, f64)> {
+    let mut by_content: Vec<(usize, f64, f64, bool)> = Vec::new();
+    for s in stats {
+        match by_content.iter_mut().find(|e| e.0 == s.content) {
+            Some(e) => {
+                e.1 += s.decoded_seconds;
+                e.2 += s.concealed_seconds;
+                e.3 |= s.audible;
+            }
+            None => by_content.push((s.content, s.decoded_seconds, s.concealed_seconds, s.audible)),
+        }
+    }
+    let mut warnings = Vec::new();
+    let mut total = 0.0;
+    for (content, decoded, concealed, audible) in by_content {
+        let path = film.content[content].path.display();
+        total += concealed;
+        if decoded > 0.0 && concealed >= decoded - 1e-3 {
+            anyhow::bail!(
+                "{path}: none of its sound could be decoded (the data is damaged); the sound \
+                 track would be silent"
+            );
+        }
+        if concealed > decoded * CONCEALED_WARN_FRACTION {
+            warnings.push(format!(
+                "{path}: {concealed:.1} s of its sound ({:.1}%) couldn't be decoded (damaged \
+                 data) and is silent in the DCP",
+                100.0 * concealed / decoded
+            ));
+        } else if !audible && decoded > 0.0 {
+            warnings.push(format!("{path}: its sound is digital silence"));
+        }
+    }
+    Ok((warnings, total))
+}
+
 pub(crate) fn write_sound(
     film: &Film,
     playlist: &Playlist,
@@ -41,7 +118,7 @@ pub(crate) fn write_sound(
     key: Option<ContentKey>,
     cancel: &CancelToken,
     progress: &dyn Fn(Progress),
-) -> anyhow::Result<Vec<SoundReel>> {
+) -> anyhow::Result<(Vec<SoundReel>, Vec<SoundStats>)> {
     let fps = playlist.frame_rate;
     let rate = film.audio.sample_rate;
     let spf = fps
@@ -57,6 +134,7 @@ pub(crate) fn write_sound(
     let layout_51 = !interop && !film.dcp.compat.wild_audio;
     let mut streams: HashMap<usize, AudioStream> = HashMap::new();
     let mut out = Vec::new();
+    let mut stats = Vec::new();
     for reel in reels {
         let id = Uuid::new_v4();
         let file_name = format!("pcm_{id}.mxf");
@@ -92,8 +170,10 @@ pub(crate) fn write_sound(
                     }
                 };
                 stream.mix_into(&mut block)?;
-                if f + 1 == p.end() {
-                    streams.remove(&pi);
+                if f + 1 == p.end()
+                    && let Some(s) = streams.remove(&pi)
+                {
+                    stats.push(s.stats());
                 }
             }
             w.write_frame(&pack_24le(&block))?;
@@ -109,7 +189,8 @@ pub(crate) fn write_sound(
         w.finish()?;
         out.push(SoundReel { id, file_name });
     }
-    Ok(out)
+    stats.extend(streams.into_values().map(|s| s.stats()));
+    Ok((out, stats))
 }
 
 /// One piece's audio, delivered as DCP-rate samples in the DCP channel layout.
@@ -125,6 +206,11 @@ struct AudioStream {
     /// Output samples still to drop (negative delay).
     skip: usize,
     eof: bool,
+    content: usize,
+    in_rate: u32,
+    /// Source samples (per channel) decoded so far.
+    decoded: u64,
+    audible: bool,
 }
 
 impl AudioStream {
@@ -179,7 +265,21 @@ impl AudioStream {
             pending,
             skip: if delay < 0 { (-delay) as usize } else { 0 },
             eof: false,
+            content: piece.content,
+            in_rate: a.sample_rate,
+            decoded: 0,
+            audible: false,
         })
+    }
+
+    fn stats(&self) -> SoundStats {
+        let rate = self.in_rate.max(1) as f64;
+        SoundStats {
+            content: self.content,
+            decoded_seconds: self.decoded as f64 / rate,
+            concealed_seconds: self.src.concealed_audio_samples() as f64 / rate,
+            audible: self.audible,
+        }
     }
 
     /// Adds the next `block.len() / out_channels` samples into `block` (silence after the end).
@@ -187,6 +287,8 @@ impl AudioStream {
         while self.pending.len() < block.len() && !self.eof {
             let resampled = match self.src.next_audio()? {
                 Some(b) if b.channels as usize == self.in_channels => {
+                    self.decoded += (b.samples.len() / self.in_channels.max(1)) as u64;
+                    self.audible |= b.samples.iter().any(|&s| s != 0.0);
                     self.resampler.push(&b.samples)?
                 }
                 Some(b) => {

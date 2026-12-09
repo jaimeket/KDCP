@@ -88,7 +88,31 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
         },
     )
     .with_context(|| format!("{}", path.display()))?;
-    Ok(from_info(src.info(), ContentType::Movie))
+    let mut ex = from_info(src.info(), ContentType::Movie);
+    drop(src);
+    // Decode the first frame of every audio stream, so a codec or profile we can't decode is
+    // found now, not as a failed (or silent) sound track at the end of a long make.
+    for (n, a) in ex.audio.iter_mut().enumerate() {
+        let sel = StreamSelection {
+            video: false,
+            audio: Some(n),
+        };
+        if let Err(e) = kdcp_media::open_movie(path, sel) {
+            a.problem = Some(match e {
+                kdcp_media::Error::Open { message, .. } => message,
+                e => e.to_string(),
+            });
+        }
+    }
+    // A sound file whose sound can't be decoded is no use at all.
+    if ex.video.is_none()
+        && !ex.audio.is_empty()
+        && let Some(p) = ex.audio.iter().find_map(|a| a.problem.as_ref())
+        && ex.audio.iter().all(|a| a.problem.is_some())
+    {
+        anyhow::bail!("{}: can't decode its sound: {p}", path.display());
+    }
+    Ok(ex)
 }
 
 /// Examines `content.path` and stores the result (and the defaults that follow, like the
@@ -141,6 +165,7 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
                 layout: a.layout.clone(),
                 lufs: None,
                 peak_dbfs: None,
+                problem: None,
             })
             .collect(),
         j2k: false,

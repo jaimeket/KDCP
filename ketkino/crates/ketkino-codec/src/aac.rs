@@ -7,6 +7,11 @@ use std::collections::VecDeque;
 
 /// AAC-LC. Raw access units (MP4, MKV) use the stream's AudioSpecificConfig; ADTS packets
 /// (transport streams) configure the decoder from their own headers.
+///
+/// HE-AAC (SBR, and PS for v2) is refused with `Unsupported`: decoding only its AAC-LC core gives
+/// half the sample rate and no treble (v2: mono), at the wrong time, and looks like success.
+/// Explicit signalling is refused when the decoder opens, implicit SBR at the first packet that
+/// carries it. (KDCP plan.md Phase 11: HE-AAC goes to AudioToolbox, S4.)
 pub struct AacDecoder {
     dec: Option<fc::Decoder>,
     asc: Vec<u8>,
@@ -15,12 +20,27 @@ pub struct AacDecoder {
 }
 
 fn err(e: fc::Error) -> Error {
-    Error::Invalid(e.to_string())
+    match e {
+        fc::Error::Unsupported(what) => Error::Unsupported(format!("AAC: {what}")),
+        e => Error::Invalid(e.to_string()),
+    }
+}
+
+/// `Unsupported` for HE-AAC, which this decoder would only half decode.
+fn refuse_he(dec: &fc::Decoder, ps: bool) -> Result<()> {
+    if dec.sbr() {
+        let what = if ps { "HE-AAC v2 (SBR + PS)" } else { "HE-AAC (SBR)" };
+        return Err(Error::Unsupported(format!("{what} audio isn't supported yet")));
+    }
+    Ok(())
 }
 
 impl AacDecoder {
     pub fn new(s: &StreamInfo) -> Result<Self> {
         let dec = (!s.extradata.is_empty()).then(|| fc::Decoder::new(&s.extradata).map_err(err)).transpose()?;
+        if let Some(d) = &dec {
+            refuse_he(d, d.config().ps)?;
+        }
         Ok(AacDecoder { dec, asc: s.extradata.clone(), time_base: s.time_base, out: VecDeque::new() })
     }
 
@@ -45,6 +65,9 @@ impl Decoder for AacDecoder {
                     self.dec = Some(fc::Decoder::from_adts(h).map_err(err)?);
                 }
                 let planes = self.dec.as_mut().map(|d| d.decode(payload)).transpose().map_err(err)?.unwrap_or_default();
+                if let Some(d) = &self.dec {
+                    refuse_he(d, d.config().ps)?;
+                }
                 let rate = self.dec.as_ref().map_or(48000, |d| d.sample_rate()) as i64;
                 let t = pts.map(|t| {
                     // 90 kHz packet time plus the frames already decoded from this packet.
@@ -54,7 +77,9 @@ impl Decoder for AacDecoder {
             }
             return Ok(());
         }
-        let planes = self.dec.as_mut().ok_or_else(|| Error::invalid("AAC decoder not configured"))?.decode(&p.data).map_err(err)?;
+        let dec = self.dec.as_mut().ok_or_else(|| Error::invalid("AAC decoder not configured"))?;
+        let planes = dec.decode(&p.data).map_err(err)?;
+        refuse_he(dec, dec.config().ps)?;
         self.push(planes, pts);
         Ok(())
     }

@@ -403,6 +403,10 @@ impl MediaSource for KetkinoSource {
         }
     }
 
+    fn concealed_audio_samples(&self) -> u64 {
+        self.audio.map_or(0, |s| self.reader.concealed_samples(s))
+    }
+
     fn next_audio(&mut self) -> Result<Option<AudioBlock>> {
         let Some(stream) = self.audio else {
             return Ok(None);

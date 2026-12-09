@@ -57,6 +57,12 @@ pub trait Decoder: Send {
 
     /// Drops pending frames and decoding state. Call after a seek.
     fn flush(&mut self);
+
+    /// Audio sample frames (per channel) this decoder has put out as silence because it couldn't
+    /// decode them (corrupt data), since it was created. Callers warn when this is large.
+    fn concealed_samples(&self) -> u64 {
+        0
+    }
 }
 
 /// Whether to use the hardware decoder when there is one.

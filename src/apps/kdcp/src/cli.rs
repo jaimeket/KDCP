@@ -47,10 +47,25 @@ pub fn add(project: &Path, media: &[PathBuf]) -> anyhow::Result<()> {
         kdcp_pipeline::examine::examine_content(&mut c, film.audio.channels)?;
         film.content.push(c);
         // Described after adding: the first video content can decide the DCP frame rate.
-        println!(
-            "added {}",
-            describe(film.content.last().expect("just added"), &film)
-        );
+        let n = film.content.len() - 1;
+        let c = &film.content[n];
+        println!("added {}", describe(c, &film));
+        for (i, a) in c.examined.iter().flat_map(|e| e.audio.iter()).enumerate() {
+            if let Some(p) = &a.problem {
+                println!(
+                    "  warning: audio stream {} can't be decoded: {p}{}",
+                    i + 1,
+                    if i == c.audio.stream && c.audio.use_audio {
+                        format!(
+                            " (make will stop: `kdcp set` content.{n}.audio.use_audio=false, or \
+                             choose another stream with content.{n}.audio.stream)"
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
     }
     film.save(project)?;
     let p = Playlist::new(&film);
@@ -224,6 +239,15 @@ pub fn make(
             "  picture: mean {:.1}, peak {:.1} Mbit/s",
             made.picture_mean_mbps, made.picture_peak_mbps
         );
+    }
+    if made.concealed_audio_seconds > 0.0 {
+        println!(
+            "  sound: {:.2} s couldn't be decoded (damaged data) and is silent",
+            made.concealed_audio_seconds
+        );
+    }
+    for w in &made.warnings {
+        println!("  warning: {w}");
     }
     if let Some(r) = &made.report {
         print_findings(r);

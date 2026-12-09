@@ -315,6 +315,7 @@ mod tests {
                     layout: "stereo".into(),
                     lufs: None,
                     peak_dbfs: None,
+                    problem: None,
                 }],
                 ..Examined::default()
             },

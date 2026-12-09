@@ -109,9 +109,21 @@ pub fn list(
                     Some(ContentType::Still) => "still",
                     Some(ContentType::Subtitles) => "subtitles",
                 };
+                // Sound we can't decode is shown in the list, not only at Make DCP.
+                let bad_audio = c.audio.use_audio
+                    && c.examined.as_ref().is_some_and(|e| {
+                        e.audio
+                            .get(c.audio.stream)
+                            .is_some_and(|a| a.problem.is_some())
+                    });
+                let kind = if bad_audio {
+                    format!("{kind} · sound not supported")
+                } else {
+                    kind.to_string()
+                };
                 let text = RichText::new(format!("{name}   "))
-                    .color(t.text)
-                    .append_kind(kind, t);
+                    .color(if bad_audio { t.warning } else { t.text })
+                    .append_kind(&kind, t);
                 if ui.selectable_label(*selected == Some(i), text).clicked() {
                     *selected = Some(i);
                 }
@@ -358,6 +370,13 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
         .small()
         .color(t.text_faint),
     );
+    if let Some(p) = &s.problem {
+        ui.label(
+            RichText::new(format!("Can't be decoded: {p}"))
+                .small()
+                .color(t.warning),
+        );
+    }
     row(ui, t, "Gain", |ui| {
         let mut g = c.audio.gain_db as f64;
         if hot_number(ui, t, &mut g, -60.0..=24.0, 0.1, 1, " dB").changed() {

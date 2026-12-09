@@ -83,6 +83,9 @@ impl Mp3Demuxer {
         let mut frames = Vec::new();
         let (mut at, mut first_header, mut samples_done) = (0usize, None::<(u8, u32, u16, u8)>, 0u64);
         let mut xing: Option<(usize, usize)> = None;
+        // Where the last audio frame ended: damaged bytes between two frames stand for the frames
+        // they destroyed, so the timeline keeps their place (and a reader can fill it).
+        let mut last_end: Option<usize> = None;
         while at + 4 <= data.len() {
             let Some(h) = parse_header(&data[at..]) else {
                 at += 1;
@@ -118,6 +121,14 @@ impl Mp3Demuxer {
                 at += 1;
                 continue;
             }
+            if let Some(e) = last_end
+                && at > e
+                && h.len > 0
+            {
+                let lost = ((at - e) as f64 / h.len as f64).round() as u64;
+                samples_done += lost * h.samples as u64;
+            }
+            last_end = Some(end);
             let size = h.len.min((data.len() - at) as u32);
             frames.push((start + at as u64, size, samples_done));
             samples_done += h.samples as u64;

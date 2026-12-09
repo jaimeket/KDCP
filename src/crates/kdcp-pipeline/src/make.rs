@@ -74,6 +74,10 @@ pub struct MadeDcp {
     pub picture_peak_mbps: f64,
     pub elapsed: Duration,
     pub report: Option<kdcp_dcp::verify::Report>,
+    /// Problems worth showing the user that didn't stop the make (damaged or silent sound).
+    pub warnings: Vec<String>,
+    /// Seconds of source sound that couldn't be decoded and are silent in the DCP.
+    pub concealed_audio_seconds: f64,
 }
 
 pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
@@ -89,6 +93,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     if let Some(c) = film.content.iter().find(|c| c.examined.is_none()) {
         bail!("{} has not been examined", c.path.display());
     }
+    crate::audio::check_audio_streams(film)?;
     let max_bandwidth = film.dcp.max_bandwidth_mbps();
     if film.dcp.bandwidth_mbps == 0 || film.dcp.bandwidth_mbps > max_bandwidth {
         bail!(
@@ -236,7 +241,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     };
 
     // 5. Sound.
-    let sound = write_sound(
+    let (sound, sound_stats) = write_sound(
         pfilm,
         &playlist,
         &reels,
@@ -245,6 +250,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         &opts.cancel,
         progress,
     )?;
+    let (warnings, concealed_audio_seconds) = crate::audio::sound_warnings(pfilm, &sound_stats)?;
 
     let text = crate::text::write_tracks(
         pfilm,
@@ -442,6 +448,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         copied: video.copied,
         elapsed: start.elapsed(),
         report,
+        warnings,
+        concealed_audio_seconds,
     })
 }
 
