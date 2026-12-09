@@ -4,7 +4,13 @@
 //! cargo run --release -p kdcp-testkit --example bench_encoders -- \
 //!     --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov \
 //!     [--frames 48] [--res 2k|4k] [--container scope|flat] [--mbps 150] [--encoders openjpeg]
+//!     [--spots 0.15,0.45,0.75] [--in-order] [--quality maximum|standard|high]
 //! ```
+//!
+//! `--spots` sets where the runs of consecutive frames start (fractions of the duration);
+//! `--spots 0.3 --frames 192 --in-order` gives one long stretch with scene cuts, scheduled like
+//! the real pipeline (workers take the next frame in order, so neighbouring frames are in
+//! flight together). Without `--in-order` each run is a plain `par_iter`.
 //!
 //! Decodes frames from three points in the film once, converts them to 12-bit X'Y'Z' exactly
 //! as the pipeline will (crop → fit → resize → place → colour), then for each encoder:
@@ -34,6 +40,9 @@ struct Args {
     encoders: Vec<String>,
     /// Repeat the timed encode this many times (for profiling with `sample`/Instruments).
     repeat: usize,
+    spots: Vec<f64>,
+    in_order: bool,
+    quality: kdcp_j2k::Quality,
 }
 
 fn args() -> Args {
@@ -45,6 +54,9 @@ fn args() -> Args {
         mbps: 150,
         encoders: vec!["openjpeg".into()],
         repeat: 1,
+        spots: vec![0.15, 0.45, 0.75],
+        in_order: false,
+        quality: kdcp_j2k::Quality::Maximum,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -57,6 +69,16 @@ fn args() -> Args {
             "--mbps" => a.mbps = v().parse().expect("mbps"),
             "--encoders" => a.encoders = v().split(',').map(str::to_string).collect(),
             "--repeat" => a.repeat = v().parse().expect("repeat"),
+            "--spots" => a.spots = v().split(',').map(|f| f.parse().expect("spots")).collect(),
+            "--in-order" => a.in_order = true,
+            "--quality" => {
+                a.quality = match v().to_ascii_lowercase().as_str() {
+                    "maximum" => kdcp_j2k::Quality::Maximum,
+                    "standard" => kdcp_j2k::Quality::Standard,
+                    "high" => kdcp_j2k::Quality::High,
+                    q => panic!("unknown quality {q}"),
+                }
+            }
             other => panic!("unknown argument {other}"),
         }
     }
@@ -86,13 +108,14 @@ fn main() {
         (true, false) => (3996, 2160),
     };
     let fps = FrameRate::FPS_24;
-    let params = if a.four_k {
+    let mut params = if a.four_k {
         J2kParams::cinema_4k(a.mbps, fps)
     } else {
         J2kParams::cinema_2k(a.mbps, fps)
     };
+    params.quality = a.quality;
 
-    // 1. Decode and convert frames from three spots (variety: dark, bright, detailed).
+    // 1. Decode and convert frames from the spots (default three: dark, bright, detailed).
     let t = Instant::now();
     let mut src = KetkinoBackend
         .open(
@@ -104,8 +127,8 @@ fn main() {
         )
         .expect("open media");
     let duration = src.info().duration_seconds.unwrap_or(600.0);
-    let starts = [0.15, 0.45, 0.75].map(|f| duration * f);
-    let per_spot = a.frames.div_ceil(3);
+    let starts: Vec<f64> = a.spots.iter().map(|f| duration * f).collect();
+    let per_spot = a.frames.div_ceil(starts.len());
     let settings = FrameSettings {
         crop: Crop::default(),
         fit: FitParams::new(
@@ -116,7 +139,7 @@ fn main() {
     };
     let converter = XyzConverter::new(&ColourConversion::REC709);
     let mut frames: Vec<Xyz12Image> = Vec::with_capacity(a.frames);
-    // Frames come in three runs of consecutive frames (one per spot). Encoding is done run by
+    // Frames come in runs of consecutive frames (one per spot). Encoding is done run by
     // run, like a real encode where parallel workers handle neighbouring frames.
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     for start in starts {
@@ -157,10 +180,14 @@ fn main() {
         for _ in 0..a.repeat {
             encoded = Vec::with_capacity(frames.len());
             for run in &runs {
-                let part: Vec<Vec<u8>> = frames[run.clone()]
-                    .par_iter()
-                    .map(|f| enc.encode(f, &params).expect("encode"))
-                    .collect();
+                let run = &frames[run.clone()];
+                let part: Vec<Vec<u8>> = if a.in_order {
+                    in_order(run, |f| enc.encode(f, &params).expect("encode"))
+                } else {
+                    run.par_iter()
+                        .map(|f| enc.encode(f, &params).expect("encode"))
+                        .collect()
+                };
                 encoded.extend(part);
             }
         }
@@ -203,6 +230,31 @@ fn main() {
             frames.len(),
         );
     }
+}
+
+/// Like the pipeline's workers: one task per thread, each taking the next frame in order.
+fn in_order<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    rayon::scope(|s| {
+        for _ in 0..rayon::current_num_threads() {
+            s.spawn(|_| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(item);
+                    out.lock().unwrap()[i] = Some(r);
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.expect("every frame encoded"))
+        .collect()
 }
 
 /// PSNR over all three components, 12-bit peak.

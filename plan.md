@@ -890,7 +890,9 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
       picture quality (colour handling differs, so decodes can't be compared directly).
 - [ ] **Calibrate Standard/High on more material:** one source (Tears of Steel, H.264) was
       used at 2K and at 4K. Try a clean master, a grainy film scan and animation. (4K was
-      calibrated on 2026-10-17, see §14: Standard λ 1380 at 4K vs 1024 at 2K.)
+      calibrated on 2026-10-17, see §14: Standard λ 1380 at 4K vs 1024 at 2K. On 2026-12-09
+      Standard's early-stop margin went 0.5 → 0.7 and λ was re-matched to the same sizes:
+      990 at 2K, 1150 at 4K; High stays 256 / 345. GPUa.md round 3.)
 - [ ] **Visual weightings:** easyDCP offers them (CPU only, "improves quality at low bitrates").
       Our simple band-weight experiment showed nothing (see Phase 8 lessons). Needs the JPEG2000
       CSF tables, viewing-distance assumptions and a subjective test; low priority.

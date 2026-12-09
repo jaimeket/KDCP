@@ -1,9 +1,10 @@
 # GPUa: Phase 2.5 working log (fast JPEG2000 encoder)
 
-> **2026-12-09: speed round 3 under way (Apple Silicon: NEON + CPU/GPU split).** R3.0 baseline
-> done after a reboot (2K 38.0 fps = 2.12× OpenJPEG, 4K 14.1 = 2.6×). R3.1.1 done (+1.5–3%
-> Tier-1). The profile shows NEON has little left to win in Tier-1. Read "Round 3 log
-> (2026-12-09)" below, then "Resume here".
+> **2026-12-09: speed round 3 under way.** R3.0 baseline done after a reboot (2K 38.0 fps =
+> 2.12× OpenJPEG, 4K 14.1 = 2.6×). R3.1.1 done (+1.5–3% Tier-1). The rest of the NEON work was
+> dropped (user decision). R3.1.4 measured and replaced by a Standard early-stop margin of 0.7:
+> **+9% at 2K Standard, the app default, at the same size.** Next: R3.2 CPU front-end fusion.
+> Read "Round 3 log (2026-12-09)" below, then "Resume here".
 
 > **2026-10-09: Phase 2.5 closed by user decision** at 1.56× (2K) and 1.7× (4K) OpenJPEG, with
 > quality within 0.1 dB. The native encoder is the default (`kdcp_j2k::EncoderKind::Native`).
@@ -30,7 +31,8 @@
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
 | R3.0 Round 3 baseline | **done 2026-12-09** (after reboot) | 2K 38.0 fps (OpenJPEG 17.9, 2.12×), 4K 14.1 (OpenJPEG 5.4, 2.6×); `bench_t1` full 174 ms, early stop 136 ms |
-| R3.1 NEON Tier-1 | **R3.1.1 done 2026-12-09** | Active-column bitmask, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3: low expected value (see log); awaiting decision |
+| R3.1 NEON Tier-1 | **closed 2026-12-09** | R3.1.1 active-column bitmask kept, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3 dropped (user decision, < 2% expected) |
+| R3.1.4 Early-stop waste | **done 2026-12-09** | The scene-cut λ estimate was not needed; Standard's floor margin went 0.5 → 0.7 instead, with λ re-matched (2K 990, 4K 1150): +9% 2K / +5–8% 4K at the same size, −0.04/−0.06 dB |
 | R3.2 Fused / GPU-resident front end | planned | Replaces 2.5d; reuses KetKino's zero-copy GPU path |
 | R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
 
@@ -508,17 +510,49 @@ JPEG2000 into KetKino.
   (32×32 block = 4 KB), so they are expected to give < 2%. The remaining Tier-1 lever is the
   serial MQ/modelling chain itself, which is what NEON can't help.
 
+**R3.1.4: early-stop waste (2026-12-09).**
+- **New `bench_encoders` options:** `--spots 0.3 --frames 192 --in-order` encodes one long
+  stretch with cuts, scheduled like the pipeline (workers take the next frame in order).
+  `--quality standard|high|maximum` picks the quality mode. The bench used to be Maximum only;
+  the app defaults to Standard.
+- **Maximum, 192-frame stretch (`KDCP_J2K_STATS`):** frames keep 76.6% of coded bytes on
+  average. λ swings 2× between neighbouring frames, even inside a scene. 11 of 192 frames
+  (post-cut) keep 41–45%, and there were 20 recoding rounds. A content-based λ estimate would
+  win about 2–3% here, and only in Maximum.
+- **Standard, same stretch:** every frame is floor-bound (budget λ 120–430 against floor 1024),
+  so λ is known exactly. There were no recodes, yet frames kept only **71%**. **The waste comes
+  from the fixed 0.5 margin, not from bad hints.** The scene-cut estimator would give Standard
+  nothing, so it was not built.
+- **Margin sweep, Standard (equal size via `KDCP_J2K_QUALITY_LAMBDA`):** margins 0.7, 0.75 and
+  1.0 all sit on the same size/PSNR curve as 0.5, within 0.00–0.04 dB at equal size. A higher
+  margin skips more planes and rate control keeps more of what's coded.
+- **Kept:** Standard uses `floor_margin` 0.7 (`KDCP_J2K_FLOOR_MARGIN` overrides it). λ was
+  re-matched to the old sizes: 2K 1024 → 990, 4K 1380 → 1150.
+
+  | Case | Before | After |
+  |---|---|---|
+  | 2K scope Standard, 48 frames, 3 interleaved A/B pairs | 66.4–67.1 fps, 316 KB, 56.64 dB | 72.6–73.2 fps (+9%), 315 KB, 56.60 dB |
+  | 2K 192-frame stretch | 54.2 fps, 469 KB, 55.17 dB | 60.3 fps, 467 KB, 55.12 dB |
+  | 4K scope (upscaled) | 26.1 fps, 494 KB, 59.16 dB | 27.5–27.9 fps, 495–497 KB, 59.14–59.18 dB |
+  | 4K flat native (`tearsofsteel_4k.mov`, calibration material) | 14.3 fps, 1045 KB, 53.92 dB | 14.6 fps (λ 1150), 1042 KB, 53.86 dB (that run swapped some, so its fps is rough) |
+- **High keeps 0.5:** margin 0.7 cost it 0.12–0.15 dB at matched size, and its λ stays 256 / 345
+  (now separate constants, no longer Standard × 0.25).
+- **Maximum is unchanged:** the hint margin stays 0.5, since round 2 found 0.7/1.0 slower there
+  because of recodes. 2K Maximum: 36.9 fps, 759 KB, 67.05 dB.
+- **Gotcha: High and Maximum output varies slightly run to run** (517–521 KB, 61.53–61.62 dB
+  at 2K High). The hint depends on which frame finished last. Compare those modes over 2–3
+  runs, not one.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0 + R3.1.1:**
-1. **Decision needed:** R3.1.2/3 (NEON nibbles, batched neighbour updates) are expected to give
-   < 2% each. Better value, in order:
-   - **R3.1.4 scene-cut λ estimate.** Frames after a cut keep only 50–53% of coded bytes, so
-     roughly half their Tier-1 work is wasted. Affects real films with many cuts, not
-     `bench_t1`. Measure with `KDCP_J2K_STATS` on a cut-heavy clip.
-   - **R3.2 CPU front-end fusion** (XYZ inside the DWT row callback, quantise at emit): ~3–5%.
-   - **R3.3 GPU Tier-1** only on Pro/Max hardware.
-2. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
+**Round 3 (2026-12-09), after R3.0, R3.1.1 and R3.1.4:**
+1. **R3.2 CPU front-end fusion:** fuse `XyzConverter` into the `forward_2d_from` row callback
+   (the 12-bit frame is never stored) and quantise at `emit`. Expected 3–5%. Note that
+   `bench_encoders` prepares XYZ outside the timed region, so measure with the real pipeline (or
+   time the prep) to see the gain.
+2. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
+3. R3.3 GPU Tier-1 only on Pro/Max hardware.
+4. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 
 **Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
 absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality

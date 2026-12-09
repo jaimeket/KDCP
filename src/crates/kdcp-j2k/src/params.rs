@@ -67,14 +67,12 @@ impl Quality {
     /// no pass is kept; `None` for [`Quality::Maximum`]. `KDCP_J2K_QUALITY_LAMBDA` overrides it
     /// for calibration.
     pub fn lambda_floor(self, profile: Profile) -> Option<f64> {
-        let standard = match profile {
-            Profile::Cinema2K => STANDARD_LAMBDA_2K,
-            Profile::Cinema4K => STANDARD_LAMBDA_4K,
-        };
-        let base = match self {
-            Quality::Maximum => return None,
-            Quality::Standard => standard,
-            Quality::High => standard * HIGH_RATIO,
+        let base = match (self, profile) {
+            (Quality::Maximum, _) => return None,
+            (Quality::Standard, Profile::Cinema2K) => STANDARD_LAMBDA_2K,
+            (Quality::Standard, Profile::Cinema4K) => STANDARD_LAMBDA_4K,
+            (Quality::High, Profile::Cinema2K) => HIGH_LAMBDA_2K,
+            (Quality::High, Profile::Cinema4K) => HIGH_LAMBDA_4K,
         };
         static OVERRIDE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
         let o = *OVERRIDE.get_or_init(|| {
@@ -92,13 +90,20 @@ impl Quality {
     }
 }
 
-/// Calibrated 2026-10-17 on 60 s of Tears of Steel (2K scope): 439 MB, mean 58.7 Mbit/s, against
-/// easyDCP 4.3.5's 426 MB (mean 56.8) at its "250 Mbps" setting.
-const STANDARD_LAMBDA_2K: f64 = 1024.0;
+/// Calibrated 2026-10-17 on 60 s of Tears of Steel (2K scope): λ 1024 gave 439 MB, mean
+/// 58.7 Mbit/s, against easyDCP 4.3.5's 426 MB (mean 56.8) at its "250 Mbps" setting.
+/// Lowered to 990 on 2026-12-09 when Standard's early-stop margin went from 0.5 to 0.7 (see
+/// `native::encoder`): the same size as 1024 gave before (−0.4%, −0.05 dB), about 10% faster.
+const STANDARD_LAMBDA_2K: f64 = 990.0;
 /// Calibrated 2026-10-17 on 30 s of Tears of Steel 4K in a flat 3996×2160 container: easyDCP wrote
-/// 739 MB (mean 197 Mbit/s); λ 1280 gave 754 MB and 1536 gave 717 MB, so about 1380.
-const STANDARD_LAMBDA_4K: f64 = 1380.0;
-/// High keeps a quarter of Standard's threshold: about 105 Mbit/s at 2K on the same footage.
+/// 739 MB (mean 197 Mbit/s); λ 1280 gave 754 MB and 1536 gave 717 MB, so about 1380. Lowered to
+/// 1150 with the 0.7 early-stop margin (2026-12-09): same size as 1380 before (−0.3%, −0.06 dB).
+const STANDARD_LAMBDA_4K: f64 = 1150.0;
+/// High keeps a quarter of Standard's original threshold (1024 / 1380): about 105 Mbit/s at 2K on
+/// the same footage. It keeps the 0.5 early-stop margin, so its λ didn't move with Standard's.
+const HIGH_LAMBDA_2K: f64 = 256.0;
+const HIGH_LAMBDA_4K: f64 = 345.0;
+/// High's share of an overridden (`KDCP_J2K_QUALITY_LAMBDA`) Standard threshold.
 const HIGH_RATIO: f64 = 0.25;
 
 /// DCI ceiling on picture bit rate.

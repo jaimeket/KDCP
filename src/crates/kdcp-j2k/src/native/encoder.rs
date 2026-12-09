@@ -35,6 +35,24 @@ pub(crate) fn skip_margin() -> f64 {
     })
 }
 
+/// Fraction of a quality floor λ used as the early-stop threshold. Unlike the hint, the floor is
+/// known in advance, so the margin only has to cover the per-plane slope estimate. Standard
+/// uses 0.7: at equal file size it matched 0.5's PSNR within 0.05 dB and was 5–10% faster
+/// (GPUa.md, round 3). High keeps the 0.5 of the hint (0.7 cost it 0.1 dB). Set
+/// `KDCP_J2K_FLOOR_MARGIN` to override Standard's for tuning; a skip margin ≤ 0 disables both.
+pub(crate) fn floor_margin(quality: crate::Quality) -> f64 {
+    static M: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    if skip_margin() <= 0.0 || quality != crate::Quality::Standard {
+        return skip_margin();
+    }
+    *M.get_or_init(|| {
+        std::env::var("KDCP_J2K_FLOOR_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.7)
+    })
+}
+
 impl NativeEncoder {
     pub fn new() -> Self {
         Self::default()
@@ -62,12 +80,12 @@ impl J2kEncoder for NativeEncoder {
         // A margin ≤ 0 disables early stopping (full coding of every block).
         let from_hint = (hint > 0.0 && skip_margin() > 0.0).then_some(hint * skip_margin());
         // With a quality floor, rate control never goes below it, so Tier-1 may skip every
-        // pass below it from the first frame on (with the same safety margin as the hint).
+        // pass below it from the first frame on (with its own safety margin, see above).
         let from_floor = params
             .quality
             .lambda_floor(params.profile)
             .filter(|_| skip_margin() > 0.0)
-            .map(|f| f * skip_margin());
+            .map(|f| f * floor_margin(params.quality));
         let cut = match (from_hint, from_floor) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
