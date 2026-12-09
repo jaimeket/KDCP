@@ -1,5 +1,10 @@
 # GPUa: Phase 2.5 working log (fast JPEG2000 encoder)
 
+> **2026-12-09: speed round 3 under way (Apple Silicon: NEON + CPU/GPU split).** R3.0 baseline
+> done after a reboot (2K 38.0 fps = 2.12× OpenJPEG, 4K 14.1 = 2.6×). R3.1.1 done (+1.5–3%
+> Tier-1). The profile shows NEON has little left to win in Tier-1. Read "Round 3 log
+> (2026-12-09)" below, then "Resume here".
+
 > **2026-10-09: Phase 2.5 closed by user decision** at 1.56× (2K) and 1.7× (4K) OpenJPEG, with
 > quality within 0.1 dB. The native encoder is the default (`kdcp_j2k::EncoderKind::Native`).
 > Further speed work is deferred to plan.md Phase 8+ ("Native encoder speed, round 2"). Resume
@@ -24,6 +29,10 @@
 | 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
+| R3.0 Round 3 baseline | **done 2026-12-09** (after reboot) | 2K 38.0 fps (OpenJPEG 17.9, 2.12×), 4K 14.1 (OpenJPEG 5.4, 2.6×); `bench_t1` full 174 ms, early stop 136 ms |
+| R3.1 NEON Tier-1 | **R3.1.1 done 2026-12-09** | Active-column bitmask, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3: low expected value (see log); awaiting decision |
+| R3.2 Fused / GPU-resident front end | planned | Replaces 2.5d; reuses KetKino's zero-copy GPU path |
+| R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
 
 **Current step:** **B: CPU encoder deep optimisation.**
 - **Targets (M1, Tears of Steel):** ≥38 fps 2K Scope 150 Mbit/s and ≥13 fps 4K Scope
@@ -91,6 +100,8 @@ Fill in as measured. fps = frames per second over a batch, all cores unless stat
 | 2026-10-09 | + lean MQ (context records, 64-bit C, rare-path byte output) | ToS | 2K Scope | 150 | 31.8 (OpenJPEG 18.2) | 1T 7.6 → 8.1–8.2, output identical |
 | 2026-10-09 | + line-based DWT, gather in Tier-1 tasks, streamed ICT, sorted-hull RC | ToS | 2K Scope | 150 | **36.3–37.0** (OpenJPEG 18.2–18.4) | **2.0×**, PSNR 66.03–66.04, 0 violations; 1T 8.4 |
 | 2026-10-09 | same | ToS upscaled | 4K Scope | 250 | **13.7** (OpenJPEG 6.1) | **2.25×**, PSNR 67.67 (−0.10) |
+| 2026-12-09 | **Round 3 baseline** (R3.0, after reboot, + R3.1.1 bitmask), `--repeat 3` | ToS | 2K Scope | 150 | **38.0** (OpenJPEG 17.9) | **2.12×**, PSNR 67.05 / 67.12 (−0.07), 0 violations, 759 KB; no swap activity during the run |
+| 2026-12-09 | same, `--repeat 3`, 24 frames | ToS upscaled | 4K Scope | 250 | **14.1** (OpenJPEG 5.4) | **2.6×**, PSNR 68.19 / 68.27 (−0.08), 0 violations; ~350 MB swapped out during the run (Docker Desktop VM running), so treat OpenJPEG 5.4 as slightly low |
 
 **Command:**
 `cargo run --release -p kdcp-testkit --example bench_encoders -- --media ~/.local/kdcp-tools/media/tears_of_steel_1080p.mov --res 2k --container scope --mbps 150 [--encoders openjpeg,...] [--frames 48] [--repeat N]`.
@@ -371,7 +382,143 @@ biggest multi-thread win; Tier-1 itself barely moved.
 - The benchmark codes its first ~8 frames without a λ hint (frames start in parallel), i.e.
   fully: ~5% of a 48-frame run. Real makes are long enough for this not to matter.
 
+## Round 3 log (2026-12-09): Apple Silicon acceleration
+
+**The question:** should the colour/bit-depth prep and the DWT be rewritten in NEON assembly,
+and the work split between CPU and GPU? Could KetKino or Kicoder supply parts of it?
+
+**The answer from the measurements above:** no for colour and DWT on their own. Yes for NEON in
+Tier-1, and yes for a GPU front end if it frees CPU cores for Tier-1.
+
+**Amdahl's law for colour + DWT:**
+- Single thread, 2K, ms/frame: ICT about 2, DWT 8, gather 3, Tier-1 101–125, rate control 5–8.
+- RGB→XYZ, gamma 2.6 and 12-bit (`kdcp-image/src/colour.rs`) is LUT + 3×3 + rayon. It was
+  0.3% in OpenJPEG's profile.
+- Colour + ICT + DWT is about 8–10% of the encode. Making it free would gain at most about
+  10%.
+- `dwt.rs` is already line-based, de-interleaved and auto-vectorised (`lift_row`, `predict`,
+  `update` are plain FMA loops). A 1.5–2× hand-written NEON version would gain about 4%
+  overall.
+
+**Assembly or intrinsics:** use `core::arch::aarch64` intrinsics, not `.s` files.
+- They produce the same instructions and stay inside the existing exactness tests.
+- They keep a scalar fallback, which Phase 9 (Intel, Windows, Linux) needs anyway.
+- `asm!` is only a last resort for the MQ coder, if `cargo asm` shows LLVM doing badly. It is
+  already at 4.0 ns/symbol isolated, and most MQ ideas are done (see round 2).
+
+**KetKino and Kicoder:**
+- KetKino (`ketkino/`) has no DWT, no entropy coding, no SIMD and no RGB→XYZ / gamma 2.6. Its
+  WGSL shaders do YUV→RGB, resampling and packing.
+- What KetKino can supply is a **GPU front end**:
+  - `ketkino_hw::metal::MetalImporter`: VideoToolbox frames into wgpu without a copy.
+  - `ketkino_gpu::GpuConverter::from_device`: shares a wgpu device with the caller.
+  - `resample.wgsl`.
+- The GPU only pays off when frames stay on it. A drop-in round trip was 21 ms against
+  11.5 ms on the CPU (`ketkino/docs/gpu.md`).
+- Kicoder is an app shell over a forked copy of `ketkino` (`Kicoder/src/ketkino`, copied
+  2026-10-15). It has nothing for JPEG2000. JPEG2000 stays in KDCP (decision 2026-10-10).
+
+**Where KDCP stands against easyDCP:** easyDCP (Kakadu) is CPU-only on Mac. KDCP already beats
+it at the same size (4K 743 MB in 94 s against 739 MB in 123 s; plan.md §14). Any further win
+comes from Tier-1 throughput.
+
+**Round 3 target (M1):** 2K Scope 150 Mbit/s at ≥ 50 fps, 4K Scope 250 Mbit/s at ≥ 18 fps
+(about +35%). Output byte-identical, or PSNR within 0.02 dB where rate control changes it.
+
+**Plan, in order of payoff per effort:**
+- **R3.0 Baseline.** Use `bench_encoders` (`--repeat 3`, with OpenJPEG in the same session),
+  `bench_t1`, `KDCP_J2K_PROFILE` and `KDCP_J2K_STATS`. Add counters for symbols per pass and the
+  share of empty columns per pass, then profile with samply (recipe above).
+- **R3.1 NEON Tier-1** (`t1/fast.rs`), with `#[cfg(target_arch = "aarch64")]` and a scalar
+  fallback, bit-exact against `encode_block_reference`:
+  1. **Vectorised column skipping.** Test 8–16 column words at a time (`NEIGHBOURS4`, `SIG4`,
+     cleanup's `need` / `colmax >> p`). Build an active-column bitmask with the narrowing
+     movemask trick (`vshrn`), then walk it with `trailing_zeros`.
+  2. **Per-plane bit nibbles.** One NEON pass per plane packs the 4 rows' bits of plane `p` per
+     stripe column. That replaces the random `mags[k] >> p & 1` loads, and the run-length
+     "first 1" row becomes a `clz`. (This was the old idea "column-level precomputed bit-plane
+     nibbles"; never tried.)
+  3. **Fewer `significant_except_own` read-modify-writes.** Batch the neighbour updates per
+     column.
+  4. **Early-stop hint at scene cuts** (see the finding below).
+- **R3.2 Front end.**
+  - First, on the CPU: fuse `XyzConverter` into the `forward_2d_from` row callback (the 12-bit
+    frame is never stored) and quantise at `emit`.
+  - Then, on the GPU and optional: VideoToolbox → `MetalImporter` → resize → XYZ/gamma/12-bit →
+    ICT → 9/7 lifting → quantise, all on one wgpu device. Read back only the quantised
+    coefficients. Expected gain about 10–15%, from CPU cores freed for Tier-1.
+- **R3.3 Cooperative GPU Tier-1** (one SIMD group per code block). Only after R3.1/R3.2, and only
+  with a Pro/Max GPU to test on.
+
+**Not doing:** hand NEON or assembly for colour / DWT alone (about 4% at best). Moving
+JPEG2000 into KetKino.
+
+**Findings (2026-12-09):**
+- **The machine was swapping, so these runs are not a baseline.** At 12 days of uptime it had
+  7.7 of 8 GB swap in use and 7.4 GB in the compressor.
+  - The same `bench_encoders` 2K 150 Mbit/s 48-frame run gave native 12.0 / 26.7 / 12.8 fps.
+  - OpenJPEG gave 8.0–8.6 fps (logged baseline 18–19).
+  - 16 frames gave native 35.1 fps.
+  - **Check `sysctl vm.swapusage` before every timing run.**
+- **`bench_t1` checksums changed.**
+  - "full" is now `c9ad7cb13f7426ed` (240 ms/frame, 1781 KB).
+  - Early stop is `b862cf5c5cc34b3d` (196 ms).
+  - The old `5ddcff5332d1faa6` predates the round 2 changes. The times here are also inflated by
+    the swapping.
+  - Record new reference checksums from a clean run.
+- **PSNR in `bench_encoders` is now 67.05 dB native / 67.12 OpenJPEG** (round 2 logged 66.03
+  / 66.11). The figures moved since round 2; the gap is still −0.07 dB.
+- **Early-stop waste at scene cuts.**
+  - `KDCP_J2K_STATS` normally shows 83–88% of coded bytes kept.
+  - After a cut where λ jumps 27 → 258, frames already in flight keep the old hint and keep
+    only 50–53% for several frames. Frames encoded with no hint (the first of a run) keep
+    about 65%.
+  - Fix idea (R3.1.4): estimate λ for a frame from its own content before Tier-1, for example a
+    quick λ from coefficient energy or from a few sampled blocks, instead of relying only on the
+    previous frame. That also covers "a λ estimate for the first frames in flight" (round 2 idea
+    3).
+- Profile per frame under 8 threads (16 frames, swapping): DWT 9–29 ms, gather 0.1–0.9,
+  Tier-1 92–134, rate control 4–11.
+
+**R3.0 / R3.1.1 results (2026-12-09, after reboot):**
+- **Machine:** 16 GB M1. After the reboot, swap still showed 1.7 GB in use and ~5.9 GB in the
+  compressor (Docker Desktop's Linux VM autostarts), but `vm_stat` Swapouts stayed flat during
+  `bench_t1` and the 2K run, so those numbers are clean. **The test is Swapouts not moving,
+  not swap used being low.**
+- **`bench_t1` reference checksums (4 frames, unchanged by R3.1.1):** full `c9ad7cb13f7426ed`
+  (1781 KB/frame), early stop `b862cf5c5cc34b3d` (1328 KB), cut 30 `f37ad24eab3e5fdc`, cut 60
+  `4023523b4e749883`. With `--frames 8` the short forms are f15f / 5078 / b4df / e645.
+- **Column visits per 2K frame (full):** SP 4.7 M (39% empty), MR 4.7 M (47% empty), cleanup
+  5.9 M (38% empty); 2.6 M cleanup columns take run-length mode, 95% of them "all zero".
+- **R3.1.1 (active-column bitmask, kept):** each pass builds a 64-column bitmask per stripe
+  branch-free and walks it with `trailing_zeros`. SP adds bit x+1 when column x gains a
+  significant coefficient (its east neighbour gains a neighbour). Cleanup's pre-pass stores
+  each column's `need` and clears VISITED for all columns, skipped ones included. Interleaved
+  A/B, 8 frames, 3 rounds: full 173–177 → 171–172 ms, early stop 133–138 → 131.5–131.7, cut 30
+  128 → 126–127, cut 60 100 → 98.5–99. Byte-identical.
+- **NEON for the mask is not worth it.** Building the mask twice costs +2 ms/frame (~1.5%), so
+  hand-written NEON could save ~1 ms at most. The portable version stays (Phase 9 needs it
+  anyway).
+- **Empty-column mispredicts were not the cost.** I expected 10–20 ms from them and got 2–4 ms.
+  M1's branch predictor copes.
+- **Profile by pass** (samply, full mode, line-0 samples charged to their pass): SP 45% of
+  Tier-1, cleanup 29%, MR 23%, setup 3%. The hot lines are the `mq.encode` calls and the SP
+  per-row eligibility loop: serial, symbol-by-symbol work that SIMD cannot widen.
+- **What this means for R3.1.2/R3.1.3:** bit nibbles replace L1-resident `mags[k]` loads
+  (32×32 block = 4 KB), so they are expected to give < 2%. The remaining Tier-1 lever is the
+  serial MQ/modelling chain itself, which is what NEON can't help.
+
 ## Resume here
+
+**Round 3 (2026-12-09), after R3.0 + R3.1.1:**
+1. **Decision needed:** R3.1.2/3 (NEON nibbles, batched neighbour updates) are expected to give
+   < 2% each. Better value, in order:
+   - **R3.1.4 scene-cut λ estimate.** Frames after a cut keep only 50–53% of coded bytes, so
+     roughly half their Tier-1 work is wasted. Affects real films with many cuts, not
+     `bench_t1`. Measure with `KDCP_J2K_STATS` on a cut-heavy clip.
+   - **R3.2 CPU front-end fusion** (XYZ inside the DWT row callback, quantise at emit): ~3–5%.
+   - **R3.3 GPU Tier-1** only on Pro/Max hardware.
+2. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 
 **Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
 absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality

@@ -180,9 +180,7 @@ struct Flags {
 const fn lanes(bits: u16) -> u64 {
     (bits as u64) * 0x0001_0001_0001_0001
 }
-const SIG4: u64 = lanes(SIG);
 const NEIGHBOURS4: u64 = lanes(NEIGHBOURS);
-const RL_BLOCKERS4: u64 = lanes(SIG | VISITED | NEIGHBOURS);
 const VISITED4: u64 = lanes(VISITED);
 const ONE4: u64 = lanes(1);
 
@@ -198,6 +196,19 @@ const fn lane_has_neighbour(col: u64) -> u64 {
     // Each lane's neighbour byte plus 0xFF carries into bit 8 iff it is non-zero; lanes are
     // 16 bits wide so nothing crosses into the next lane.
     (((col & NEIGHBOURS4) + lanes(0xFF)) >> 8) & ONE4
+}
+
+/// Bit `i` set where `pred(cols[i])` holds (`cols.len()` ≤ 64). Branch-free, so the passes walk
+/// only the active columns with `trailing_zeros` instead of testing each one (about 40% of
+/// column visits per pass are empty and hard to predict).
+#[inline(always)]
+fn active_mask(cols: &[u64], pred: impl Fn(u64) -> bool) -> u64 {
+    debug_assert!(cols.len() <= 64);
+    let mut m = 0u64;
+    for (i, &c) in cols.iter().enumerate() {
+        m |= u64::from(pred(c)) << i;
+    }
+    m
 }
 
 /// Lanes `0..rows` (bit 0 of each).
@@ -419,36 +430,47 @@ fn code(
             let mut dist = 0.0f32;
             for st in 0..stripes {
                 let rows = (h - 4 * st).min(4);
-                for x in 0..w {
-                    let ci = fl.ci(st, x);
-                    let mut col = fl.cols[ci];
-                    if col & NEIGHBOURS4 == 0 {
-                        continue; // nothing in this column has a significant neighbour
-                    }
-                    // Visit eligible rows (not significant, some significant neighbour) in
-                    // order. Coding row r can make row r+1 eligible, so recompute each time.
-                    // The column word stays in a register; other columns are updated in memory.
-                    let mut todo = row_lanes(rows);
-                    loop {
-                        let elig = lane_has_neighbour(col) & !lane_bit(col, SIG) & todo;
-                        if elig == 0 {
-                            break;
+                for x0 in (0..w).step_by(64) {
+                    let n = (w - x0).min(64);
+                    let row0 = fl.ci(st, x0);
+                    // Columns where something has a significant neighbour. A column that
+                    // becomes significant gives its east neighbour one, so that bit is added
+                    // as we go (west and the other stripes are handled elsewhere).
+                    let valid = u64::MAX >> (64 - n);
+                    let mut active =
+                        active_mask(&fl.cols[row0..row0 + n], |c| c & NEIGHBOURS4 != 0);
+                    while active != 0 {
+                        let xo = active.trailing_zeros() as usize;
+                        active &= active - 1;
+                        let x = x0 + xo;
+                        let ci = row0 + xo;
+                        let mut col = fl.cols[ci];
+                        // Visit eligible rows (not significant, some significant neighbour) in
+                        // order. Coding row r can make row r+1 eligible, so recompute each time.
+                        // The column word stays in a register; other columns are updated in memory.
+                        let mut todo = row_lanes(rows);
+                        loop {
+                            let elig = lane_has_neighbour(col) & !lane_bit(col, SIG) & todo;
+                            if elig == 0 {
+                                break;
+                            }
+                            let r = elig.trailing_zeros() as usize / 16;
+                            todo &= !((1u64 << (16 * r + 1)) - 1);
+                            let f = (col >> (16 * r)) as u16;
+                            let k = (4 * st + r) * w + x;
+                            let bit = ((mags[k] >> p) & 1) as u8;
+                            mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
+                            if bit == 1 {
+                                let (cx, xor) = SC12[(f & 0xFFF) as usize];
+                                mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
+                                col |= fl.significant_except_own(ci, r, f & NEG != 0);
+                                active |= (2u64 << xo) & valid;
+                                dist += 3.0 * absval[k] * inv - 2.25;
+                            }
+                            col |= (VISITED as u64) << (16 * r);
                         }
-                        let r = elig.trailing_zeros() as usize / 16;
-                        todo &= !((1u64 << (16 * r + 1)) - 1);
-                        let f = (col >> (16 * r)) as u16;
-                        let k = (4 * st + r) * w + x;
-                        let bit = ((mags[k] >> p) & 1) as u8;
-                        mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
-                        if bit == 1 {
-                            let (cx, xor) = SC12[(f & 0xFFF) as usize];
-                            mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                            col |= fl.significant_except_own(ci, r, f & NEG != 0);
-                            dist += 3.0 * absval[k] * inv - 2.25;
-                        }
-                        col |= (VISITED as u64) << (16 * r);
+                        fl.cols[ci] = col;
                     }
-                    fl.cols[ci] = col;
                 }
             }
             passes.push(Pass {
@@ -459,33 +481,42 @@ fn code(
             // Magnitude refinement.
             let mut dist = 0.0f32;
             for st in 0..stripes {
-                for x in 0..w {
-                    let ci = fl.ci(st, x);
-                    let mut col = fl.cols[ci];
-                    if col & SIG4 == 0 {
-                        continue;
+                for x0 in (0..w).step_by(64) {
+                    let n = (w - x0).min(64);
+                    let row0 = fl.ci(st, x0);
+                    // Columns with a row significant before this plane (significant, not
+                    // visited). Refinement changes only the column itself.
+                    let mut active = active_mask(&fl.cols[row0..row0 + n], |c| {
+                        lane_bit(c, SIG) & !lane_bit(c, VISITED) != 0
+                    });
+                    while active != 0 {
+                        let xo = active.trailing_zeros() as usize;
+                        active &= active - 1;
+                        let x = x0 + xo;
+                        let ci = row0 + xo;
+                        let mut col = fl.cols[ci];
+                        let mut elig = lane_bit(col, SIG) & !lane_bit(col, VISITED);
+                        while elig != 0 {
+                            let r = elig.trailing_zeros() as usize / 16;
+                            elig &= elig - 1;
+                            let f = (col >> (16 * r)) as u16;
+                            let cx = if f & REFINED != 0 {
+                                16
+                            } else if f & NEIGHBOURS != 0 {
+                                15
+                            } else {
+                                14
+                            };
+                            let k = (4 * st + r) * w + x;
+                            let bit = (mags[k] >> p) & 1;
+                            mq.encode(cx, bit as u8);
+                            col |= (REFINED as u64) << (16 * r);
+                            let t = (absval[k] - ((mags[k] >> (p + 1)) << (p + 1)) as f32) * inv;
+                            // bit 1: t − 1.25, bit 0: 0.75 − t.
+                            dist += bit as f32 * (2.0 * t - 2.0) + 0.75 - t;
+                        }
+                        fl.cols[ci] = col;
                     }
-                    let mut elig = lane_bit(col, SIG) & !lane_bit(col, VISITED);
-                    while elig != 0 {
-                        let r = elig.trailing_zeros() as usize / 16;
-                        elig &= elig - 1;
-                        let f = (col >> (16 * r)) as u16;
-                        let cx = if f & REFINED != 0 {
-                            16
-                        } else if f & NEIGHBOURS != 0 {
-                            15
-                        } else {
-                            14
-                        };
-                        let k = (4 * st + r) * w + x;
-                        let bit = (mags[k] >> p) & 1;
-                        mq.encode(cx, bit as u8);
-                        col |= (REFINED as u64) << (16 * r);
-                        let t = (absval[k] - ((mags[k] >> (p + 1)) << (p + 1)) as f32) * inv;
-                        // bit 1: t − 1.25, bit 0: 0.75 − t.
-                        dist += bit as f32 * (2.0 * t - 2.0) + 0.75 - t;
-                    }
-                    fl.cols[ci] = col;
                 }
             }
             passes.push(Pass {
@@ -498,53 +529,73 @@ fn code(
         let mut dist = 0.0f32;
         for st in 0..stripes {
             let rows = (h - 4 * st).min(4);
-            for x in 0..w {
-                let ci = fl.ci(st, x);
-                let orig = fl.cols[ci];
-                // Rows still to code: neither significant nor visited by significance
-                // propagation. The VISITED marks are cleared for the next bit-plane. The column
-                // word stays in a register and is written back once.
-                let mut need = row_lanes(rows) & !(lane_bit(orig, SIG) | lane_bit(orig, VISITED));
-                let mut col = orig & !VISITED4;
-                'column: {
-                    if need == 0 {
-                        break 'column;
-                    }
-                    if rows == 4 && orig & RL_BLOCKERS4 == 0 {
-                        // Run-length mode. No row is significant, so no bit above p is set and
-                        // "a 1 at plane p" is "the column's maximum magnitude ≥ 2^p".
-                        if colmax[st * w + x] >> p == 0 {
-                            mq.encode(CTX_RL, 0);
-                            break 'column;
-                        }
-                        let k0 = 4 * st * w + x;
-                        let r = (0..4).find(|&r| mags[k0 + r * w] >> p != 0).unwrap_or(3);
-                        mq.encode(CTX_RL, 1);
-                        mq.encode(CTX_UNI, (r >> 1) as u8);
-                        mq.encode(CTX_UNI, (r & 1) as u8);
-                        let f = (col >> (16 * r)) as u16;
-                        let (cx, xor) = SC12[(f & 0xFFF) as usize];
-                        mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
-                        col |= fl.significant_except_own(ci, r, f & NEG != 0);
-                        dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
-                        need &= !((1u64 << (16 * r + 1)) - 1);
-                    }
-                    while need != 0 {
-                        let r = need.trailing_zeros() as usize / 16;
-                        need &= need - 1;
-                        let f = (col >> (16 * r)) as u16;
-                        let k = (4 * st + r) * w + x;
-                        let bit = ((mags[k] >> p) & 1) as u8;
-                        mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
-                        if bit == 1 {
+            for x0 in (0..w).step_by(64) {
+                let n = (w - x0).min(64);
+                let row0 = fl.ci(st, x0);
+                // Rows still to code per column: neither significant nor visited by
+                // significance propagation. They depend only on the column's own state, which
+                // coding other columns doesn't change. The VISITED marks are cleared here for
+                // the next bit-plane, skipped columns included.
+                let mut needs = [0u64; 64];
+                let mut active = 0u64;
+                let rl = row_lanes(rows);
+                for (i, (c, nd)) in fl.cols[row0..row0 + n]
+                    .iter_mut()
+                    .zip(&mut needs)
+                    .enumerate()
+                {
+                    let need = rl & !(lane_bit(*c, SIG) | lane_bit(*c, VISITED));
+                    *nd = need;
+                    *c &= !VISITED4;
+                    active |= u64::from(need != 0) << i;
+                }
+                while active != 0 {
+                    let xo = active.trailing_zeros() as usize;
+                    active &= active - 1;
+                    let x = x0 + xo;
+                    let ci = row0 + xo;
+                    // The column word stays in a register and is written back once.
+                    let mut need = needs[xo];
+                    let mut col = fl.cols[ci];
+                    'column: {
+                        // Run-length mode needs all 4 rows uncoded (so none significant or
+                        // visited) and no significant neighbour.
+                        if need == ONE4 && col & NEIGHBOURS4 == 0 {
+                            // Run-length mode. No row is significant, so no bit above p is set and
+                            // "a 1 at plane p" is "the column's maximum magnitude ≥ 2^p".
+                            if colmax[st * w + x] >> p == 0 {
+                                mq.encode(CTX_RL, 0);
+                                break 'column;
+                            }
+                            let k0 = 4 * st * w + x;
+                            let r = (0..4).find(|&r| mags[k0 + r * w] >> p != 0).unwrap_or(3);
+                            mq.encode(CTX_RL, 1);
+                            mq.encode(CTX_UNI, (r >> 1) as u8);
+                            mq.encode(CTX_UNI, (r & 1) as u8);
+                            let f = (col >> (16 * r)) as u16;
                             let (cx, xor) = SC12[(f & 0xFFF) as usize];
                             mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
                             col |= fl.significant_except_own(ci, r, f & NEG != 0);
-                            dist += 3.0 * absval[k] * inv - 2.25;
+                            dist += 3.0 * absval[k0 + r * w] * inv - 2.25;
+                            need &= !((1u64 << (16 * r + 1)) - 1);
+                        }
+                        while need != 0 {
+                            let r = need.trailing_zeros() as usize / 16;
+                            need &= need - 1;
+                            let f = (col >> (16 * r)) as u16;
+                            let k = (4 * st + r) * w + x;
+                            let bit = ((mags[k] >> p) & 1) as u8;
+                            mq.encode(zc[(f & NEIGHBOURS) as usize] as usize, bit);
+                            if bit == 1 {
+                                let (cx, xor) = SC12[(f & 0xFFF) as usize];
+                                mq.encode(cx as usize, u8::from(f & NEG != 0) ^ xor);
+                                col |= fl.significant_except_own(ci, r, f & NEG != 0);
+                                dist += 3.0 * absval[k] * inv - 2.25;
+                            }
                         }
                     }
+                    fl.cols[ci] = col;
                 }
-                fl.cols[ci] = col;
             }
         }
         passes.push(Pass {
