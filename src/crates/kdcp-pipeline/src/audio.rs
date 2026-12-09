@@ -248,7 +248,7 @@ impl AudioStream {
         {
             c.audio.mapping.clone()
         } else {
-            ChannelMap::default_for(in_channels, out_channels)
+            ChannelMap::for_layout(in_channels, a.channel_mask, out_channels)
         };
         let delay = (c.audio.delay_ms as i64 * rate as i64 / 1000) as isize;
         let mut pending = VecDeque::new();

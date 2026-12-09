@@ -32,7 +32,7 @@ impl WavDemuxer {
     pub fn open(src: Arc<dyn ByteSource>) -> Result<Self> {
         let mut head = [0u8; 12];
         src.read_exact_at(0, &mut head)?;
-        let rf64 = &head[..4] == b"RF64";
+        let rf64 = matches!(&head[..4], b"RF64" | b"BW64");
         if !(rf64 || &head[..4] == b"RIFF") || &head[8..12] != b"WAVE" {
             return Err(Error::invalid("not a WAVE file"));
         }
@@ -87,7 +87,13 @@ impl WavDemuxer {
         let rate = u32le(&fmt[4..]);
         let block_align = u16le(&fmt[12..]) as u64;
         let bits = u16le(&fmt[14..]);
+        let mut channel_mask = None;
         if tag == 0xFFFE && fmt.len() >= 26 {
+            // dwChannelMask; ignored when it doesn't name one position per channel.
+            let mask = u32le(&fmt[20..]);
+            if mask != 0 && mask.count_ones() == channels as u32 {
+                channel_mask = Some(mask);
+            }
             tag = u16le(&fmt[24..]); // the sub-format GUID starts with the format tag
         }
         if channels == 0 || rate == 0 || block_align == 0 {
@@ -119,7 +125,7 @@ impl WavDemuxer {
                 extradata: Vec::new(),
                 language: None,
                 video: None,
-                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits) }),
+                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits), channel_mask }),
                 start_timecode: None,
             }],
             metadata,

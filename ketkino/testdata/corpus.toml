@@ -432,6 +432,23 @@ name = "gen/sync_stereo_44k.mp3"
 kind = "generate"
 args = ["-i", "{corpus}/gen/sync_stereo.wav", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "256k"]
 
+# Speaker masks (S2): quad (FL FR BL BR) and 5.0 (FL FR FC SL SR), which a mapping by channel
+# count routes wrongly; a BWF file with a 10:00:00 time reference.
+[[file]]
+name = "gen/sync_quad.wav"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*300*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*400*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*700*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*800*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01):s=48000:d=10:c=quad", "-c:a", "pcm_s24le"]
+
+[[file]]
+name = "gen/sync_50.wav"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*300*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*400*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*500*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*700*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01)|0.2*sin(2*PI*800*t)+0.8*sin(2*PI*1000*t)*between(t\\,2\\,2.01):s=48000:d=10:c=5.0", "-c:a", "pcm_s24le"]
+
+[[file]]
+name = "gen/bwf_10h.wav"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-ac", "2", "-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "time_reference=1728000000"]
+
 # --- Damaged files ---
 [[file]]
 name = "nasty/h264_truncated.mp4"

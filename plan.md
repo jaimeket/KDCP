@@ -1041,10 +1041,17 @@ Tasks, in order:
       CLI and the engine's job summary), fails when a source's sound is entirely concealed, and
       warns on digital silence. `kdcp qc` reads finished DCPs, so it can't see this; the make
       report is where it shows.
-- [ ] **S2. PCM, WAV and AIFF hardening:** the corpus rows above. Found in S0: **an RF64 file
-      isn't sniffed** (the WAV demuxer reads RF64; `probe.rs` doesn't know the header). Read the channel mask and map
-      it to the DCP layout. A 64-bit float WAV and a > 4 GB RF64 are read correctly. Use the BWF
-      time reference as the content's start timecode (shown, not applied).
+- [x] **S2. PCM, WAV and AIFF hardening** (done 2026-12-10, see §14). RF64 and BW64 are sniffed.
+      Ketkino's `AudioInfo::channel_mask` (WAVE_FORMAT_EXTENSIBLE convention) is filled from a
+      WAV's `dwChannelMask` (when it names one speaker per channel). KDCP carries it into
+      `ExaminedAudio::channel_mask`, names the layout from it ("quad", "5.0 (back)", "7.1"…), and
+      builds the default mapping from it with `ChannelMap::for_layout` / `from_mask`, in the
+      project, the Editor and the sound pass. **Change:** with no rear-surround slots (a 5.1 or
+      8-channel DCP), the back pair of a 7.1 source now folds into Ls/Rs at −3 dB together with the
+      sides; before, it was dropped. The Editor labels the matrix inputs by speaker ("In 3 Lb").
+      The BWF time reference reaches `ExaminedAudio::time_reference_seconds`, and the Audio tab
+      shows it as "BWF start 10:00:00.000 (time of day; not applied)". 64-bit float, u8, 7.1
+      and > 4 GB RF64 (a sparse 5 GiB file, read to its last sample) are tested.
 - [ ] **S3. MP3 remainder:** MPEG-2/2.5 and mono already pass (S0). Found in S0: **an MP3
       with an ID3v2 cover picture decodes to nothing** (common in music files). Free format and
       tags. Resample 22.05/24 kHz to
@@ -1754,3 +1761,14 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   in TS, the MP3 cover stream) are pending, with their tasks, in `probe_oracle.rs`. fmt and
   clippy `-D warnings` clean in both workspaces. Ketkino `cargo test --workspace` and KDCP
   project/media/pipeline/engine/editor plus testkit media/pipeline/playback tests pass.
+- 2026-12-10 — **Phase 11 S2: PCM/WAV hardening.** RF64/BW64 sniffing; speaker masks from
+  WAVE_FORMAT_EXTENSIBLE → `AudioInfo::channel_mask` → KDCP layout names and mask-based default
+  mapping (`kdcp_audio::ChannelMap::for_layout`); BWF time reference shown in the Audio tab. Corpus
+  +3 (`sync_quad.wav`, `sync_50.wav`, `bwf_10h.wav`). End to end, quad and 5.0 WAVs now put their
+  back pair in Ls/Rs (SNR 157.9 dB, 0 samples offset); by channel count they went to C and LFE.
+  Behaviour change: 7.1 into a DCP without rear-surround slots folds the back pair into Ls/Rs at
+  −3 dB instead of dropping it. Tests: `ketkino-codec` `wav_speaker_masks_and_bwf_time_reference`,
+  `rf64_over_4_gb`; `kdcp-audio` `masks_route_by_position_not_count`,
+  `seven_one_into_five_one_folds_the_rear_surrounds`; `kdcp-testkit`
+  `wav_layout_and_bwf_time_reference_are_examined` and the sync table. fmt, clippy clean; tests of
+  the touched crates pass in both workspaces.

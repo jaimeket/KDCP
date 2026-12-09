@@ -166,6 +166,15 @@ impl KetkinoSource {
                     channels: a.channels,
                     sample_rate: a.sample_rate,
                     layout: layout_name(a.channels),
+                    channel_mask: a.channel_mask,
+                    // BWF `bext`: samples since midnight.
+                    time_reference_seconds: mi
+                        .metadata
+                        .iter()
+                        .find(|(k, _)| k == "time_reference")
+                        .and_then(|(_, v)| v.parse::<u64>().ok())
+                        .filter(|_| a.sample_rate > 0)
+                        .map(|t| t as f64 / a.sample_rate as f64),
                 }
             })
             .collect();

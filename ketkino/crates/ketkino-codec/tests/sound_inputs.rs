@@ -39,7 +39,10 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/pcm_f32_51.wav", Bar::Exact, Works),
     ("gen/pcm_f64_stereo.wav", Bar::Exact, Works),
     ("gen/pcm_s24_71.wav", Bar::Exact, Works),
-    ("gen/pcm_s24_rf64.wav", Bar::Exact, Gap("S2: the RF64 header isn't sniffed (the WAV demuxer reads RF64)")),
+    ("gen/pcm_s24_rf64.wav", Bar::Exact, Works),
+    ("gen/sync_quad.wav", Bar::Exact, Works),
+    ("gen/sync_50.wav", Bar::Exact, Works),
+    ("gen/bwf_10h.wav", Bar::Exact, Works),
     ("gen/pcm_in24_51.mov", Bar::Exact, Works),
     ("gen/pcm_twos_stereo.mov", Bar::Exact, Works),
     ("gen/sync_51.wav", Bar::Exact, Works),
@@ -267,4 +270,79 @@ fn damaged_audio_is_concealed_and_counted() {
         assert!(concealed > 0, "{name}: the damage wasn't counted");
         assert!(samples.abs_diff(clean) <= 1152, "{name}: {samples} samples vs {clean} clean: sync lost");
     }
+}
+
+/// S2: WAVE_FORMAT_EXTENSIBLE speaker masks and the BWF time reference reach the stream info.
+#[test]
+fn wav_speaker_masks_and_bwf_time_reference() {
+    for (name, mask) in [("gen/pcm_s24_71.wav", 0x63F), ("gen/sync_quad.wav", 0x33), ("gen/sync_50.wav", 0x37)] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            continue;
+        }
+        let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+        let a = demux.info().streams[0].audio.clone().unwrap();
+        assert_eq!(a.channel_mask, Some(mask), "{name}");
+    }
+    let path = corpus_dir().join("gen/bwf_10h.wav");
+    if path.exists() {
+        let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+        let t = demux.info().metadata.iter().find(|(k, _)| k == "time_reference").map(|(_, v)| v.clone());
+        assert_eq!(t.as_deref(), Some("1728000000"), "10:00:00 at 48 kHz");
+    }
+}
+
+/// S2: an RF64 file over 4 GB (sparse, so it takes no disk space): its length comes from the
+/// ds64 chunk, and the samples past 4 GB are read.
+#[test]
+fn rf64_over_4_gb() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (channels, bytes) = (2u16, 3u16); // 24-bit stereo
+    let block = (channels * bytes) as u64;
+    let frames: u64 = (5u64 << 30) / block; // 5 GiB of samples
+    let data_len = frames * block;
+    let mut h = Vec::new();
+    h.extend_from_slice(b"RF64");
+    h.extend_from_slice(&u32::MAX.to_le_bytes());
+    h.extend_from_slice(b"WAVEds64");
+    h.extend_from_slice(&28u32.to_le_bytes());
+    let riff = 4 + 36 + 24 + 8 + data_len;
+    h.extend_from_slice(&riff.to_le_bytes());
+    h.extend_from_slice(&data_len.to_le_bytes());
+    h.extend_from_slice(&frames.to_le_bytes());
+    h.extend_from_slice(&0u32.to_le_bytes()); // table length
+    h.extend_from_slice(b"fmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&channels.to_le_bytes());
+    h.extend_from_slice(&48_000u32.to_le_bytes());
+    h.extend_from_slice(&(48_000 * block as u32).to_le_bytes());
+    h.extend_from_slice(&(block as u16).to_le_bytes());
+    h.extend_from_slice(&(bytes * 8).to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&u32::MAX.to_le_bytes());
+    let path = std::env::temp_dir().join(format!("ketkino-rf64-{}.wav", std::process::id()));
+    let mut f = std::fs::File::create(&path).unwrap();
+    f.write_all(&h).unwrap();
+    // The last sample frame: a marker value in both channels; everything before it is a hole.
+    let marker = [0x56u8, 0x34, 0x12];
+    f.seek(SeekFrom::Start(h.len() as u64 + data_len - block)).unwrap();
+    f.write_all(&[marker, marker].concat()).unwrap();
+    drop(f);
+    let result = std::panic::catch_unwind(|| {
+        let mut demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+        let s = demux.info().streams[0].clone();
+        assert_eq!(s.duration.unwrap().value as u64, frames, "length from ds64");
+        let near_end = ketkino_core::Timestamp::new(frames as i64 - 48_000, s.time_base);
+        demux.seek(0, near_end, ketkino_format::SeekMode::Keyframe).unwrap();
+        let (mut last, mut packets) = (Vec::new(), 0);
+        while let Some(p) = demux.read_packet().unwrap() {
+            last = p.data;
+            packets += 1;
+        }
+        let tail = &last[last.len().saturating_sub(6)..];
+        assert!(tail == [marker, marker].concat(), "the last sample past 4 GB: {packets} packets, tail {tail:02x?}");
+    });
+    std::fs::remove_file(&path).unwrap();
+    result.unwrap();
 }

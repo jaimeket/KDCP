@@ -72,7 +72,8 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
     if h.starts_with(&[0x06, 0x0E, 0x2B, 0x34, 0x02, 0x05, 0x01, 0x01]) {
         return Mxf;
     }
-    if h.len() >= 12 && &h[..4] == b"RIFF" && &h[8..12] == b"WAVE" {
+    // RIFF, and RF64 / BW64 (EBU Tech 3306, ITU-R BS.2088) for files over 4 GB.
+    if h.len() >= 12 && matches!(&h[..4], b"RIFF" | b"RF64" | b"BW64") && &h[8..12] == b"WAVE" {
         return Wav;
     }
     if h.len() >= 12 && &h[..4] == b"FORM" && (&h[8..12] == b"AIFF" || &h[8..12] == b"AIFC") {
@@ -154,6 +155,8 @@ mod tests {
         assert_eq!(kind(b"\0\0\0\x14ftypqt  \0\0\0\0"), ContainerKind::Mov);
         assert_eq!(kind(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F]), ContainerKind::Matroska);
         assert_eq!(kind(b"RIFF\0\0\0\0WAVEfmt "), ContainerKind::Wav);
+        assert_eq!(kind(b"RF64\xff\xff\xff\xffWAVEds64"), ContainerKind::Wav);
+        assert_eq!(kind(b"BW64\xff\xff\xff\xffWAVEds64"), ContainerKind::Wav);
         assert_eq!(kind(&[0, 0, 0, 1, 0x67]), ContainerKind::AnnexB);
         assert_eq!(kind(b"hello"), ContainerKind::Unknown);
     }

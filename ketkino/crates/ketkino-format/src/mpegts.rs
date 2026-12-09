@@ -189,14 +189,15 @@ fn stream_info(index: usize, fi: usize, s: &ts::Stream, file: &ts::File, src: &S
             let ch = (((h[2] & 1) << 2) | (h[3] >> 6)) as u16;
             info.kind = StreamKind::Audio;
             info.codec = CodecId::Aac;
-            info.audio = Some(AudioInfo { sample_rate: rate, channels: if ch == 7 { 8 } else { ch }, bits_per_sample: None });
+            info.audio = Some(AudioInfo { sample_rate: rate, channels: if ch == 7 { 8 } else { ch }, bits_per_sample: None, channel_mask: None });
         }
         ts::Codec::Ac3 => {
             let h = ac3_header(&file.read_unit(src, fi, 0).ok()?)?;
             info.kind = StreamKind::Audio;
             info.codec = CodecId::Ac3;
             const CH: [u16; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
-            info.audio = Some(AudioInfo { sample_rate: h.sample_rate, channels: CH[h.acmod as usize & 7] + h.lfeon as u16, bits_per_sample: None });
+            info.audio =
+                Some(AudioInfo { sample_rate: h.sample_rate, channels: CH[h.acmod as usize & 7] + h.lfeon as u16, bits_per_sample: None, channel_mask: None });
         }
         ts::Codec::MpegAudio => {
             let h = file.read_unit(src, fi, 0).ok()?;
@@ -217,7 +218,7 @@ fn stream_info(index: usize, fi: usize, s: &ts::Stream, file: &ts::File, src: &S
                 2 => CodecId::Mp2,
                 _ => CodecId::Unknown("mp1".into()),
             };
-            info.audio = Some(AudioInfo { sample_rate: rate, channels: if h[3] >> 6 == 3 { 1 } else { 2 }, bits_per_sample: None });
+            info.audio = Some(AudioInfo { sample_rate: rate, channels: if h[3] >> 6 == 3 { 1 } else { 2 }, bits_per_sample: None, channel_mask: None });
         }
         _ => {
             info.kind = match s.codec.kind() {

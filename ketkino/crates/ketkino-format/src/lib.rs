@@ -56,6 +56,12 @@ pub struct AudioInfo {
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: Option<u16>,
+    /// Speaker positions as a WAVE_FORMAT_EXTENSIBLE mask (FL 0x1, FR 0x2, FC 0x4, LFE 0x8,
+    /// BL 0x10, BR 0x20, FLC 0x40, FRC 0x80, BC 0x100, SL 0x200, SR 0x400, then the top
+    /// channels), with the channels in the stream in ascending bit order. `None` when the file
+    /// doesn't say; then only the count is known.
+    #[serde(default)]
+    pub channel_mask: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

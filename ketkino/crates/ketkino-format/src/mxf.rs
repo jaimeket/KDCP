@@ -212,7 +212,12 @@ fn stream_info(index: usize, t: &mxf::EssenceTrack) -> Option<StreamInfo> {
             extradata: Vec::new(),
             language: None,
             video: None,
-            audio: Some(AudioInfo { sample_rate: rate.num as u32 / rate.den.max(1) as u32, channels: s.channels as u16, bits_per_sample: Some(s.bits as u16) }),
+            audio: Some(AudioInfo {
+                sample_rate: rate.num as u32 / rate.den.max(1) as u32,
+                channels: s.channels as u16,
+                bits_per_sample: Some(s.bits as u16),
+                channel_mask: None,
+            }),
             start_timecode: None,
         });
     }

@@ -61,6 +61,10 @@ pub struct AudioStreamInfo {
     pub channels: u16,
     pub sample_rate: u32,
     pub layout: String,
+    /// Speaker positions as a WAVE_FORMAT_EXTENSIBLE mask, when the file gives them.
+    pub channel_mask: Option<u32>,
+    /// A BWF file's time reference (its start as a time of day), in seconds.
+    pub time_reference_seconds: Option<f64>,
 }
 
 /// One decoded picture: full-range R'G'B' 16-bit, with its presentation time.

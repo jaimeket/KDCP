@@ -162,10 +162,15 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
             .map(|a| ExaminedAudio {
                 channels: a.channels,
                 sample_rate: a.sample_rate,
-                layout: a.layout.clone(),
+                layout: a
+                    .channel_mask
+                    .and_then(kdcp_audio::layout_name)
+                    .map_or_else(|| a.layout.clone(), str::to_string),
                 lufs: None,
                 peak_dbfs: None,
                 problem: None,
+                channel_mask: a.channel_mask,
+                time_reference_seconds: a.time_reference_seconds,
             })
             .collect(),
         j2k: false,

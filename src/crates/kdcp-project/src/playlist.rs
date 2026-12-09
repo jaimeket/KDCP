@@ -316,6 +316,8 @@ mod tests {
                     lufs: None,
                     peak_dbfs: None,
                     problem: None,
+                    channel_mask: None,
+                    time_reference_seconds: None,
                 }],
                 ..Examined::default()
             },

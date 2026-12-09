@@ -557,7 +557,7 @@ impl Encoder for AacEncoder {
             extradata: self.enc.audio_specific_config(),
             language: None,
             video: None,
-            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: None }),
+            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: None, channel_mask: None }),
             start_timecode: None,
         };
         StreamParams { info, start_offset: self.enc.priming_samples() as i64 }
@@ -687,7 +687,7 @@ impl Encoder for PcmEncoder {
             extradata: Vec::new(),
             language: None,
             video: None,
-            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: Some(bits) }),
+            audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: Some(bits), channel_mask: None }),
             start_timecode: None,
         })
     }

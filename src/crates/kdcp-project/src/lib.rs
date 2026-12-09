@@ -484,7 +484,7 @@ impl Content {
                 || self.audio.mapping.outputs() != dcp_channels as usize)
         {
             self.audio.mapping =
-                ChannelMap::default_for(a.channels as usize, dcp_channels as usize);
+                ChannelMap::for_layout(a.channels as usize, a.channel_mask, dcp_channels as usize);
         }
         self.examined = Some(examined);
     }
@@ -583,6 +583,13 @@ pub struct ExaminedAudio {
     /// decoding its first frame when the content is examined. `None` when it decodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Speaker positions (a WAVE_FORMAT_EXTENSIBLE mask) when the file gives them; the default
+    /// channel mapping follows them instead of guessing from the count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_mask: Option<u32>,
+    /// A BWF file's start as a time of day (seconds since midnight). Shown, not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_reference_seconds: Option<f64>,
 }
 
 /// The content's Video tab.

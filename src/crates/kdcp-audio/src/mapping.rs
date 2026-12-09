@@ -26,6 +26,58 @@ impl DcpChannel {
     }
 }
 
+/// Speaker position bits of a WAVE_FORMAT_EXTENSIBLE channel mask (the convention Ketkino and
+/// FFmpeg use too). Channels appear in a stream in ascending bit order.
+pub mod speaker {
+    pub const FL: u32 = 0x1;
+    pub const FR: u32 = 0x2;
+    pub const FC: u32 = 0x4;
+    pub const LFE: u32 = 0x8;
+    pub const BL: u32 = 0x10;
+    pub const BR: u32 = 0x20;
+    pub const FLC: u32 = 0x40;
+    pub const FRC: u32 = 0x80;
+    pub const BC: u32 = 0x100;
+    pub const SL: u32 = 0x200;
+    pub const SR: u32 = 0x400;
+}
+
+/// −3 dB, for a channel split in two or two channels sharing one.
+const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// The mask FFmpeg assumes for a bare channel count, if it's a usual one.
+fn standard_mask(channels: usize) -> Option<u32> {
+    use speaker::*;
+    Some(match channels {
+        1 => FC,
+        2 => FL | FR,
+        6 => FL | FR | FC | LFE | SL | SR,
+        8 => FL | FR | FC | LFE | BL | BR | SL | SR,
+        _ => return None,
+    })
+}
+
+/// A short name for a speaker mask ("5.1", "quad", "7.1"…), or `None` for an unusual one.
+pub fn layout_name(mask: u32) -> Option<&'static str> {
+    use speaker::*;
+    Some(match mask {
+        FC => "mono",
+        m if m == FL | FR => "stereo",
+        m if m == FL | FR | LFE => "2.1",
+        m if m == FL | FR | FC => "3.0",
+        m if m == FL | FR | BL | BR => "quad",
+        m if m == FL | FR | SL | SR => "quad (side)",
+        m if m == FL | FR | FC | BL | BR => "5.0 (back)",
+        m if m == FL | FR | FC | SL | SR => "5.0",
+        m if m == FL | FR | FC | LFE | BL | BR => "5.1 (back)",
+        m if m == FL | FR | FC | LFE | SL | SR => "5.1",
+        m if m == FL | FR | FC | LFE | BC | SL | SR => "6.1",
+        m if m == FL | FR | FC | LFE | BL | BR | SL | SR => "7.1",
+        m if m == FL | FR | FC | LFE | FLC | FRC | SL | SR => "7.1 (wide)",
+        _ => return None,
+    })
+}
+
 /// The Audio tab's mapping matrix: `gains[input][output]` (linear), N inputs × M DCP outputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelMap {
@@ -44,38 +96,82 @@ impl ChannelMap {
         }
     }
 
-    /// The default mapping DCP-o-matic would guess from the input channel count, assuming
-    /// FFmpeg's channel order (L R C LFE BL BR SL SR for 7.1). Unknown layouts map 1:1.
+    /// The default mapping from the input channel count alone, assuming FFmpeg's channel order
+    /// for the usual counts (mono = C; L R; L R C LFE Ls Rs; L R C LFE BL BR SL SR for 7.1).
+    /// Other counts map 1:1.
     pub fn default_for(inputs: usize, outputs: usize) -> Self {
-        use DcpChannel::*;
-        let mut map = Self::silent(inputs, outputs);
-        let route: Vec<DcpChannel> = match inputs {
-            1 => vec![Centre],
-            2 => vec![Left, Right],
-            6 => vec![Left, Right, Centre, Lfe, LeftSurround, RightSurround],
-            8 => vec![
-                Left,
-                Right,
-                Centre,
-                Lfe,
-                LeftBackSurround,
-                RightBackSurround,
-                LeftSurround,
-                RightSurround,
-            ],
-            _ => {
+        match standard_mask(inputs) {
+            Some(mask) => Self::from_mask(mask, outputs).expect("standard masks are valid"),
+            None => {
+                let mut map = Self::silent(inputs, outputs);
                 for i in 0..inputs.min(outputs) {
                     map.set(i, i, 1.0);
                 }
-                return map;
-            }
-        };
-        for (input, ch) in route.into_iter().enumerate() {
-            if ch.index() < outputs {
-                map.set(input, ch.index(), 1.0);
+                map
             }
         }
-        map
+    }
+
+    /// The default mapping for `inputs` channels whose positions may be known (a
+    /// WAVE_FORMAT_EXTENSIBLE speaker mask, see [`speaker`]); without a usable mask, by count.
+    pub fn for_layout(inputs: usize, mask: Option<u32>, outputs: usize) -> Self {
+        mask.filter(|m| m.count_ones() as usize == inputs)
+            .and_then(|m| Self::from_mask(m, outputs))
+            .unwrap_or_else(|| Self::default_for(inputs, outputs))
+    }
+
+    /// Routes each speaker of `mask` (channels in ascending bit order) to its DCP channel: front
+    /// to L/C/R, LFE, side to Ls/Rs, back to Lrs/Rrs when there are side channels too (to Ls/Rs
+    /// when there are not: quad, 5.1 "back"), back centre to both surrounds at −3 dB. When the
+    /// DCP has no slot for the rear surrounds, they fold into Ls/Rs and both halves get −3 dB.
+    /// Positions a DCP has no place for (top channels) stay silent. `None` for an empty mask.
+    pub fn from_mask(mask: u32, outputs: usize) -> Option<Self> {
+        use DcpChannel::*;
+        use speaker::*;
+        if mask == 0 {
+            return None;
+        }
+        let inputs = mask.count_ones() as usize;
+        let mut map = Self::silent(inputs, outputs);
+        let sides = mask & (SL | SR) != 0;
+        let backs = mask & (BL | BR | BC) != 0;
+        let rear_slots = RightBackSurround.index() < outputs;
+        // Side and back sharing one surround slot: each gets −3 dB.
+        let fold = if sides && backs && !rear_slots {
+            HALF_POWER
+        } else {
+            1.0
+        };
+        let mut route = |input: usize, ch: DcpChannel, gain: f32| {
+            if ch.index() < outputs {
+                map.set(input, ch.index(), gain);
+            }
+        };
+        let bits = (0..32).map(|b| 1u32 << b).filter(|b| mask & b != 0);
+        for (input, bit) in bits.enumerate() {
+            match bit {
+                FL | FLC => route(input, Left, 1.0),
+                FR | FRC => route(input, Right, 1.0),
+                FC => route(input, Centre, 1.0),
+                LFE => route(input, Lfe, 1.0),
+                SL => route(input, LeftSurround, fold),
+                SR => route(input, RightSurround, fold),
+                BL if sides && rear_slots => route(input, LeftBackSurround, 1.0),
+                BR if sides && rear_slots => route(input, RightBackSurround, 1.0),
+                BL => route(input, LeftSurround, fold),
+                BR => route(input, RightSurround, fold),
+                BC if rear_slots && sides => {
+                    route(input, LeftBackSurround, HALF_POWER);
+                    route(input, RightBackSurround, HALF_POWER);
+                }
+                BC => {
+                    route(input, LeftSurround, HALF_POWER * fold);
+                    route(input, RightSurround, HALF_POWER * fold);
+                }
+                _ => {}
+            }
+        }
+        Some(map)
     }
 
     pub fn inputs(&self) -> usize {
@@ -153,6 +249,36 @@ mod tests {
         let map = ChannelMap::default_for(8, 16);
         assert_eq!(map.get(6, DcpChannel::LeftSurround.index()), 1.0); // SL
         assert_eq!(map.get(4, DcpChannel::LeftBackSurround.index()), 1.0); // BL
+    }
+
+    #[test]
+    fn masks_route_by_position_not_count() {
+        use speaker::*;
+        // Quad: the back pair are the surrounds (by count, they'd land on C and LFE).
+        let quad = ChannelMap::for_layout(4, Some(FL | FR | BL | BR), 6);
+        assert_eq!(quad.get(2, DcpChannel::LeftSurround.index()), 1.0);
+        assert_eq!(quad.get(3, DcpChannel::RightSurround.index()), 1.0);
+        assert_eq!(quad.get(2, DcpChannel::Centre.index()), 0.0);
+        // 5.0: no LFE, so Ls/Rs are inputs 3 and 4.
+        let five = ChannelMap::for_layout(5, Some(FL | FR | FC | SL | SR), 6);
+        assert_eq!(five.get(3, DcpChannel::LeftSurround.index()), 1.0);
+        assert_eq!(five.get(3, DcpChannel::Lfe.index()), 0.0);
+        // A mask that doesn't fit the count is ignored.
+        assert_eq!(
+            ChannelMap::for_layout(2, Some(FC), 6),
+            ChannelMap::default_for(2, 6)
+        );
+        assert_eq!(layout_name(FL | FR | BL | BR), Some("quad"));
+    }
+
+    #[test]
+    fn seven_one_into_five_one_folds_the_rear_surrounds() {
+        // A 6-channel DCP has no rear-surround slots: back and side share Ls/Rs at −3 dB each
+        // (they used to be dropped).
+        let map = ChannelMap::default_for(8, 6);
+        let ls = DcpChannel::LeftSurround.index();
+        assert!((map.get(4, ls) - HALF_POWER).abs() < 1e-6); // BL
+        assert!((map.get(6, ls) - HALF_POWER).abs() < 1e-6); // SL
     }
 
     #[test]

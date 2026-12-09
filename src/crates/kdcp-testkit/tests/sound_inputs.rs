@@ -25,8 +25,27 @@ const SECONDS: usize = 10;
 const BEEP_AFTER: usize = 2 * RATE - RATE / 10;
 const THRESHOLD: f32 = 0.45;
 
-/// The tone in each source channel, in the 5.1 order L R C LFE Ls Rs (the DCP's order too).
-const TONES_51: [f64; 6] = [300.0, 400.0, 500.0, 60.0, 700.0, 800.0];
+/// (tone in Hz, source channel, DCP channel it must land in). The LFE (60 Hz) has no beep.
+type Routes = &'static [(f64, usize, usize)];
+const R51: Routes = &[
+    (300.0, 0, 0),
+    (400.0, 1, 1),
+    (500.0, 2, 2),
+    (60.0, 3, 3),
+    (700.0, 4, 4),
+    (800.0, 5, 5),
+];
+const R20: Routes = &[(300.0, 0, 0), (400.0, 1, 1)];
+/// Quad (FL FR BL BR) and 5.0 (FL FR FC BL BR): the back pair are the DCP surrounds. Mapped by
+/// count instead of by speaker, they'd land on C and LFE.
+const RQUAD: Routes = &[(300.0, 0, 0), (400.0, 1, 1), (700.0, 2, 4), (800.0, 3, 5)];
+const R50: Routes = &[
+    (300.0, 0, 0),
+    (400.0, 1, 1),
+    (500.0, 2, 2),
+    (700.0, 3, 4),
+    (800.0, 4, 5),
+];
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -36,24 +55,36 @@ enum Status {
 }
 use Status::{Gap, Works};
 
-/// (corpus file, source channels, resampled, status).
-const FILES: &[(&str, usize, bool, Status)] = &[
-    ("gen/sync_51.wav", 6, false, Works),
-    ("gen/sync_51_pcm.mov", 6, false, Works),
-    ("gen/sync_stereo.mp3", 2, false, Works),
-    ("gen/sync_stereo_44k.mp3", 2, true, Works),
-    ("gen/sync_51_aac.m4a", 6, false, Works),
+/// (corpus file, routes, resampled, status).
+const FILES: &[(&str, Routes, bool, Status)] = &[
+    ("gen/sync_51.wav", R51, false, Works),
+    ("gen/sync_51_pcm.mov", R51, false, Works),
+    ("gen/sync_quad.wav", RQUAD, false, Works),
+    ("gen/sync_50.wav", R50, false, Works),
+    ("gen/sync_stereo.mp3", R20, false, Works),
+    ("gen/sync_stereo_44k.mp3", R20, true, Works),
+    ("gen/sync_51_aac.m4a", R51, false, Works),
     (
         "gen/sync_51_heaac.m4a",
-        6,
+        R51,
         false,
         Gap("S4: HE-AAC refused until AudioToolbox"),
     ),
-    ("gen/sync_51_alac.m4a", 6, false, Gap("S5: no ALAC decoder")),
-    ("gen/sync_51.ac3", 6, false, Gap("S6: no raw AC-3 demuxer")),
+    (
+        "gen/sync_51_alac.m4a",
+        R51,
+        false,
+        Gap("S5: no ALAC decoder"),
+    ),
+    (
+        "gen/sync_51.ac3",
+        R51,
+        false,
+        Gap("S6: no raw AC-3 demuxer"),
+    ),
     (
         "gen/sync_51.ec3",
-        6,
+        R51,
         false,
         Gap("S7: no raw E-AC-3 demuxer or decoder"),
     ),
@@ -192,46 +223,49 @@ fn snr(ours: &[f32], theirs: &[f32]) -> f64 {
 }
 
 /// One file: `Ok` holds a summary, `Err` what is wrong.
-fn check(ffmpeg: &Path, name: &str, channels: usize, resampled: bool) -> Result<String, String> {
+fn check(ffmpeg: &Path, name: &str, routes: Routes, resampled: bool) -> Result<String, String> {
     let file = corpus_dir().join(name);
     let dir = tempfile::tempdir().unwrap();
     let ours = make_and_read(dir.path(), &file)?;
-    let theirs = ffmpeg_decode(ffmpeg, &file, channels);
+    let theirs = ffmpeg_decode(ffmpeg, &file, routes.len());
     let mut problems = Vec::new();
 
     // Length: 10 s at 24 fps is 240 frames of 2000 samples.
     if ours[0].len() != SECONDS * RATE {
         problems.push(format!("{} samples, not {}", ours[0].len(), SECONDS * RATE));
     }
-    // Channel order: source channel c lands in DCP channel c (5.1 → 5.1, stereo → L/R), and its
-    // tone is the strongest there.
-    for (c, &f) in TONES_51.iter().enumerate().take(channels) {
+    // Channel routing: each source channel's tone is strongest in its DCP channel.
+    for &(f, src, dcp) in routes {
         let best = (0..ours.len().min(6))
             .max_by(|&a, &b| tone(&ours[a], f).total_cmp(&tone(&ours[b], f)))
             .unwrap();
-        if best != c || tone(&ours[c], f) < 0.01 {
+        if best != dcp || tone(&ours[dcp], f) < 0.01 {
             problems.push(format!(
-                "the {f} Hz tone of channel {c} is in DCP channel {best}"
+                "the {f} Hz tone of source channel {src} is in DCP channel {best}, not {dcp}"
             ));
         }
     }
     // Sync: the beep where ffmpeg has it, in every channel that has one.
     let mut offsets = Vec::new();
-    for c in (0..channels).filter(|&c| c != 3) {
-        match (beep(&ours[c]), beep(&theirs[c])) {
+    for &(f, src, dcp) in routes.iter().filter(|r| r.0 > 100.0) {
+        match (beep(&ours[dcp]), beep(&theirs[src])) {
             (Some(a), Some(b)) => offsets.push(a as i64 - b as i64),
-            (a, b) => problems.push(format!("channel {c}: beep at {a:?}, ffmpeg {b:?}")),
+            (a, b) => problems.push(format!("{f} Hz channel: beep at {a:?}, ffmpeg {b:?}")),
         }
     }
     let worst = offsets.iter().map(|o| o.abs()).max().unwrap_or(0);
     if worst > i64::from(resampled) {
         problems.push(format!("beep offsets vs ffmpeg {offsets:?} samples"));
     }
-    // Level and noise against ffmpeg, all channels together.
+    // Level and noise against ffmpeg, all routed channels together.
     let n = ours[0].len().min(theirs[0].len());
-    let a: Vec<f32> = (0..channels).flat_map(|c| ours[c][..n].to_vec()).collect();
-    let b: Vec<f32> = (0..channels)
-        .flat_map(|c| theirs[c][..n].to_vec())
+    let a: Vec<f32> = routes
+        .iter()
+        .flat_map(|r| ours[r.2][..n].to_vec())
+        .collect();
+    let b: Vec<f32> = routes
+        .iter()
+        .flat_map(|r| theirs[r.1][..n].to_vec())
         .collect();
     let db = snr(&a, &b);
     let bar = if resampled { 50.0 } else { 70.0 };
@@ -255,7 +289,7 @@ fn survey() {
     let Some(ffmpeg) = require(Tool::Ffmpeg) else {
         return;
     };
-    for &(name, channels, resampled, status) in FILES {
+    for &(name, routes, resampled, status) in FILES {
         if !corpus_dir().join(name).exists() {
             eprintln!("SKIP  {name} (cargo xtask fetch-corpus in ketkino/)");
             continue;
@@ -264,7 +298,7 @@ fn survey() {
             Works => String::new(),
             Gap(why) => format!("   [known gap, {why}]"),
         };
-        match check(&ffmpeg, name, channels, resampled) {
+        match check(&ffmpeg, name, routes, resampled) {
             Ok(m) => eprintln!("ok    {name}: {m}{gap}"),
             Err(m) => eprintln!("FAIL  {name}: {m}{gap}"),
         }
@@ -278,14 +312,14 @@ fn working_formats_make_correct_sound_tracks() {
         return;
     };
     let mut failed = Vec::new();
-    for &(name, channels, resampled, _) in FILES.iter().filter(|f| matches!(f.3, Works)) {
+    for &(name, routes, resampled, _) in FILES.iter().filter(|f| matches!(f.3, Works)) {
         if !corpus_dir().join(name).exists() {
             eprintln!(
                 "SKIPPED: {name} not in the Ketkino corpus (cargo xtask fetch-corpus in ketkino/)"
             );
             continue;
         }
-        match check(&ffmpeg, name, channels, resampled) {
+        match check(&ffmpeg, name, routes, resampled) {
             Ok(m) => eprintln!("ok    {name}: {m}"),
             Err(m) => failed.push(format!("{name}: {m}")),
         }
@@ -305,9 +339,9 @@ fn known_gaps_still_fail() {
         return;
     };
     let mut fixed = Vec::new();
-    for &(name, channels, resampled, status) in FILES {
+    for &(name, routes, resampled, status) in FILES {
         let Gap(why) = status else { continue };
-        if corpus_dir().join(name).exists() && check(&ffmpeg, name, channels, resampled).is_ok() {
+        if corpus_dir().join(name).exists() && check(&ffmpeg, name, routes, resampled).is_ok() {
             fixed.push(format!("{name} ({why})"));
         }
     }
@@ -498,4 +532,30 @@ fn silent_sound_gets_a_warning() {
         "{:?}",
         made.warnings
     );
+}
+
+// ---------------------------------------------------------------- S2: speaker masks, BWF
+
+/// Examine names the layout from the WAV's speaker mask and reads the BWF time reference.
+#[test]
+fn wav_layout_and_bwf_time_reference_are_examined() {
+    for (name, layout) in [
+        ("gen/sync_quad.wav", "quad"),
+        ("gen/sync_50.wav", "5.0 (back)"),
+        ("gen/pcm_s24_71.wav", "7.1"),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            continue;
+        }
+        let film = film_with(&path).unwrap();
+        let a = &film.content[0].examined.as_ref().unwrap().audio[0];
+        assert_eq!(a.layout, layout, "{name}");
+    }
+    let path = corpus_dir().join("gen/bwf_10h.wav");
+    if path.exists() {
+        let film = film_with(&path).unwrap();
+        let t = film.content[0].examined.as_ref().unwrap().audio[0].time_reference_seconds;
+        assert_eq!(t, Some(36_000.0), "10:00:00");
+    }
 }

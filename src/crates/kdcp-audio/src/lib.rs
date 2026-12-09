@@ -11,7 +11,7 @@ mod resample;
 
 pub use analysis::{Analysis, analyse};
 pub use blocker::{FrameBlocker, pack_24le};
-pub use mapping::{ChannelMap, DcpChannel, db_to_gain, gain_to_db};
+pub use mapping::{ChannelMap, DcpChannel, db_to_gain, gain_to_db, layout_name, speaker};
 pub use resample::Resampler;
 
 #[derive(Debug, thiserror::Error)]

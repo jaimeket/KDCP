@@ -333,6 +333,38 @@ fn video(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, container: (u32, u32)) 
     });
 }
 
+/// The mapping matrix's input labels: "In 1 L", "In 2 R"… when the file names its speakers.
+fn input_labels(inputs: usize, mask: Option<u32>) -> Vec<String> {
+    use kdcp_audio::speaker::*;
+    const NAMES: [(u32, &str); 11] = [
+        (FL, "L"),
+        (FR, "R"),
+        (FC, "C"),
+        (LFE, "LFE"),
+        (BL, "Lb"),
+        (BR, "Rb"),
+        (FLC, "Lc"),
+        (FRC, "Rc"),
+        (BC, "Cb"),
+        (SL, "Ls"),
+        (SR, "Rs"),
+    ];
+    let named: Vec<&str> = match mask.filter(|m| m.count_ones() as usize == inputs) {
+        Some(m) => (0..32)
+            .map(|b| 1u32 << b)
+            .filter(|b| m & b != 0)
+            .map(|b| NAMES.iter().find(|n| n.0 == b).map_or("", |n| n.1))
+            .collect(),
+        None => Vec::new(),
+    };
+    (0..inputs)
+        .map(|i| match named.get(i).filter(|n| !n.is_empty()) {
+            Some(n) => format!("In {} {n}", i + 1),
+            None => format!("In {}", i + 1),
+        })
+        .collect()
+}
+
 fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
     let streams = c
         .examined
@@ -370,6 +402,20 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
         .small()
         .color(t.text_faint),
     );
+    if let Some(t0) = s.time_reference_seconds {
+        let t0 = t0.max(0.0);
+        ui.label(
+            RichText::new(format!(
+                "BWF start {:02}:{:02}:{:02}.{:03} (time of day; not applied)",
+                (t0 / 3600.0) as u64 % 24,
+                (t0 / 60.0) as u64 % 60,
+                t0 as u64 % 60,
+                ((t0.fract()) * 1000.0) as u64
+            ))
+            .small()
+            .color(t.text_faint),
+        );
+    }
     if let Some(p) = &s.problem {
         ui.label(
             RichText::new(format!("Can't be decoded: {p}"))
@@ -392,9 +438,10 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
     section(ui, t, "Channel mapping");
     let inputs = s.channels as usize;
     if c.audio.mapping.inputs() != inputs || c.audio.mapping.outputs() != dcp_channels as usize {
-        c.audio.mapping = kdcp_audio::ChannelMap::default_for(inputs, dcp_channels as usize);
+        c.audio.mapping =
+            kdcp_audio::ChannelMap::for_layout(inputs, s.channel_mask, dcp_channels as usize);
     }
-    let in_labels: Vec<String> = (1..=inputs).map(|i| format!("In {i}")).collect();
+    let in_labels = input_labels(inputs, s.channel_mask);
     let out_labels: Vec<String> = OUTPUT_LABELS[..dcp_channels as usize]
         .iter()
         .map(|s| s.to_string())

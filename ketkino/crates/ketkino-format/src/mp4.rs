@@ -277,7 +277,7 @@ fn audio_info(t: &iso::Track) -> Option<AudioInfo> {
         Some(_) => bits = None,
         None => {}
     }
-    Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits })
+    Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits, channel_mask: None })
 }
 
 fn colour_info(c: &iso::ColorInfo) -> ColourInfo {

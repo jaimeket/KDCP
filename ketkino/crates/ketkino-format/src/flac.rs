@@ -234,7 +234,7 @@ impl FlacDemuxer {
                 extradata: [b"fLaC".as_slice(), &blocks].concat(),
                 language: None,
                 video: None,
-                audio: Some(AudioInfo { sample_rate: rate, channels: channels as u16, bits_per_sample: Some(bits) }),
+                audio: Some(AudioInfo { sample_rate: rate, channels: channels as u16, bits_per_sample: Some(bits), channel_mask: None }),
                 start_timecode: None,
             }],
             metadata: Vec::new(),
