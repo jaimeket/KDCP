@@ -16,7 +16,7 @@ ketkino-hw = { path = "../ketkino-hw" }
 log = { workspace = true }
 claxon = { workspace = true }
 image = { workspace = true }
-puremp3 = { workspace = true }
+nanomp3 = { workspace = true }
 lewton = { workspace = true }
 filmcraft-h264 = { workspace = true }
 filmcraft-hevc = { workspace = true }

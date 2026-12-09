@@ -7,6 +7,10 @@
 > 31% (2K) / 41% (4K) of a frame. The colour conversion is now 2× faster: **real `kdcp make`
 > +4.5% (2K)**. Fusion and NEON were measured and dropped. Read "Round 3 log (2026-12-09)" below,
 > then "Resume here".
+>
+> **2026-12-09: MP3 sound fixed.** Trimmed MP3 sources gave DCPs with **silent sound**, and
+> untrimmed ones had glitches (puremp3). Now nanomp3, matching ffmpeg at 128 dB, and audio
+> trims are exact. Real make 25 → 34 fps on ToS (the 7 s of failed decoding is gone).
 
 > **2026-10-09: Phase 2.5 closed by user decision** at 1.56× (2K) and 1.7× (4K) OpenJPEG, with
 > quality within 0.1 dB. The native encoder is the default (`kdcp_j2k::EncoderKind::Native`).
@@ -599,11 +603,56 @@ JPEG2000 into KetKino.
   - This is outside R3.2 but is the biggest real-world lever found. Check whether it also
     decodes from the file start to reach the trim point.
 
+**Sound: MP3 decoding was broken (2026-12-09).** Following up the 7.4 s sound phase:
+- **No sound at all after a seek.** `bench_audio` (new example: one seek, then in order, like
+  the sound pass) gave **0 audio blocks** after seeking to 180 s in ToS, and spent 8 s failing
+  through every packet to the end of the file. **Every DCP made from an MP3 source with a trim
+  had a silent sound track.**
+  - Cause: after the seek, the first frames need bit-reservoir data that wasn't decoded, and
+    puremp3 panicked (`decoder.rs:320`, negative index).
+  - `Mp3Decoder::send` then returned early without clearing its byte feed, so every later packet
+    was misaligned ("Only MPEG Layer III", `!mixed_block` assertions) and it never recovered.
+- **Glitches even without a seek.** Decoded from the start, puremp3 got **55 of 380 frames
+  wrong** (down to 4 dB SNR against ffmpeg; the median frame was 121 dB). It did the same fed
+  one continuous stream, so this is puremp3 itself (mixed/short blocks), not the wrapper.
+- **Fix:** `ketkino-codec/src/mp3.rs` now uses **nanomp3** (a safe pure-Rust port of minimp3,
+  MIT OR Apache-2.0, like Ketkino; puremp3 removed).
+  - It holds back one packet, because a frame is recognised once the next header is seen.
+  - Packet timestamps carry over, extrapolated for frames that don't start on a packet.
+  - Frames that can't be decoded become silence of the frame's length. The sound pass
+    concatenates samples and ignores timestamps, so dropping a frame would shift the rest of
+    the audio out of sync.
+  - Symphonia (MPL-2.0) was not used: it would add a licence obligation to the MIT bundle.
+- **Seek fixes in `kdcp-media`:**
+  - Audio-only seeks land 0.25 s early (`AUDIO_PREROLL_SECONDS`), so the reservoir is full at
+    the target.
+  - Audio is now cut at the exact target (`audio_from`). Before, it used video's half-frame
+    tolerance, so **every trimmed movie's sound started ~21 ms (half a frame at 24 fps) early**,
+    whatever the codec.
+- **Result on ToS** (against ffmpeg, interleaved f32):
+
+  | Case | Before | After |
+  |---|---|---|
+  | from 0 s, 10 s | 22.6 dB, 55/380 frames bad | **127.7 dB, 0 bad** |
+  | seek to 180 s, 30 s | no audio, 8.0 s | **127.6 dB, 0 bad, lag 0, 0.46 s** |
+
+- **Real `kdcp make`** (same 30 s ToS project, 2 alternating pairs): **28.6–29.7 s → 20.9–21.0 s
+  (24.2–25.2 → 34.3–34.4 fps, +37%)**, picture identical. The DCP's sound track, unwrapped with
+  `asdcp-unwrap` and measured with sox: **before peak 0.000000 (silent), after peak 0.37 / RMS
+  0.065.**
+- **Tests:**
+  - `mp3_with_transients_in_mov_matches_ffmpeg` (ketkino oracle, new corpus file
+    `gen/mp3_transients.mov`): old code 13.3 dB, fail; new 129.2 dB.
+  - `mp3_audio_after_a_seek_matches_ffmpeg_from_the_exact_time` (kdcp-testkit `media.rs`):
+    start time within 1 µs of the target, SNR > 90 dB.
+  - The old `mp3_matches_ffmpeg` test used a pure sine, which puremp3 decodes correctly, so it
+    never caught this.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4 and R3.2 colour:**
-1. **Sound phase (26% of a real make on ToS):** run sound alongside picture, and look at the
-   `puremp3` panics (they lose packets too: an audio-quality bug, not just speed).
+**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.2 colour and the MP3 fix:**
+1. **Sound alongside picture:** the sound pass still runs after picture. With MP3 fixed, the
+   whole make is now 21.0 s for a 20.8 s picture pass, so there is under 1% left to win.
 2. **Resize (15% of a frame):** our own separable Lanczos3 in f32 with FMA, checked against
    `fast_image_resize` output.
 3. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).

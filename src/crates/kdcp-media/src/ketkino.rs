@@ -58,8 +58,11 @@ pub struct KetkinoSource {
     reader: MediaReader,
     video: Option<VideoLane>,
     audio: Option<usize>,
-    /// Frames before this time are dropped (accurate seeking).
+    /// Video frames before this time are dropped (accurate seeking).
     discard_before: Option<f64>,
+    /// Audio before this time is dropped: the exact seek target (audio is cut to the sample,
+    /// without the half-frame tolerance video frames get).
+    audio_from: Option<f64>,
     convert: ConvertOptions,
     /// The first video frame, decoded at open to prove the stream is decodable.
     primed_video: Option<Frame>,
@@ -219,6 +222,7 @@ impl KetkinoSource {
             video,
             audio,
             discard_before: None,
+            audio_from: None,
             convert,
             primed_video,
             primed_audio,
@@ -280,7 +284,16 @@ impl MediaSource for KetkinoSource {
                     .and_then(|a| self.reader.stream(a).ok().map(|s| s.time_base))
             })
             .unwrap_or(ketkino_core::Rational::new(1, 1000));
-        let t = Timestamp::new((seconds / tb.as_f64()).round() as i64, tb);
+        // Audio-only reads start a little early: every audio packet is a random-access point,
+        // but MP3 frames borrow bit-reservoir data from the frames before them, so the first
+        // frames after the landing point can't be decoded. `audio_from` drops the extra.
+        let preroll = if self.video.is_none() && self.audio.is_some() {
+            AUDIO_PREROLL_SECONDS
+        } else {
+            0.0
+        };
+        let target = (seconds - preroll).max(0.0);
+        let t = Timestamp::new((target / tb.as_f64()).round() as i64, tb);
         self.reader
             .seek_raw(t)
             .map_err(|e| Error::Decode(format!("seek: {e}")))?;
@@ -293,6 +306,7 @@ impl MediaSource for KetkinoSource {
             .as_ref()
             .map_or(0.0, |v| 0.5 / v.frame_rate.to_f64());
         self.discard_before = Some(seconds - half_frame);
+        self.audio_from = Some(seconds);
         Ok(())
     }
 
@@ -409,7 +423,7 @@ impl MediaSource for KetkinoSource {
                 sample_rate: a.sample_rate,
                 samples: to_f32(&a),
             };
-            let block = match self.discard_before {
+            let block = match self.audio_from {
                 Some(d) => match trim_audio(block, d) {
                     Some(b) => b,
                     None => continue,
@@ -442,6 +456,10 @@ fn to_f32(a: &AudioFrame) -> Vec<f32> {
     }
     out
 }
+
+/// How far before the target an audio-only seek lands (about ten MP3 frames, enough to refill
+/// the 511-byte bit reservoir).
+const AUDIO_PREROLL_SECONDS: f64 = 0.25;
 
 /// Drops the part of a block before `start` seconds; `None` if all of it is earlier.
 fn trim_audio(mut block: AudioBlock, start: f64) -> Option<AudioBlock> {

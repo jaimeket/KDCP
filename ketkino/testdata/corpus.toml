@@ -140,6 +140,13 @@ name = "gen/mp3_stereo.mp3"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "sine=frequency=220:sample_rate=44100:duration=3", "-c:a", "libmp3lame", "-b:a", "192k"]
 
+# Tones with sharp noise bursts in each channel: the transients force short and mixed blocks
+# and joint stereo (what puremp3 got wrong), in a QuickTime file like real camera/web sources.
+[[file]]
+name = "gen/mp3_transients.mov"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*220*t)+0.6*(random(0)-0.5)*lt(mod(t\\,0.3)\\,0.01)|0.5*sin(2*PI*330*t)+0.6*(random(1)-0.5)*lt(mod(t+0.13\\,0.41)\\,0.008):s=44100:d=6", "-c:a", "libmp3lame", "-b:a", "192k"]
+
 [[file]]
 name = "gen/opus_stereo.mkv"
 kind = "generate"

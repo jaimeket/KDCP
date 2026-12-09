@@ -304,6 +304,13 @@ fn mp3_matches_ffmpeg() {
 }
 
 #[test]
+fn mp3_with_transients_in_mov_matches_ffmpeg() {
+    // Short and mixed blocks and joint stereo, packet by packet from a QuickTime file. puremp3
+    // got about 1 frame in 7 of this kind of audio wrong (GPUa.md round 3); nanomp3 matches.
+    expect_audio_close_inside("gen/mp3_transients.mov", 0, 100.0, 2 * 1152);
+}
+
+#[test]
 fn aiff_pcm_is_bit_exact() {
     require_tool!(Tool::Ffmpeg);
     for (name, fmt) in [("gen/pcm16_stereo.aiff", "s16le"), ("gen/pcm24_stereo.aiff", "s24le")] {

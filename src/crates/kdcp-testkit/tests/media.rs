@@ -115,3 +115,98 @@ fn seek_lands_on_the_requested_frame() {
         );
     }
 }
+
+/// The sound pass opens a movie's audio alone and seeks to the trim point. With MP3 (frames
+/// borrow bit-reservoir data from earlier frames) that once gave no audio at all after the seek,
+/// and a half-frame early start for every codec (GPUa.md round 3). Audio must match FFmpeg's
+/// decode from exactly the target time.
+#[test]
+fn mp3_audio_after_a_seek_matches_ffmpeg_from_the_exact_time() {
+    let Some(ffmpeg) = require(Tool::Ffmpeg) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("mp3.mov");
+    let audio = "aevalsrc=0.5*sin(2*PI*220*t)+0.6*(random(0)-0.5)*lt(mod(t\\,0.3)\\,0.01)\
+                 |0.5*sin(2*PI*330*t)+0.6*(random(1)-0.5)*lt(mod(t+0.13\\,0.41)\\,0.008)\
+                 :s=44100:d=5";
+    let status = std::process::Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("testsrc2=size=320x240:rate=24:duration=5")
+        .args(["-f", "lavfi", "-i", audio])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+        ])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let reference = std::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            "2",
+            "-t",
+            "2",
+            "-i",
+        ])
+        .arg(&clip)
+        .args(["-map", "0:a", "-f", "f32le", "-"])
+        .output()
+        .unwrap()
+        .stdout;
+    let theirs: Vec<f32> = reference
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert!(theirs.len() > 100_000, "ffmpeg reference too short");
+
+    for (name, backend) in backends() {
+        let sel = StreamSelection {
+            video: false,
+            audio: Some(0),
+        };
+        let mut src = backend.open(&clip, sel).unwrap();
+        src.seek(2.0).unwrap();
+        let mut ours: Vec<f32> = Vec::new();
+        let mut first = None;
+        while ours.len() < theirs.len() {
+            let Some(b) = src.next_audio().unwrap() else {
+                break;
+            };
+            first.get_or_insert(b.time_seconds);
+            ours.extend_from_slice(&b.samples);
+        }
+        assert!(
+            (first.unwrap() - 2.0).abs() < 1e-6,
+            "{name}: audio starts at {first:?}"
+        );
+        assert!(ours.len() >= theirs.len(), "{name}: audio ends early");
+        let (mut err, mut sig) = (0f64, 0f64);
+        for (a, b) in ours.iter().zip(&theirs) {
+            err += ((a - b) as f64).powi(2);
+            sig += (*b as f64).powi(2);
+        }
+        let snr = 10.0 * (sig / err.max(1e-30)).log10();
+        assert!(snr > 90.0, "{name}: SNR {snr:.1} dB against FFmpeg");
+    }
+}
