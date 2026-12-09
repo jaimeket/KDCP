@@ -8,6 +8,11 @@
 > +4.5% (2K)**. Fusion and NEON were measured and dropped. Read "Round 3 log (2026-12-09)" below,
 > then "Resume here".
 >
+> **2026-12-09: R3.3 GPU Tier-1 closed on the M1 (no-go, measured).** The MQ coder is the
+> serial core of Tier-1. On the GPU it alone takes 64–83 ms per 2K frame in the cooperative
+> layout, against ~16 ms of all-core CPU Tier-1. Details in "R3.3" below; the probe
+> (`gpu_mq_probe`) is kept to re-run on a Pro/Max Mac.
+>
 > **2026-12-09: λ estimate for Maximum and High done (R3.1.5).** Maximum, and High at 2K, now
 > estimate each frame's λ from a sample of its own blocks instead of the previous frame's.
 > Maximum: benches +5–10% (2K) and +8% (4K) at −0.01 dB; real make at 250 Mbit/s +3% (2K) and
@@ -50,7 +55,7 @@
 | R3.1.4 Early-stop waste | **done 2026-12-09** | The scene-cut λ estimate was not needed; Standard's floor margin went 0.5 → 0.7 instead, with λ re-matched (2K 990, 4K 1150): +9% 2K / +5–8% 4K at the same size, −0.04/−0.06 dB |
 | R3.1.5 λ estimate for Maximum and High | **done 2026-12-09** | Sampled estimate (1 block in 8, coded to ¼ of the hint): Maximum kept bytes 76% → 84%, recodes gone; benches 2K +5–10% (−0.01 dB), 4K +8% (−0.01 dB); real make at 250 Mbit/s 2K +3%, 4K +8.6%. High 2K: stretch +3–5%, real make +3–6%, same quality; High 4K stays on the hint (no gain) |
 | R3.2 Front end | **done 2026-12-09** | Colour: FMA DCDM + vectorisable passes, 2K 18.7 → 11.3 ms, 4K 75 → 44 ms (1 thread), real make +4.5%. **Resize: own Lanczos3, 1.6–2.4× faster, real make +11% (2K) / +10% (4K).** Fusion into the DWT and hand NEON measured, no gain |
-| R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
+| R3.3 Cooperative GPU Tier-1 | **closed on the M1 2026-12-09 (no-go)** | MQ-only probe: one SIMD group per block can't go below 64–83 ms per 2K frame (CPU all-core Tier-1 ≈ 16 ms/frame). A CPU-modelling / GPU-MQ split doesn't pay either: a CPU rate estimate for early stop costs as much as MQ. Probe `gpu_mq_probe` kept for Pro/Max Macs |
 
 **Current step:** **B: CPU encoder deep optimisation.**
 - **Targets (M1, Tears of Steel):** ≥38 fps 2K Scope 150 Mbit/s and ≥13 fps 4K Scope
@@ -769,17 +774,64 @@ JPEG2000 into KetKino.
   - **Real `kdcp make`**, 2K scope High (default bit rate), 2 pairs: 24.3–25.2 s → 23.7 s
     (28.6–29.6 → 30.4 fps, +3–6%), mean 150.9 Mbit/s both.
 
+**R3.3: GPU Tier-1, go/no-go on the M1 (2026-12-09).**
+- **Why a probe first:** a cooperative kernel (one SIMD group per block, lanes building
+  contexts in parallel) still runs the MQ coder serially per block. Timing MQ alone on the GPU
+  gives a floor for any such kernel, assuming all the context modelling were free.
+- **Probe:**
+  - Feature `mq-trace` (kdcp-j2k, off by default; kdcp-testkit forwards it) records each
+    `MqEncoder::encode` symbol per thread.
+  - `gpu/probe.rs` + `probe.wgsl` run only the MQ coder over those symbols, in two layouts: one
+    lane per block, and one 32-lane workgroup per block with one lane coding.
+  - Example `gpu_mq_probe` (needs `--features mq-trace`) records real ToS frames, checks every
+    GPU and CPU-replayed codeword byte for byte against Tier-1 (0 mismatches), and times
+    everything.
+- **Results, per 2K frame (4 ToS frames, 5424 blocks, Swapouts flat):**
+
+  | | Full coding (18.6 M symbols) | Early stop λ 15 (14.3 M) |
+  |---|---|---|
+  | CPU Tier-1, 1 thread | 181 ms | 148 ms |
+  | CPU MQ replay, 1 thread / all threads | 99 / 18.4 ms | 76 / 13.8 ms |
+  | CPU rate estimate only (context states + cost table), 1 thread | 92 ms | 70 ms |
+  | **GPU MQ, one lane per block** | **18.0 ms** | **15.0 ms** |
+  | **GPU MQ, one SIMD group per block (cooperative layout)** | **83 ms** | **64 ms** |
+  | CPU Tier-1, all threads, alone → with the GPU busy | 36.9 → 38.0 ms | 29.0 → 29.5 ms |
+
+- **Cooperative kernel: no-go on this M1.** Its floor (64–83 ms/frame, with modelling free) is
+  4–5× the CPU's all-core Tier-1 time per frame (~16 ms in the real encoder, ~29 ms here
+  without its frame-level parallelism). It could add at most a small fraction of a frame's
+  worth of throughput.
+- **New finding: the MQ coder runs well with one lane per block** (18 ms/frame, about all 8 CPU
+  cores' worth): MQ diverges little. The 2026-10 spike was slow because of the context
+  modelling, not MQ.
+- **So, CPU modelling + GPU MQ? Also not worth it:**
+  - Early stop needs each pass's byte count while coding. A CPU-side estimate from the context
+    states costs about as much as the MQ coder itself (92 vs 99 ms): the per-context state chain
+    is the cost, not the byte output.
+  - Without early stop the CPU models ~30% more symbols at Maximum, and far more at Standard,
+    which skips the most planes.
+  - The GPU caps it: full 2K MQ at 18 ms/frame ≈ 55 fps, and ~13 fps at 4K, below the CPU's
+    ~18 fps there. And 37 MB of symbols per 2K frame would have to be handed over.
+- **GPU load barely slows the CPU now** (2–3%), unlike the hybrid of 2026-10. That is no
+  longer the obstacle; the M1's GPU size is.
+- **On a Pro/Max/Ultra Mac** (16–80 GPU cores against 8 here), re-run first:
+  `cargo run --release -p kdcp-testkit --features mq-trace --example gpu_mq_probe -- --media
+  <ToS 1080p> --frames 4`. The cooperative floor scales with GPU cores. If it falls well
+  below the CPU's per-frame Tier-1 time there, the cooperative kernel is worth building.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.1.5, R3.2 (colour, resize) and the MP3
-fix:**
+**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.1.5, R3.2 (colour, resize), R3.3 (no-go
+on the M1) and the MP3 fix:**
 1. **Where a 2K frame goes now** (`bench_frontend`, 1 thread, 112.8 ms): encode 89.0 ms (79%),
    colour 11.0 (10%), resize 8.6 (8%), crop + `to_f32` and place 4.2 (4%). The encoder is the
    lever again.
 2. **Sound alongside picture:** under 1% left to win (the make is 18.7 s for an ~18.5 s
    picture pass). Not worth it.
-3. R3.3 GPU Tier-1 only on Pro/Max hardware.
-4. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
+3. **GPU Tier-1:** closed on the M1. On a Pro/Max Mac, run `gpu_mq_probe` first (see R3.3).
+4. **Round 3 is done.** What's left is CPU Tier-1 itself: the serial modelling and MQ chain
+   (round 2's idea 1, a modelling redesign) is the only big lever, and it is uncertain.
+5. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 
 **Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
 absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality

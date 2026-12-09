@@ -32,3 +32,11 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# R3.3 GPU probe only (GPUa.md): records MQ symbols, which slows Tier-1.
+mq-trace = ["kdcp-j2k/mq-trace"]
+
+[[example]]
+name = "gpu_mq_probe"
+required-features = ["mq-trace"]

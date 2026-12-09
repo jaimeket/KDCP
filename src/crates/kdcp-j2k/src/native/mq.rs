@@ -175,6 +175,8 @@ impl MqEncoder {
     /// address taken, so they stay in registers.
     #[inline(always)]
     pub fn encode(&mut self, cx: usize, d: u8) {
+        #[cfg(feature = "mq-trace")]
+        trace::push(cx, d);
         let slot = cx & (SLOTS - 1);
         let rec = self.state[slot];
         let qe = (rec & 0xFFFF) as u32;
@@ -421,5 +423,34 @@ mod tests {
             enc.flush().len() < 100,
             "100k MPS symbols should take a few bytes"
         );
+    }
+}
+
+/// Records every symbol the MQ coder encodes on this thread (`mq-trace` feature, for the R3.3
+/// GPU probe in GPUa.md): `(cx << 1) | d` per symbol.
+#[cfg(feature = "mq-trace")]
+pub mod trace {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SYMBOLS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
+    #[inline(always)]
+    pub(crate) fn push(cx: usize, d: u8) {
+        if ON.get() {
+            SYMBOLS.with_borrow_mut(|s| s.push(((cx as u16) << 1) | u16::from(d)));
+        }
+    }
+
+    /// Turns recording on or off for this thread (on by default).
+    pub fn enable(on: bool) {
+        ON.set(on);
+    }
+
+    /// The symbols recorded since the last call.
+    pub fn take() -> Vec<u16> {
+        SYMBOLS.take()
     }
 }

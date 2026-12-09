@@ -20,6 +20,8 @@ bytemuck = { workspace = true, optional = true, features = ["derive"] }
 [features]
 default = ["gpu"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Records MQ symbols per thread (GPU probe only; slows Tier-1).
+mq-trace = []
 
 [lints]
 workspace = true

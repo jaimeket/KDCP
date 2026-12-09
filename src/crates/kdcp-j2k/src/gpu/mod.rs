@@ -5,6 +5,9 @@
 
 use std::sync::mpsc;
 
+#[cfg(feature = "mq-trace")]
+pub mod probe;
+
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
