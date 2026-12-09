@@ -2,7 +2,7 @@
 # ~/.local/kdcp-tools/ketkino-corpus and are never committed.
 #
 # kind = "url"      download `url`, check `sha256` of the download; if `unzip`, extract it.
-# kind = "generate" make the file with ffmpeg: `args` are the arguments between "-y" and the output
+# kind = "generate" make the file with ffmpeg (or `tool`, e.g. "lame", given `args` + output path): `args` are the arguments between "-y" and the output
 #                   path. Output differs a little between ffmpeg builds, so these have no hash.
 #                   `{corpus}` in an argument is the corpus directory (to start from an earlier entry).
 # kind = "truncate" copy `from` and keep only the first `bytes` bytes (damaged-file set).
@@ -206,11 +206,17 @@ name = "gen/mp3_mpeg25_8k_mono.mp3"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "16k"]
 
-# ID3v2.3 with a cover picture at the start, ID3v1 at the end.
+# A cover picture, for the tagged MP3 below.
+[[file]]
+name = "gen/cover.jpg"
+kind = "generate"
+args = ["-f", "lavfi", "-i", "color=c=red:s=300x300", "-frames:v", "1"]
+
+# ID3v2.3 with a cover picture at the start, ID3v1 at the end (music files usually look like this).
 [[file]]
 name = "gen/mp3_id3_cover.mp3"
 kind = "generate"
-args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2", "-f", "lavfi", "-i", "color=c=red:s=300x300:d=1", "-map", "0", "-map", "1", "-frames:v", "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic", "-id3v2_version", "3", "-write_id3v1", "1", "-metadata", "title=KDCP", "-c:a", "libmp3lame", "-b:a", "128k"]
+args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3", "-i", "{corpus}/gen/cover.jpg", "-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic", "-id3v2_version", "3", "-write_id3v1", "1", "-metadata", "title=KDCP", "-c:a", "libmp3lame", "-b:a", "128k"]
 
 # AAC (S4). HE-AAC is made by Apple's encoder through ffmpeg (`aac_at`, profile 4 = HE, 28 = HE v2).
 [[file]]
@@ -428,6 +434,11 @@ kind = "generate"
 args = ["-i", "{corpus}/gen/sync_stereo.wav", "-c:a", "libmp3lame", "-b:a", "256k"]
 
 [[file]]
+name = "gen/sync_stereo_22k.mp3"
+kind = "generate"
+args = ["-i", "{corpus}/gen/sync_stereo.wav", "-ar", "22050", "-c:a", "libmp3lame", "-b:a", "128k"]
+
+[[file]]
 name = "gen/sync_stereo_44k.mp3"
 kind = "generate"
 args = ["-i", "{corpus}/gen/sync_stereo.wav", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "256k"]
@@ -448,6 +459,18 @@ args = ["-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*300*t)+0.8*sin(2*PI*1000*t)*
 name = "gen/bwf_10h.wav"
 kind = "generate"
 args = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-ac", "2", "-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "time_reference=1728000000"]
+
+# Free format (no bit-rate index; LAME --freeformat), from the 44.1 kHz WAV below.
+[[file]]
+name = "gen/sync_stereo_44k.wav"
+kind = "generate"
+args = ["-i", "{corpus}/gen/sync_stereo.wav", "-ar", "44100", "-c:a", "pcm_s16le"]
+
+[[file]]
+name = "gen/mp3_free_format.mp3"
+kind = "generate"
+tool = "lame"
+args = ["--quiet", "--freeformat", "-b", "448", "{corpus}/gen/sync_stereo_44k.wav"]
 
 # --- Damaged files ---
 [[file]]

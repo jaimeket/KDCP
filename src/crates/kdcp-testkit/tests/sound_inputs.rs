@@ -63,6 +63,7 @@ const FILES: &[(&str, Routes, bool, Status)] = &[
     ("gen/sync_50.wav", R50, false, Works),
     ("gen/sync_stereo.mp3", R20, false, Works),
     ("gen/sync_stereo_44k.mp3", R20, true, Works),
+    ("gen/sync_stereo_22k.mp3", R20, true, Works),
     ("gen/sync_51_aac.m4a", R51, false, Works),
     (
         "gen/sync_51_heaac.m4a",

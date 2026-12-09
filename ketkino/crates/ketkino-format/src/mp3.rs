@@ -27,6 +27,10 @@ struct FrameHeader {
     channels: u16,
     samples: u32,
     version: u8,
+    /// Free format (bit-rate index 0): `len` is only the padding until the scan measures it.
+    free: bool,
+    /// Padding bytes in this frame (0, or 1 slot: 4 bytes for layer I, 1 otherwise).
+    pad_bytes: u32,
 }
 
 fn parse_header(h: &[u8]) -> Option<FrameHeader> {
@@ -39,9 +43,6 @@ fn parse_header(h: &[u8]) -> Option<FrameHeader> {
         return None;
     }
     let br_idx = (h[2] >> 4) as usize;
-    if br_idx == 0 {
-        return None; // free format isn't supported
-    }
     let lsf = version != 3;
     let kbps = match (lsf, layer) {
         (false, 1) => [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
@@ -64,7 +65,43 @@ fn parse_header(h: &[u8]) -> Option<FrameHeader> {
         (_, false) => (144 * kbps / sample_rate + pad, 1152),
         (_, true) => (72 * kbps / sample_rate + pad, 576),
     };
-    Some(FrameHeader { len, layer, sample_rate, channels: if h[3] >> 6 == 3 { 1 } else { 2 }, samples, version })
+    let pad_bytes = if layer == 1 { pad * 4 } else { pad };
+    Some(FrameHeader { len, layer, sample_rate, channels: if h[3] >> 6 == 3 { 1 } else { 2 }, samples, version, free: br_idx == 0, pad_bytes })
+}
+
+/// Where the audio ends: before an ID3v1 tag (`TAG`, the last 128 bytes, maybe preceded by a
+/// 227-byte `TAG+` extension), then before an APEv2 tag (a 32-byte `APETAGEX` footer whose size
+/// covers the items and the footer, plus a 32-byte header when its flag says so).
+/// The largest free-format frame looked for: layer III at 640 kbit/s and 8 kHz (MPEG-2.5).
+const MAX_FREE_FRAME: usize = 5760;
+
+/// A free-format frame's length without padding: the distance to the next header with the same
+/// fixed fields (sync, version, layer, bit-rate index 0, sample rate), less this frame's padding.
+fn free_format_len(data: &[u8], at: usize, h: &FrameHeader) -> Option<u32> {
+    let (b1, b2) = (data[at + 1], data[at + 2] & 0xFC);
+    let last = (at + MAX_FREE_FRAME).min(data.len().saturating_sub(4));
+    (at + 4..=last).find(|&p| data[p] == 0xFF && data[p + 1] == b1 && data[p + 2] & 0xFC == b2).map(|p| (p - at) as u32 - h.pad_bytes)
+}
+
+fn audio_end(src: &dyn ByteSource, start: u64, len: u64) -> Result<u64> {
+    let mut end = len;
+    let mut tail = [0u8; 4];
+    if end >= start + 128 && src.read_at(end - 128, &mut tail[..3])? == 3 && &tail[..3] == b"TAG" {
+        end -= 128;
+        if end >= start + 227 && src.read_at(end - 227, &mut tail)? == 4 && &tail == b"TAG+" {
+            end -= 227;
+        }
+    }
+    let mut footer = [0u8; 32];
+    if end >= start + 32 && src.read_at(end - 32, &mut footer)? == 32 && &footer[..8] == b"APETAGEX" {
+        let size = u32::from_le_bytes([footer[12], footer[13], footer[14], footer[15]]) as u64;
+        let flags = u32::from_le_bytes([footer[20], footer[21], footer[22], footer[23]]);
+        let header = if flags & (1 << 31) != 0 { 32 } else { 0 };
+        if size + header <= end - start {
+            end -= size + header;
+        }
+    }
+    Ok(end)
 }
 
 impl Mp3Demuxer {
@@ -76,8 +113,11 @@ impl Mp3Demuxer {
             let size = id3[6..10].iter().fold(0u64, |a, &b| (a << 7) | (b & 0x7F) as u64);
             start = 10 + size + if id3[5] & 0x10 != 0 { 10 } else { 0 };
         }
+        // Tags at the end aren't audio, and the last frame must chain to the end of the audio, not
+        // to a tag (it used to be dropped when an ID3v1 or APE tag followed it).
+        let end = audio_end(src.as_ref(), start, len)?;
         // The whole audio part, in memory, to chain headers quickly (an MP3 is rarely over 50 MB).
-        let body_len = len.saturating_sub(start).min(1 << 31) as usize;
+        let body_len = end.saturating_sub(start).min(1 << 31) as usize;
         let mut data = vec![0u8; body_len];
         src.read_exact_at(start, &mut data)?;
         let mut frames = Vec::new();
@@ -86,11 +126,24 @@ impl Mp3Demuxer {
         // Where the last audio frame ended: damaged bytes between two frames stand for the frames
         // they destroyed, so the timeline keeps their place (and a reader can fill it).
         let mut last_end: Option<usize> = None;
+        // A free-format stream's frame length without padding, once measured.
+        let mut free_len: Option<u32> = None;
         while at + 4 <= data.len() {
-            let Some(h) = parse_header(&data[at..]) else {
+            let Some(mut h) = parse_header(&data[at..]) else {
                 at += 1;
                 continue;
             };
+            if h.free {
+                // Free format: every frame has the same length apart from padding, measured once.
+                let base = match free_len.or_else(|| free_format_len(&data, at, &h)) {
+                    Some(l) => l,
+                    None => {
+                        at += 1;
+                        continue;
+                    }
+                };
+                h.len = base + h.pad_bytes;
+            }
             let end = at + h.len as usize;
             // The next frame must start right after this one (or the file must end).
             let chained = end + 4 > data.len()
@@ -121,14 +174,19 @@ impl Mp3Demuxer {
                 at += 1;
                 continue;
             }
+            // (A tag between frames, as in joined files, isn't lost audio.)
             if let Some(e) = last_end
                 && at > e
                 && h.len > 0
+                && !(data[e..].starts_with(b"ID3") || data[e..].starts_with(b"TAG") || data[e..].starts_with(b"APETAGEX"))
             {
                 let lost = ((at - e) as f64 / h.len as f64).round() as u64;
                 samples_done += lost * h.samples as u64;
             }
             last_end = Some(end);
+            if h.free {
+                free_len = Some(h.len - h.pad_bytes);
+            }
             let size = h.len.min((data.len() - at) as u32);
             frames.push((start + at as u64, size, samples_done));
             samples_done += h.samples as u64;

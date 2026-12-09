@@ -50,9 +50,11 @@ const FILES: &[(&str, Bar, Status)] = &[
     // MP3 (S3)
     ("gen/mp3_mpeg2_22k_mono.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
     ("gen/mp3_mpeg25_8k_mono.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
-    ("gen/mp3_id3_cover.mp3", Bar::Lossy { edge: 2 * 1152 }, Gap("S3: an ID3v2 cover picture: no audio decoded")),
+    ("gen/mp3_id3_cover.mp3", Bar::Lossy { edge: 2 * 1152 }, Works),
+    ("gen/sync_stereo_44k.wav", Bar::Exact, Works),
     ("gen/sync_stereo.mp3", Bar::Lossy { edge: 2 * 1152 }, Works),
     ("gen/sync_stereo_44k.mp3", Bar::Lossy { edge: 2 * 1152 }, Works),
+    ("gen/sync_stereo_22k.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
     // AAC (S4)
     ("gen/aac_51.m4a", Bar::Lossy { edge: 0 }, Works),
     ("gen/aac_71.m4a", Bar::Lossy { edge: 0 }, Gap("S4: 7.1 AAC: 'invalid configuration: no channels'")),
@@ -345,4 +347,66 @@ fn rf64_over_4_gb() {
     });
     std::fs::remove_file(&path).unwrap();
     result.unwrap();
+}
+
+/// Our decode of `data`'s first audio stream: sample frames.
+fn sample_frames(data: Vec<u8>) -> u64 {
+    let demux = ketkino_format::open(Arc::new(ketkino_core::MemorySource(data))).unwrap();
+    let mut r = ketkino_codec::StreamReader::new(demux, 0).unwrap();
+    let mut n = 0;
+    while let Some(Frame::Audio(a)) = r.next_frame().unwrap() {
+        n += a.samples as u64;
+    }
+    n
+}
+
+/// S3: an MP3 ending in an APEv2 tag and an ID3v1 tag (as taggers leave them) keeps every frame:
+/// the last frame used to be dropped because a tag, not a frame header, followed it.
+#[test]
+fn mp3_tags_at_the_end_cost_no_audio() {
+    let path = corpus_dir().join("gen/sync_stereo.mp3");
+    if !path.exists() {
+        return;
+    }
+    let clean = std::fs::read(&path).unwrap();
+    let want = sample_frames(clean.clone());
+    // APEv2: header, one item (Title = KDCP), footer; then a 128-byte ID3v1 tag.
+    let item = [&5u32.to_le_bytes()[..], &0u32.to_le_bytes(), b"Title\0", b"KDCP"].concat();
+    let tag_size = (item.len() + 32) as u32;
+    let ape = |flags: u32| [&b"APETAGEX"[..], &2000u32.to_le_bytes(), &tag_size.to_le_bytes(), &1u32.to_le_bytes(), &flags.to_le_bytes(), &[0u8; 8]].concat();
+    let mut tagged = clean;
+    tagged.extend(ape(0xA000_0000)); // header: has a header, this is the header
+    tagged.extend(&item);
+    tagged.extend(ape(0x8000_0000)); // footer: has a header
+    let mut v1 = vec![0u8; 128];
+    v1[..3].copy_from_slice(b"TAG");
+    v1[3..7].copy_from_slice(b"KDCP");
+    tagged.extend(v1);
+    assert_eq!(sample_frames(tagged), want, "samples lost to the tags at the end");
+}
+
+/// S3: free-format MP3 (no bit rate in the header; LAME `--freeformat`). ffmpeg can't decode it
+/// ("Header missing"), so mpg123 is the reference here.
+#[test]
+fn free_format_mp3_matches_mpg123() {
+    let name = "gen/mp3_free_format.mp3";
+    let path = corpus_dir().join(name);
+    let mpg123 = ["/opt/homebrew/bin/mpg123", "/usr/local/bin/mpg123"].into_iter().map(std::path::PathBuf::from).find(|p| p.is_file());
+    let (true, Some(mpg123)) = (path.exists(), mpg123) else {
+        eprintln!("SKIPPED: {name} or mpg123 missing");
+        return;
+    };
+    let out = std::process::Command::new(mpg123).args(["-q", "-e", "f32", "-s"]).arg(&path).output().unwrap();
+    assert!(out.status.success());
+    let (ours, format, channels, rate) = decode(name).unwrap();
+    assert_eq!((format, channels, rate), (SampleFormat::F32, 2, 44_100));
+    let frame = channels * 4;
+    let (n_ours, n_theirs) = (ours.len() / frame, out.stdout.len() / frame);
+    eprintln!("{name}: {n_ours} vs mpg123 {n_theirs} sample frames");
+    assert!(n_ours.abs_diff(n_theirs) <= 1152, "length");
+    let n = n_ours.min(n_theirs);
+    let edge = 2 * 1152;
+    let db = snr_f32le(&ours[edge * frame..(n - edge) * frame], &out.stdout[edge * frame..(n - edge) * frame]);
+    eprintln!("{name}: SNR {db:.1} dB vs mpg123");
+    assert!(db >= LOSSY_DB, "SNR {db:.1} dB");
 }

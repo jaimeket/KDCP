@@ -98,7 +98,9 @@ const KNOWN_DIFFS: &[(&str, &str)] = &[
     ("gen/heaac_", "S4: HE-AAC is probed at its AAC-LC core rate (and v2 as mono) until AudioToolbox"),
     ("gen/sync_51_heaac.m4a", "S4: HE-AAC is probed at its AAC-LC core rate until AudioToolbox"),
     ("gen/eac3_71.ts", "S7: E-AC-3 in TS isn't mapped to CodecId::Eac3 with its 7.1 layout yet"),
-    ("gen/mp3_id3_cover.mp3", "S3: ffprobe shows the ID3 cover picture as a stream; we don't"),
+    ("gen/mp3_free_format.mp3", "ffprobe can't read free-format MP3 (0 Hz, 0 channels); checked against mpg123 instead"),
+    ("gen/cover.jpg", "a helper picture for mp3_id3_cover.mp3; still-image defaults (24 fps, sRGB) differ by design"),
+    ("gen/mp3_id3_cover.mp3", "by design: ffprobe shows the ID3 cover picture as a video stream; KDCP has no use for it"),
 ];
 
 #[test]

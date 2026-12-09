@@ -1052,10 +1052,16 @@ Tasks, in order:
       The BWF time reference reaches `ExaminedAudio::time_reference_seconds`, and the Audio tab
       shows it as "BWF start 10:00:00.000 (time of day; not applied)". 64-bit float, u8, 7.1
       and > 4 GB RF64 (a sparse 5 GiB file, read to its last sample) are tested.
-- [ ] **S3. MP3 remainder:** MPEG-2/2.5 and mono already pass (S0). Found in S0: **an MP3
-      with an ID3v2 cover picture decodes to nothing** (common in music files). Free format and
-      tags. Resample 22.05/24 kHz to
-      48 kHz with a test.
+- [x] **S3. MP3 remainder** (done 2026-12-10, see §14). The S0 "no audio with a cover picture"
+      was a bad test file (the recipe's `-frames:v 1` cut the output to 0.06 s), not a decoder
+      bug. The real bug: **the last frame was dropped when a tag (ID3v1, APEv2) followed it**,
+      because the scanner only keeps a frame followed by a frame header. Trailing ID3v1 (and
+      `TAG+`) and APEv2 tags are now stripped before the scan, and tags between frames don't
+      count as lost frames. **Free-format MP3** (LAME `--freeformat`; ffmpeg can't decode it)
+      now works: the demuxer measures the frame length from the next header, and the decoder
+      holds back two packets instead of one so nanomp3 can do the same. Exact length, 129.7 dB
+      against `mpg123`. MPEG-2/2.5 and mono already worked; a 22.05 kHz MP3 makes a correct
+      48 kHz DCP (81.3 dB, 0 samples offset).
 - [ ] **S4. AAC through AudioToolbox.** Add a `ketkino-hw::audio` module (AudioConverter FFI;
       `ketkino-hw` is the only crate allowed `unsafe`, and every block gets a `// SAFETY:` note).
       Packets in with their `AudioStreamPacketDescription`, the ASC/`esds` as the magic cookie,
@@ -1772,3 +1778,13 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   `seven_one_into_five_one_folds_the_rear_surrounds`; `kdcp-testkit`
   `wav_layout_and_bwf_time_reference_are_examined` and the sync table. fmt, clippy clean; tests of
   the touched crates pass in both workspaces.
+- 2026-12-10 — **Phase 11 S3: MP3.** Trailing ID3v1/`TAG+`/APEv2 tags stripped before the
+  frame scan (the last frame used to be lost); free-format MP3 (frame length measured; two packets
+  held back in `Mp3Decoder`), 441000 = 441000 samples, 129.7 dB against mpg123 (ffmpeg can't
+  decode free format); tags between frames aren't counted as lost frames. The S0 cover-picture
+  "bug" was the corpus recipe (fixed: `gen/cover.jpg` made first; 132300 = 132300 samples,
+  129.6 dB). xtask: `generate` entries may name a `tool` (`lame`). Corpus + `mp3_free_format.mp3`,
+  `sync_stereo_44k.wav`, `sync_stereo_22k.mp3`, `cover.jpg`. End to end, the 22.05 kHz MP3: 81.3 dB,
+  0 samples offset. Probe oracle: free format, the cover JPEG and the cover stream are known
+  differences with reasons. fmt, clippy clean; Ketkino format/codec/cli/xtask and KDCP testkit
+  media/sound tests pass.

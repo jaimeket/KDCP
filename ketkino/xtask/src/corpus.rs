@@ -25,6 +25,9 @@ pub struct Entry {
     bytes: Option<u64>,
     /// For `generate`: the real output (a pattern such as `seq/f_%04d.png`) when `name` is just the first file.
     output: Option<String>,
+    /// For `generate`: the program to run instead of ffmpeg (`lame`, for free-format MP3, which
+    /// ffmpeg can't write). It gets `args` then the output path, and no ffmpeg options.
+    tool: Option<String>,
     /// Part of the `bench` set.
     #[serde(default)]
     pub bench: bool,
@@ -115,6 +118,19 @@ fn make(e: &Entry, dir: &Path, target: &Path) -> Result<(), String> {
             }
         }
         "generate" => {
+            if let Some(tool) = &e.tool {
+                let corpus = dir.to_string_lossy();
+                let args: Vec<String> = e.args.iter().map(|a| a.replace("{corpus}", &corpus)).collect();
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let exe = std::env::split_paths(&path)
+                    .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+                    .map(|d| d.join(tool))
+                    .find(|p| p.is_file())
+                    .ok_or_else(|| format!("{tool} not found (needed to generate {})", e.name))?;
+                let tmp = target.with_file_name(format!("tmp-{}", target.file_name().unwrap().to_string_lossy()));
+                run(Command::new(exe).args(&args).arg(&tmp))?;
+                return std::fs::rename(&tmp, target).map_err(|e| e.to_string());
+            }
             let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found (needed to generate files)")?;
             // `{corpus}` in an argument is the corpus directory, so an entry can start from an
             // earlier one (entries are made in manifest order).

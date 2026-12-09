@@ -7,8 +7,8 @@ use std::collections::VecDeque;
 /// MPEG audio (layers I–III) through `nanomp3`, a safe port of minimp3.
 ///
 /// The decoder keeps its bit reservoir between frames, so packets must be sent in order. A frame
-/// is only recognised once the next frame's header is visible, so one packet is held back until
-/// the next arrives (or the stream ends). The output timeline never has gaps: a frame that can't
+/// is only recognised once the following frames' headers are visible, so two packets are held
+/// back until more arrive (or the stream ends). The output timeline never has gaps: a frame that can't
 /// be decoded (bit-reservoir data missing right after a seek, or a corrupt frame) comes out as
 /// silence of the frame's length, because callers that concatenate audio would otherwise drift
 /// out of sync. (`puremp3`, used before, mis-decoded about 1 frame in 7 of real MP3 and never
@@ -44,10 +44,12 @@ impl Mp3Decoder {
         })
     }
 
-    /// Decodes frames from the front of `buf` while a following packet is in view (all of them
-    /// at the end of the stream).
+    /// Decodes frames from the front of `buf` while two following packets are in view (all of
+    /// them at the end of the stream). nanomp3 finds a frame by checking that the next header
+    /// matches; for free format (no bit rate in the header) it measures the frame length from the
+    /// next two headers, so two packets are held back, not one.
     fn decode_pending(&mut self, end: bool) {
-        while !self.buf.is_empty() && (end || self.starts.len() >= 2) {
+        while !self.buf.is_empty() && (end || self.starts.len() > HELD_BACK) {
             let (used, result) = self.dec.decode(&self.buf, &mut self.pcm);
             if used == 0 {
                 break; // needs more data
@@ -111,6 +113,9 @@ impl Mp3Decoder {
         }
     }
 }
+
+/// Packets kept undecoded until more arrive (see [`Mp3Decoder::decode_pending`]).
+const HELD_BACK: usize = 2;
 
 /// Samples per channel in one frame of `layer` at `rate` (MPEG-2/2.5 halve layer III's).
 fn samples_per_frame(layer: u8, rate: u32) -> usize {
