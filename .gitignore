@@ -17,3 +17,6 @@ src/target/
 .vscode/
 .idea/
 src/dist/
+
+# Handover notes for the Ketkino team (not tracked)
+ketkinoChanges.md
