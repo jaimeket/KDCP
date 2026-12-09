@@ -1016,24 +1016,28 @@ translate FFmpeg (LGPL), fdk-aac or the 3GPP/ISO reference code (non-MIT licence
 | E-AC-3 | `.ec3`/`.eac3`, MP4 (`ec-3`), MKV, TS | Sample entry parsed; our decoder refuses bsid 16 | **AudioToolbox decode** (S7 below) |
 
 Tasks, in order:
-- [ ] **S0. Corpus and oracle.** Add one short file per row and variant above to
-      `ketkino/testdata/corpus.toml`: 2.0, 5.1 and 7.1 where the format allows; 44.1 and 48 kHz;
-      and a 30 s music + speech clip with a sync beep. Make the files with tools that are only
-      test-time dependencies: the `ffmpeg` CLI (AC-3, E-AC-3, ALAC, LC AAC, MP3), and macOS
-      `afconvert` for HE-AAC v1/v2 (`-d aach` / `-d aacp`), which ffmpeg's built-in encoder
-      can't make. Write a decode test against ffmpeg for each file: lossless formats bit-exact,
-      lossy ≥ 70 dB SNR. Also write an **end-to-end test**: `kdcp make` on each file must give a
-      sound MXF with the exact length, a beep offset of 0 samples (±1 after resampling), channels
-      in the right MCA order, and ≥ 70 dB SNR against the ffmpeg decode run through our resampler.
+- [x] **S0. Corpus and oracle** (done 2026-12-09, see §14). 51 files in
+      `ketkino/testdata/corpus.toml` (PCM, MP3, AAC LC/HE/HE v2, ALAC, AC-3 acmods, E-AC-3 from
+      the FFmpeg FATE suite incl. 7.1/AHT/SPX, and the 10 s sync set). `{corpus}` in generate
+      arguments lets an entry start from another. Tests:
+      `ketkino-codec/tests/sound_inputs.rs` (decode vs ffmpeg; lossless compared in the
+      decoder's own sample format) and `kdcp-testkit/tests/sound_inputs.rs` (`make_dcp` on the
+      sync set: length, beep offset, channel order, SNR). Each file is `Works` or `Gap("task:
+      reason")`. `known_gaps_still_fail` makes a fix update the table. `survey` (ignored)
+      prints everything. Baseline: 17 of 50 decode, and 5 of 9 sync files make correct DCPs.
+      The new gaps it found are listed under each task below.
 - [ ] **S1. No silent sound tracks.** This is the MP3 lesson (§14, 2026-12-09). An unsupported
       codec or profile is an error at `add` time and in the Editor's content list (for example
       "Audio: HE-AAC v2, not supported"), not a silent track later. Frames replaced by silence
       after a decode error are counted. `make` prints the count, and `kdcp qc` reports it.
       Over 1% of the track is a warning; a whole silent track is an error.
-- [ ] **S2. PCM, WAV and AIFF hardening:** the corpus rows above. Read the channel mask and map
+- [ ] **S2. PCM, WAV and AIFF hardening:** the corpus rows above. Found in S0: **an RF64 file
+      isn't sniffed** (the WAV demuxer reads RF64; `probe.rs` doesn't know the header). Read the channel mask and map
       it to the DCP layout. A 64-bit float WAV and a > 4 GB RF64 are read correctly. Use the BWF
       time reference as the content's start timecode (shown, not applied).
-- [ ] **S3. MP3 remainder:** MPEG-2/2.5, mono, free format and tags. Resample 22.05/24 kHz to
+- [ ] **S3. MP3 remainder:** MPEG-2/2.5 and mono already pass (S0). Found in S0: **an MP3
+      with an ID3v2 cover picture decodes to nothing** (common in music files). Free format and
+      tags. Resample 22.05/24 kHz to
       48 kHz with a test.
 - [ ] **S4. AAC through AudioToolbox.** Add a `ketkino-hw::audio` module (AudioConverter FFI;
       `ketkino-hw` is the only crate allowed `unsafe`, and every block gets a `// SAFETY:` note).
@@ -1044,13 +1048,20 @@ Tasks, in order:
       kHz from a 24 kHz core), 5.1/7.1 and PCE layouts, and the decoder delay (priming) for
       gapless decoding from the MP4 edit list and `iTunSMPB`. Seeks pre-roll like MP3. The AAC
       *encoder* in `kdcp-export` and `ketkino` moves to AudioToolbox the same way (LC, VBR
-      quality and bit rate, priming written into the edit list). Acceptance: the S0 SNR on
+      quality and bit rate, priming written into the edit list). Found in S0: **HE-AAC goes
+      wrong silently today**: our LC decoder plays the 24 kHz core (HE v2: mono), and the DCP's
+      sound is 962 samples early and 4000 too long with 3 dB SNR, with no error. **7.1 AAC fails**
+      ("no channels"). **Raw ADTS `.aac` files aren't demuxed.** Until AudioToolbox lands, S1
+      must refuse HE-AAC. Acceptance: the S0 SNR on
       `afconvert` and ffmpeg-made files, a 2-hour no-drift test, and export files that play in
       QuickTime with no click at the start.
 - [ ] **S5. ALAC through AudioToolbox** (the same module; the `alac` cookie is the magic cookie).
       Bit-exact against ffmpeg. Also a CAF demuxer if the corpus shows Logic/Pro Tools exports
       need it (decide in S0).
-- [ ] **S6. AC-3 for cinema:** DRC off by default (a cinema mix must not be compressed). Show
+- [ ] **S6. AC-3 for cinema:** found in S0: **raw `.ac3` files can't be opened** (no demuxer; AC-3
+      in MP4/MKV/TS works). Add a raw AC-3/E-AC-3 demuxer (sync word 0x0B77, frame size from the
+      header; for E-AC-3, group an independent substream with its dependent ones into one
+      packet), shared with S7. Then: DRC off by default (a cinema mix must not be compressed). Show
       dialnorm in the content's Audio tab, and leave the level to the user's gain. Flag Lt/Rt
       stereo ("matrix-encoded surround, mapped as L/R"). Test L R C LFE Ls Rs → MCA for 5.1 and
       for every `acmod`, including 1+1 (dual mono: use the first program, with a warning).
@@ -1711,3 +1722,15 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   unconfirmed). Caveats: a decoded J2K frame is converted through P3 and clips beyond the P3 gamut
   and above the 48 cd/m² white; a copy is checked for the DCI profile but not for temporal bit
   rate (a stream under the per-frame limit passes).
+- 2026-12-09 — **Phase 11 S0: sound corpus and oracle.** Ketkino corpus +51 files (PCM
+  u8/f32/f64/s24 7.1/RF64/`in24`/`twos`; MP3 MPEG-2/2.5/ID3 cover; AAC 5.1/7.1/44.1k/ADTS; HE-AAC
+  v1/v2 via `aac_at`; ALAC M4A/CAF; AC-3 mono/LtRt/3.0/2.1/quad/5.1 raw and MP4; E-AC-3 FATE
+  samples (7.1 dependent substream, AHT, SPX) and ffmpeg 5.1 at 192/384/640k, 7.1 remuxed to
+  MP4/MKV/TS; a 10 s sync set in every format). No E-AC-3 7.1 encoder exists here (ffmpeg stops
+  at 5.1; macOS decodes only), hence the FATE files. **Decode vs ffmpeg: 17 of 50 pass**: PCM
+  bit-exact (except RF64, not sniffed), MP3 126–129 dB, AAC-LC 75–88 dB, AC-3 in MP4 77.6 dB.
+  **End to end (`make_dcp`): WAV, PCM MOV, MP3 48k/44.1k and AAC-LC 5.1 give exact length, 0
+  samples beep offset, the right channels, SNR 159/159/126/100/83 dB.** Gaps found:
+  HE-AAC silently wrong (962 samples early, 3 dB SNR), AAC 7.1, raw ADTS, ALAC, CAF, raw AC-3 and
+  E-AC-3, E-AC-3 decode, RF64 sniffing, MP3 with an ID3 cover (no audio); ALAC fails at make,
+  not at add (S1). `cargo fmt` also reformatted `kdcp-image/src/resize.rs` (left from R3.2).

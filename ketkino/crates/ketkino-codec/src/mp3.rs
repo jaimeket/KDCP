@@ -54,8 +54,7 @@ impl Mp3Decoder {
                 Ok(info) if info.samples_produced > 0 => {
                     let ch = info.channels.num() as usize;
                     let n = info.samples_produced;
-                    let planes: Vec<Vec<f32>> =
-                        (0..ch).map(|c| self.pcm[..n * ch].iter().skip(c).step_by(ch).copied().collect()).collect();
+                    let planes: Vec<Vec<f32>> = (0..ch).map(|c| self.pcm[..n * ch].iter().skip(c).step_by(ch).copied().collect()).collect();
                     self.emit(planes, info.sample_rate, packet_time);
                 }
                 Ok(_) => {}

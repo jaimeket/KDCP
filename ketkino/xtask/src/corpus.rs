@@ -116,12 +116,16 @@ fn make(e: &Entry, dir: &Path, target: &Path) -> Result<(), String> {
         }
         "generate" => {
             let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found (needed to generate files)")?;
+            // `{corpus}` in an argument is the corpus directory, so an entry can start from an
+            // earlier one (entries are made in manifest order).
+            let corpus = dir.to_string_lossy();
+            let args: Vec<String> = e.args.iter().map(|a| a.replace("{corpus}", &corpus)).collect();
             if let Some(pattern) = &e.output {
-                run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&e.args).arg(dir.join(pattern)))?;
+                run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&args).arg(dir.join(pattern)))?;
                 return if target.exists() { Ok(()) } else { Err("the output pattern didn't produce the named file".into()) };
             }
             let tmp = target.with_file_name(format!("tmp-{}", target.file_name().unwrap().to_string_lossy()));
-            run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&e.args).arg(&tmp))?;
+            run(Command::new(ffmpeg).args(["-v", "error", "-y"]).args(&args).arg(&tmp))?;
             std::fs::rename(&tmp, target).map_err(|e| e.to_string())
         }
         "truncate" => {

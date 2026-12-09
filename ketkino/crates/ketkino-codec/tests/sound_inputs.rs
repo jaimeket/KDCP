@@ -1,0 +1,229 @@
+//! KDCP Phase 11 (sound inputs), S0: every sound format KDCP must take, decoded by us and by
+//! ffmpeg and compared. Lossless formats must match exactly, lossy ones by at least 70 dB SNR.
+//!
+//! `cargo test -p ketkino-codec --test sound_inputs -- --ignored --nocapture survey` prints the
+//! whole table, including the formats that don't work yet (`Gap` in `FILES`).
+
+use ketkino_codec::{Frame, HwPolicy};
+use ketkino_core::{FileSource, SampleFormat, StreamKind};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, require_tool, snr_f32le};
+use std::sync::Arc;
+
+/// The bar for lossy formats against ffmpeg's decoder (plan.md Phase 11, S0).
+const LOSSY_DB: f64 = 70.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Bar {
+    /// Same samples as ffmpeg (after conversion to f32).
+    Exact,
+    /// SNR against ffmpeg; `edge` sample frames at each end are left out (decoders differ there,
+    /// for example MP3's bit reservoir at the start).
+    Lossy { edge: usize },
+}
+
+/// Where a file stands today.
+#[derive(Clone, Copy, Debug)]
+enum Status {
+    /// Must meet its bar.
+    Works,
+    /// Fails today, with the Phase 11 task that fixes it and what goes wrong. When the task lands,
+    /// `known_gaps_still_fail` fails until the entry becomes `Works`.
+    Gap(&'static str),
+}
+use Status::{Gap, Works};
+
+/// (corpus file, bar, status). The comment above each group is the Phase 11 task for the format.
+const FILES: &[(&str, Bar, Status)] = &[
+    // PCM (S2)
+    ("gen/pcm_u8_mono.wav", Bar::Exact, Works),
+    ("gen/pcm_f32_51.wav", Bar::Exact, Works),
+    ("gen/pcm_f64_stereo.wav", Bar::Exact, Works),
+    ("gen/pcm_s24_71.wav", Bar::Exact, Works),
+    ("gen/pcm_s24_rf64.wav", Bar::Exact, Gap("S2: the RF64 header isn't sniffed (the WAV demuxer reads RF64)")),
+    ("gen/pcm_in24_51.mov", Bar::Exact, Works),
+    ("gen/pcm_twos_stereo.mov", Bar::Exact, Works),
+    ("gen/sync_51.wav", Bar::Exact, Works),
+    ("gen/sync_51_pcm.mov", Bar::Exact, Works),
+    // MP3 (S3)
+    ("gen/mp3_mpeg2_22k_mono.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
+    ("gen/mp3_mpeg25_8k_mono.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
+    ("gen/mp3_id3_cover.mp3", Bar::Lossy { edge: 2 * 1152 }, Gap("S3: an ID3v2 cover picture: no audio decoded")),
+    ("gen/sync_stereo.mp3", Bar::Lossy { edge: 2 * 1152 }, Works),
+    ("gen/sync_stereo_44k.mp3", Bar::Lossy { edge: 2 * 1152 }, Works),
+    // AAC (S4)
+    ("gen/aac_51.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/aac_71.m4a", Bar::Lossy { edge: 0 }, Gap("S4: 7.1 AAC: 'invalid configuration: no channels'")),
+    ("gen/aac_44k.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/aac_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
+    ("gen/sync_51_aac.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/heaac_v1_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
+    ("gen/heaac_v2_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC v2 decoded as LC: 24 kHz mono core, no error")),
+    ("gen/heaac_v1_51.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
+    ("gen/heaac_v1_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
+    ("gen/sync_51_heaac.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC decoded as LC: the 24 kHz core, no SBR, no error")),
+    // ALAC (S5)
+    ("gen/alac_stereo16.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
+    ("gen/alac_51_24.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
+    ("gen/alac_stereo.caf", Bar::Exact, Gap("S5: no CAF demuxer")),
+    ("gen/sync_51_alac.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
+    // AC-3 (S6)
+    ("gen/ac3_mono.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_ltrt_dialnorm27.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_30.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_21.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_quad.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_51.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_51.mp4", Bar::Lossy { edge: 0 }, Works),
+    ("fate/ac3/monsters_inc_5.1_448.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/sync_51.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    // E-AC-3 (S7)
+    ("fate/eac3/the_great_wall_7.1.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("fate/eac3/coupling_aht.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("fate/eac3/csi_miami_5.1_256_spx_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("fate/eac3/csi_miami_stereo_128_spx_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("fate/eac3/matrix2_commentary1_stereo_192_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("fate/eac3/serenity_english_5.1_1536_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("gen/eac3_51_192k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("gen/eac3_51_384k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("gen/eac3_51_640k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    ("gen/eac3_71.mp4", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
+    ("gen/eac3_71.mkv", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
+    ("gen/eac3_71.ts", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
+    ("gen/sync_51.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+];
+
+/// Our decode of the first audio stream: interleaved bytes in the decoder's sample format, the
+/// format, channels and sample rate.
+fn decode(name: &str) -> Result<(Vec<u8>, SampleFormat, usize, u32), String> {
+    let path = corpus_dir().join(name);
+    let demux = ketkino_format::open(Arc::new(FileSource::open(&path).map_err(|e| e.to_string())?)).map_err(|e| format!("open: {e}"))?;
+    let a = demux.info().streams.iter().position(|s| s.kind == StreamKind::Audio).ok_or("no audio stream")?;
+    let mut r = ketkino_codec::StreamReader::with_policy(demux, a, HwPolicy::Auto).map_err(|e| format!("decoder: {e}"))?;
+    let (mut raw, mut format, mut channels, mut rate) = (Vec::new(), SampleFormat::F32, 0, 0);
+    while let Some(f) = r.next_frame().map_err(|e| format!("decode: {e}"))? {
+        let Frame::Audio(a) = f else { continue };
+        if !raw.is_empty() && a.format != format {
+            return Err(format!("sample format changed from {format:?} to {:?}", a.format));
+        }
+        format = a.format;
+        channels = a.layout.channels() as usize;
+        rate = a.sample_rate;
+        raw.extend_from_slice(&a.data);
+    }
+    Ok((raw, format, channels, rate))
+}
+
+/// ffmpeg's name for a sample format (raw output and `pcm_*` codec).
+fn ffmpeg_name(f: SampleFormat) -> &'static str {
+    match f {
+        SampleFormat::U8 => "u8",
+        SampleFormat::S16 => "s16le",
+        SampleFormat::S24 => "s24le",
+        SampleFormat::S32 => "s32le",
+        SampleFormat::F32 => "f32le",
+        SampleFormat::F64 => "f64le",
+    }
+}
+
+/// One file against ffmpeg. `Ok` holds a one-line summary; `Err` says what failed.
+fn check(name: &str, bar: Bar) -> Result<String, String> {
+    let (ours, format, channels, rate) = decode(name)?;
+    if ours.is_empty() || channels == 0 {
+        return Err("no audio decoded".into());
+    }
+    // Lossless: compare in our output format, so "exact" means exact. Lossy decoders give f32.
+    if matches!(bar, Bar::Lossy { .. }) && format != SampleFormat::F32 {
+        return Err(format!("a lossy decoder gave {format:?}, not f32"));
+    }
+    let theirs = ffmpeg_rawaudio(&corpus_dir().join(name), ffmpeg_name(format))?;
+    let frame = channels * format.bytes();
+    let (n_ours, n_theirs) = (ours.len() / frame, theirs.len() / frame);
+    if theirs.len() % frame != 0 {
+        return Err(format!("{channels} channels here, but ffmpeg's output isn't a whole number of {channels}-channel frames"));
+    }
+    let lens = format!("{n_ours} vs ffmpeg {n_theirs} sample frames, {channels} ch, {rate} Hz");
+    match bar {
+        Bar::Exact => {
+            if ours != theirs {
+                let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+                return Err(format!("not bit-exact ({lens}, {format:?}, first difference at byte {first:?})"));
+            }
+            Ok(format!("bit-exact ({lens}, {format:?})"))
+        }
+        Bar::Lossy { edge } => {
+            // The ends may differ by a partial codec frame (edit lists, padding).
+            if n_ours.abs_diff(n_theirs) > 2048 {
+                return Err(format!("length differs ({lens})"));
+            }
+            let n = n_ours.min(n_theirs);
+            let cut = edge.min(n / 4);
+            let (a, b) = (&ours[cut * frame..(n - cut) * frame], &theirs[cut * frame..(n - cut) * frame]);
+            let db = snr_f32le(a, b);
+            if db < LOSSY_DB {
+                return Err(format!("SNR {db:.1} dB < {LOSSY_DB} ({lens})"));
+            }
+            Ok(format!("SNR {db:.1} dB ({lens})"))
+        }
+    }
+}
+
+/// The whole table, never failing: the S0 baseline and a progress report.
+#[test]
+#[ignore = "a report: run with --ignored --nocapture"]
+fn survey() {
+    require_tool!(Tool::Ffmpeg);
+    let (mut ok, mut bad) = (0, 0);
+    for &(name, bar, status) in FILES {
+        if !corpus_dir().join(name).exists() {
+            eprintln!("SKIP  {name}");
+            continue;
+        }
+        let gap = match status {
+            Works => String::new(),
+            Gap(why) => format!("   [known gap, {why}]"),
+        };
+        match check(name, bar) {
+            Ok(msg) => {
+                ok += 1;
+                eprintln!("ok    {name}: {msg}{gap}");
+            }
+            Err(msg) => {
+                bad += 1;
+                eprintln!("FAIL  {name}: {msg}{gap}");
+            }
+        }
+    }
+    eprintln!("{ok} ok, {bad} failing");
+}
+
+/// Every format marked `Works` decodes like ffmpeg.
+#[test]
+fn working_formats_match_ffmpeg() {
+    require_tool!(Tool::Ffmpeg);
+    let mut failed = Vec::new();
+    for &(name, bar, _) in FILES.iter().filter(|f| matches!(f.2, Works)) {
+        if !corpus_dir().join(name).exists() {
+            eprintln!("SKIPPED: {name} not in the corpus (cargo xtask fetch-corpus)");
+            continue;
+        }
+        match check(name, bar) {
+            Ok(msg) => eprintln!("ok    {name}: {msg}"),
+            Err(msg) => failed.push(format!("{name}: {msg}")),
+        }
+    }
+    assert!(failed.is_empty(), "{} file(s) failed:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// Every known gap still fails, so a fix can't go unnoticed: mark it `Works` when it lands.
+#[test]
+fn known_gaps_still_fail() {
+    require_tool!(Tool::Ffmpeg);
+    let mut fixed = Vec::new();
+    for &(name, bar, status) in FILES {
+        let Gap(why) = status else { continue };
+        if corpus_dir().join(name).exists() && check(name, bar).is_ok() {
+            fixed.push(format!("{name} ({why})"));
+        }
+    }
+    assert!(fixed.is_empty(), "these now pass: mark them Works in FILES:\n{}", fixed.join("\n"));
+}

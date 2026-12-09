@@ -54,7 +54,9 @@ pub fn resize(src: &RgbF32Image, width: u32, height: u32) -> Result<RgbF32Image>
                         line.iter_mut().zip(row).for_each(|(l, &v)| *l = w * v);
                         first = false;
                     } else {
-                        line.iter_mut().zip(row).for_each(|(l, &v)| *l = madd(w, v, *l));
+                        line.iter_mut()
+                            .zip(row)
+                            .for_each(|(l, &v)| *l = madd(w, v, *l));
                     }
                 }
                 match &horiz {
@@ -301,7 +303,9 @@ mod tests {
         )
         .unwrap();
         let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
-        Resizer::new().resize(&src_view, &mut dst_view, &options).unwrap();
+        Resizer::new()
+            .resize(&src_view, &mut dst_view, &options)
+            .unwrap();
         dst
     }
 
@@ -321,7 +325,15 @@ mod tests {
             .collect();
         let src = RgbF32Image::from_vec(w, h, data).unwrap();
         // Up, down, a large down (wider window), one dimension unchanged, and odd sizes.
-        for (ow, oh) in [(131, 79), (40, 25), (13, 9), (97, 40), (50, 61), (1, 1), (200, 3)] {
+        for (ow, oh) in [
+            (131, 79),
+            (40, 25),
+            (13, 9),
+            (97, 40),
+            (50, 61),
+            (1, 1),
+            (200, 3),
+        ] {
             let ours = resize(&src, ow, oh).unwrap();
             let theirs = reference(&src, ow, oh);
             let worst = ours
