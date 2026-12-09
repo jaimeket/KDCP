@@ -53,6 +53,74 @@ pub(crate) fn floor_margin(quality: crate::Quality) -> f64 {
     })
 }
 
+/// Early stop for the budget-bound modes, Maximum (no λ floor) and High (λ floor, but busy
+/// frames go above it). They used to rely on the previous frame's λ alone, which swings 2×
+/// between neighbouring frames and jumps at cuts, so frames kept only ~76% of what they coded
+/// and needed recoding rounds (GPUa.md, round 3). Instead, one code-block in `every` is coded
+/// first, down to `sample_cut` × the previous frame's λ, or the floor's cut if higher (cheap,
+/// and safe unless λ falls 4× in one frame: then the estimate comes out near 0 and the frame is
+/// coded in full). Rate control on those blocks alone, against their share of the budget,
+/// estimates this frame's λ to within about ±25%; the other blocks stop at `margin` × that
+/// estimate (never below the floor's cut). Recoding still catches blocks that stopped too
+/// early.
+///
+/// `KDCP_J2K_ESTIMATE=0` turns it off (hint as before); `KDCP_J2K_ESTIMATE_EVERY`,
+/// `_MARGIN` and `_SAMPLE_CUT` override the defaults for tuning.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Estimate {
+    every: usize,
+    margin: f64,
+    sample_cut: f64,
+    /// Early-stop λ from the quality's floor alone (floor × [`floor_margin`], 0 = no floor).
+    floor_cut: f64,
+}
+
+impl Estimate {
+    /// For Maximum, and High at 2K (Standard is always at its floor, so it has nothing to
+    /// estimate; High at 4K gained nothing over the hint). 1 block in 8. Maximum's margin is 0.6
+    /// at 2K (+5–10%, −0.01 dB) and 0.5 at 4K, where 0.6 cost 0.07 dB while 0.5 still gains ~8%
+    /// on footage with cuts. High at 2K uses 0.6 for frames above its floor.
+    fn new(params: &J2kParams) -> Option<Self> {
+        use crate::Quality;
+        let e = Self::from_env()?;
+        let margin = match (params.quality, params.profile) {
+            (Quality::Standard, _) | (Quality::High, Profile::Cinema4K) => return None,
+            (Quality::Maximum | Quality::High, Profile::Cinema2K) => 0.6,
+            (Quality::Maximum, Profile::Cinema4K) => 0.5,
+        };
+        let floor = params.quality.lambda_floor(params.profile).unwrap_or(0.0);
+        Some(Estimate {
+            margin: e.margin.unwrap_or(margin),
+            every: e.every,
+            sample_cut: e.sample_cut,
+            floor_cut: floor * floor_margin(params.quality),
+        })
+    }
+
+    fn from_env() -> Option<EstimateEnv> {
+        static E: std::sync::OnceLock<Option<EstimateEnv>> = std::sync::OnceLock::new();
+        *E.get_or_init(|| {
+            let var = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+            if var("KDCP_J2K_ESTIMATE") == Some(0.0) || skip_margin() <= 0.0 {
+                return None;
+            }
+            Some(EstimateEnv {
+                every: var("KDCP_J2K_ESTIMATE_EVERY").map_or(8, |v| v.max(1.0) as usize),
+                margin: var("KDCP_J2K_ESTIMATE_MARGIN"),
+                sample_cut: var("KDCP_J2K_ESTIMATE_SAMPLE_CUT").unwrap_or(0.25),
+            })
+        })
+    }
+}
+
+/// [`Estimate`] settings read once from the environment (margin: `None` = by profile).
+#[derive(Clone, Copy, Debug)]
+struct EstimateEnv {
+    every: usize,
+    margin: Option<f64>,
+    sample_cut: f64,
+}
+
 impl NativeEncoder {
     pub fn new() -> Self {
         Self::default()
@@ -90,8 +158,14 @@ impl J2kEncoder for NativeEncoder {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
+        // Where the budget sets λ (Maximum, High), estimate it from the frame itself rather
+        // than the hint.
+        let estimate = Estimate::new(params);
         // Blocks that stopped too early are recoded inside (see `encode_frame_with`).
-        let (stream, lambda) = encode_frame(image, params, cut)?;
+        let (stream, lambda) = match estimate {
+            Some(e) => encode_frame_estimated(image, params, e, hint)?,
+            None => encode_frame(image, params, cut)?,
+        };
         self.lambda_hint.store(lambda.to_bits(), Ordering::Relaxed);
         Ok(stream)
     }
@@ -110,6 +184,7 @@ fn encode_frame(
     let recode = |j: &Job, c: f64, prev: CodedBlock| {
         resume_block(&j.values(), j.w, j.h, j.orient, Some(c / j.weight), prev)
     };
+    let first_cut = || cut.unwrap_or(0.0);
     encode_frame_with(
         image,
         params,
@@ -119,8 +194,100 @@ fn encode_frame(
                 .map(|j| encode_block(&j.values(), j.w, j.h, j.orient, cut.map(|c| c / j.weight)))
                 .collect()
         },
-        cut.map(|c| (c, &recode as &Recode)),
+        cut.map(|_| (&first_cut as &dyn Fn() -> f64, &recode as &Recode)),
     )
+}
+
+/// [`encode_frame`] with the early-stop λ estimated from a sample of the frame's own blocks
+/// (see [`Estimate`]).
+fn encode_frame_estimated(
+    image: &Xyz12Image,
+    params: &J2kParams,
+    e: Estimate,
+    hint: f64,
+) -> Result<(Vec<u8>, f64)> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let recode = |j: &Job, c: f64, prev: CodedBlock| {
+        resume_block(&j.values(), j.w, j.h, j.orient, Some(c / j.weight), prev)
+    };
+    let used = AtomicU64::new(0);
+    let est = AtomicU64::new(0);
+    let first_cut = || f64::from_bits(used.load(Ordering::Relaxed));
+    let budget = params.max_codestream_bytes();
+    let sample_cut = (hint > 0.0 && e.sample_cut > 0.0)
+        .then_some(hint * e.sample_cut)
+        .map(|c| c.max(e.floor_cut))
+        .or((e.floor_cut > 0.0).then_some(e.floor_cut));
+    encode_frame_with(
+        image,
+        params,
+        &|jobs: &[Job]| {
+            let sampled: Vec<CodedBlock> = jobs
+                .par_iter()
+                .step_by(e.every)
+                .with_min_len(16)
+                .map(|j| {
+                    encode_block(
+                        &j.values(),
+                        j.w,
+                        j.h,
+                        j.orient,
+                        sample_cut.map(|c| c / j.weight),
+                    )
+                })
+                .collect();
+            // The sample's share of the budget, by area (blocks differ in size).
+            let area = |js: &mut dyn Iterator<Item = &Job>| js.map(|j| j.w * j.h).sum::<usize>();
+            let share = area(&mut jobs.iter().step_by(e.every)) as f64
+                / area(&mut jobs.iter()).max(1) as f64;
+            let flat = FlatHulls::from_hulls(
+                sampled
+                    .iter()
+                    .zip(jobs.iter().step_by(e.every))
+                    .map(|(c, j)| hull(c, j.weight))
+                    .collect::<Vec<_>>()
+                    .iter(),
+            );
+            let lambda = bisect(|l| flat.bytes_at(l), (budget as f64 * share) as usize);
+            est.store(lambda.to_bits(), Ordering::Relaxed);
+            // The margin applies to the unclamped estimate: a frame that will sit at the floor
+            // keeps the floor's own cut (a larger margin there costs High 0.05 dB).
+            let cut = (lambda * e.margin).max(e.floor_cut);
+            // Recoding checks each block against one cut, so record the higher of the two: a
+            // sampled block that stopped above `cut` must still be caught.
+            used.store(
+                cut.max(sample_cut.unwrap_or(0.0)).to_bits(),
+                Ordering::Relaxed,
+            );
+            let mut rest: Vec<Option<CodedBlock>> = jobs
+                .par_iter()
+                .enumerate()
+                .with_min_len(256)
+                .map(|(i, j)| {
+                    (i % e.every != 0).then(|| {
+                        encode_block(&j.values(), j.w, j.h, j.orient, Some(cut / j.weight))
+                    })
+                })
+                .collect();
+            let mut sampled = sampled.into_iter();
+            rest.iter_mut()
+                .map(|c| {
+                    c.take()
+                        .unwrap_or_else(|| sampled.next().expect("one per sample"))
+                })
+                .collect()
+        },
+        Some((&first_cut as &dyn Fn() -> f64, &recode as &Recode)),
+    )
+    .inspect(|(_, lambda)| {
+        if std::env::var_os("KDCP_J2K_STATS").is_some() {
+            eprintln!(
+                "stats: lambda final {lambda:.4} estimate {:.4} hint {hint:.4}",
+                f64::from_bits(est.load(Ordering::Relaxed))
+            );
+        }
+    })
 }
 
 /// One code-block, ready for Tier-1 (on the CPU or the GPU). Its quantised coefficients are
@@ -165,7 +332,7 @@ pub(crate) fn encode_frame_with(
     image: &Xyz12Image,
     params: &J2kParams,
     code: &dyn Fn(&[Job]) -> Vec<CodedBlock>,
-    redo: Option<(f64, &Recode)>,
+    redo: Option<(&dyn Fn() -> f64, &Recode)>,
 ) -> Result<(Vec<u8>, f64)> {
     {
         let (w, h) = (image.width() as usize, image.height() as usize);
@@ -331,7 +498,7 @@ pub(crate) fn encode_frame_with(
             let Some((first_cut, recode)) = redo else {
                 break;
             };
-            let cuts = block_cuts.get_or_insert_with(|| vec![first_cut; blocks.len()]);
+            let cuts = block_cuts.get_or_insert_with(|| vec![first_cut(); blocks.len()]);
             let choice = choose(&blocks, &hulls, &lambda);
             let again: Vec<usize> = (0..blocks.len())
                 .filter(|&i| {
@@ -955,6 +1122,47 @@ mod skip_tests {
         assert!(cut.len() <= params.max_codestream_bytes());
         let (a, b) = (psnr(&full), psnr(&cut));
         assert!(b > a - 0.5, "early stop lost too much: {a:.2} → {b:.2} dB");
+
+        // The estimated λ (Maximum) with no hint (first frame), and with a hint far too high or
+        // too low (a scene cut): always within budget and close to full coding.
+        let e = Estimate {
+            every: 8,
+            margin: 0.6,
+            sample_cut: 0.25,
+            floor_cut: 0.0,
+        };
+        for hint in [0.0, lambda * 10.0, lambda / 10.0] {
+            let (cs, l) = encode_frame_estimated(&img, &params, e, hint).unwrap();
+            assert!(cs.len() <= params.max_codestream_bytes());
+            assert!(
+                (l / lambda - 1.0).abs() < 0.05,
+                "hint {hint}: λ {l} vs {lambda}"
+            );
+            let b = psnr(&cs);
+            assert!(
+                b > a - 0.5,
+                "hint {hint}: estimate lost too much: {a:.2} → {b:.2} dB"
+            );
+        }
+
+        // High at 2K: the same, with its λ floor in play.
+        let high = J2kParams {
+            quality: crate::Quality::High,
+            ..params
+        };
+        let e = Estimate::new(&high).expect("High 2K uses the estimate");
+        let (full, lambda) = encode_frame(&img, &high, None).unwrap();
+        let a = psnr(&full);
+        for hint in [0.0, lambda * 10.0, lambda / 10.0] {
+            let (cs, l) = encode_frame_estimated(&img, &high, e, hint).unwrap();
+            assert!(cs.len() <= high.max_codestream_bytes());
+            assert!(
+                (l / lambda - 1.0).abs() < 0.05,
+                "High, hint {hint}: λ {l} vs {lambda}"
+            );
+            let b = psnr(&cs);
+            assert!(b > a - 0.5, "High, hint {hint}: {a:.2} → {b:.2} dB");
+        }
     }
 
     /// Standard quality is a ceiling-based constant quality: a smooth image comes out much

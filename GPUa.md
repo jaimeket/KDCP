@@ -8,6 +8,11 @@
 > +4.5% (2K)**. Fusion and NEON were measured and dropped. Read "Round 3 log (2026-12-09)" below,
 > then "Resume here".
 >
+> **2026-12-09: λ estimate for Maximum and High done (R3.1.5).** Maximum, and High at 2K, now
+> estimate each frame's λ from a sample of its own blocks instead of the previous frame's.
+> Maximum: benches +5–10% (2K) and +8% (4K) at −0.01 dB; real make at 250 Mbit/s +3% (2K) and
+> +8.6% (4K). High 2K: real make +3–6%, same quality.
+>
 > **2026-12-09: resize done (R3.2 closed).** Our own Lanczos3 replaces `fast_image_resize` for
 > the picture: **real `kdcp make` +11% at 2K (34.6 → 38.6 fps), +10% at 4K (13.5 → 14.8)**,
 > same bit rates, within 2e-6 of the old output.
@@ -43,6 +48,7 @@
 | R3.0 Round 3 baseline | **done 2026-12-09** (after reboot) | 2K 38.0 fps (OpenJPEG 17.9, 2.12×), 4K 14.1 (OpenJPEG 5.4, 2.6×); `bench_t1` full 174 ms, early stop 136 ms |
 | R3.1 NEON Tier-1 | **closed 2026-12-09** | R3.1.1 active-column bitmask kept, portable (no NEON needed): −1.5% full, −3% early stop, byte-identical. R3.1.2/3 dropped (user decision, < 2% expected) |
 | R3.1.4 Early-stop waste | **done 2026-12-09** | The scene-cut λ estimate was not needed; Standard's floor margin went 0.5 → 0.7 instead, with λ re-matched (2K 990, 4K 1150): +9% 2K / +5–8% 4K at the same size, −0.04/−0.06 dB |
+| R3.1.5 λ estimate for Maximum and High | **done 2026-12-09** | Sampled estimate (1 block in 8, coded to ¼ of the hint): Maximum kept bytes 76% → 84%, recodes gone; benches 2K +5–10% (−0.01 dB), 4K +8% (−0.01 dB); real make at 250 Mbit/s 2K +3%, 4K +8.6%. High 2K: stretch +3–5%, real make +3–6%, same quality; High 4K stays on the hint (no gain) |
 | R3.2 Front end | **done 2026-12-09** | Colour: FMA DCDM + vectorisable passes, 2K 18.7 → 11.3 ms, 4K 75 → 44 ms (1 thread), real make +4.5%. **Resize: own Lanczos3, 1.6–2.4× faster, real make +11% (2K) / +10% (4K).** Fusion into the DWT and hand NEON measured, no gain |
 | R3.3 Cooperative GPU Tier-1 | planned, last | Needs a Pro/Max GPU to be worth testing |
 
@@ -694,17 +700,86 @@ JPEG2000 into KetKino.
     output width costs what the horizontal pass saves.
 - `fast_image_resize` stays for the bilinear 16-bit preview resize.
 
+**R3.1.5: λ estimate for Maximum and High (2026-12-09).**
+- **Problem:** Maximum has no λ floor, so its early stop used the previous frame's λ × 0.5.
+  λ swings 2× between neighbouring frames and jumps at cuts, so frames kept only ~76% of the
+  bytes they coded and there were ~20 recoding rounds per 192 frames.
+- **Now (`Estimate` in `native/encoder.rs`; Maximum, and High at 2K, see below):**
+  1. One code-block in 8 (every 8th job, so every band is sampled) is coded first, down to
+     ¼ of the previous frame's λ.
+  2. Rate control on those blocks alone, against their share of the budget by area, estimates
+     this frame's λ.
+  3. The other blocks stop at margin × the estimate: **0.6 at 2K, 0.5 at 4K**.
+  4. Recoding still catches blocks that stopped too early. If λ falls more than 4× in one
+     frame, the sample is too short to show it, the estimate comes out near 0 and the frame is
+     coded in full (safe, just slow).
+  - `encode_frame_with`'s recode cut is now a closure, since the cut is only known after the
+    sample. A sampled block can have stopped above the cut, so the larger of the two is
+    recorded for the recode check.
+  - `KDCP_J2K_ESTIMATE=0` turns it off; `KDCP_J2K_ESTIMATE_EVERY`, `_MARGIN` and `_SAMPLE_CUT`
+    tune it. `KDCP_J2K_STATS` prints final, estimated and hint λ per frame.
+- **Estimate accuracy** (final λ / estimate, 192-frame 2K stretch with cuts): sample 1 in 16,
+  5–95% range 0.69–1.26, worst 0.55; 1 in 4, 0.88–1.23, worst 0.78. Median ≈ 1.0. Combining
+  with the hint (min or geometric mean) was no better.
+- **Sweep** (2K Maximum, 150 Mbit/s, 192-frame stretch; old hint 40.0–40.6 fps, kept 76.5%,
+  ~20 recode rounds):
+
+  | Sample, margin | fps | Kept | Recode rounds | PSNR |
+  |---|---|---|---|---|
+  | 1/16 coded in full, 0.5 | 40.3 | 74% | 0 | 60.36 |
+  | 1/16, 0.5 | 42.0 | 79% | 0 | 60.36 |
+  | 1/4, 0.7 | 43.1–43.4 | 83.5% | 19–20 | 60.34 |
+  | **1/8, 0.6 (kept)** | **44.3** | **84.5%** | **0** | **60.35** |
+  | 1/8, 0.65 | 44.1 | 85.5% | 21 | 60.34 |
+  | 1/4 or 1/8, 0.75–0.8 | 37.8–39.3 | 77–80% | 89–125 | 60.34 |
+
+  Above about 0.7, blocks stop right at the λ where they'd be selected and get recoded: the
+  per-plane early-stop rule needs more slack than the estimate's error alone.
+- **Standard 48-frame bench, 3 interleaved pairs:** 2K 37.9–39.5 → 40.6–42.0 fps (+5–7%),
+  67.05 → 67.04 dB.
+- **4K:** margin 0.6 gave +7–10% but cost 0.06–0.07 dB (67.94 → 67.87), and coding the sample
+  in full didn't help, so the loss is the margin itself. Maximum is about quality, so 4K uses
+  0.5: on the 48-frame bench it's neutral (pairs +8% and −5%), and on a 64-frame stretch with
+  cuts 16.5–16.8 → 17.9–18.2 fps (+8%), 61.74 → 61.73 dB, recode rounds 10–13 → 0.
+- **Real `kdcp make`** (30 s ToS, scope, Maximum at the default 250 Mbit/s, Swapouts flat):
+  2K 31.5–31.7 s → 30.6–30.7 s (22.8 → 23.5 fps, +3%); 4K 62.0 s → 57.1 s (11.6 → 12.6 fps,
+  +8.6%). Bit rates identical. At 250 Mbit/s more of each block is kept anyway, so 2K gains less
+  than at 150.
+- **Gotcha:** a 192-frame 4K `bench_encoders` run holds ~8 GB of frames and swaps (Swapouts
+  jumped 0.55 M); use 64 frames at 4K.
+- **Test:** `early_stop_keeps_quality_close` also runs the estimate with no hint, a hint 10×
+  too high and one 10× too low, for Maximum and for High (2K): within budget, λ within 5%, PSNR
+  within 0.5 dB of full coding.
+- **High (added the same day, user request):**
+  - High has a λ floor (256 at 2K, 345 at 4K), so the estimate only helps frames the budget
+    pushes above it. On the 192-frame 2K stretch at 150 Mbit/s, 117 of 193 frames were.
+  - The sample is coded to the larger of ¼ × hint and the floor's cut (floor × 0.5), so a
+    floor-bound frame's sample costs nothing extra. The cut is the larger of margin × the
+    **unclamped** estimate and the floor's cut, so floor-bound frames keep floor × 0.5.
+    Clamping the estimate to the floor first made them use floor × 0.6, which cost 0.05 dB on
+    the 48-frame bench (mostly floor-bound frames), as round 3 found for High's floor margin.
+  - **2K, 192-frame stretch** (old hint 43.0–44.0 fps, 735 KB, 59.94 dB, kept 79%, no recodes
+    either way): margin 0.5 was slower (42.6–43.4) at 738 KB / 59.99 dB; 0.55 44.8; **0.6
+    45.2–45.5 fps (+3–5%), 736 KB, 59.96 dB, kept 83% (kept)**; 1/16 at 0.6 the same within
+    noise.
+  - **2K, 48-frame bench, 3 pairs:** equal within noise (50.9–54.2 vs 47.6–52.7 fps), 521 KB,
+    61.62 dB both.
+  - **4K, 64-frame stretch:** hint 19.4–19.5 fps, 61.22 dB; estimate 0.5 18.6 (slower), 0.6
+    19.6 (−0.01 dB). No gain, so **High at 4K keeps the hint** (`Estimate::new` returns None).
+  - **Real `kdcp make`**, 2K scope High (default bit rate), 2 pairs: 24.3–25.2 s → 23.7 s
+    (28.6–29.6 → 30.4 fps, +3–6%), mean 150.9 Mbit/s both.
+
 ## Resume here
 
-**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.2 (colour, resize) and the MP3 fix:**
+**Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.1.5, R3.2 (colour, resize) and the MP3
+fix:**
 1. **Where a 2K frame goes now** (`bench_frontend`, 1 thread, 112.8 ms): encode 89.0 ms (79%),
    colour 11.0 (10%), resize 8.6 (8%), crop + `to_f32` and place 4.2 (4%). The encoder is the
    lever again.
-2. Optional: the content-based λ estimate for Maximum (about 2–3%, Maximum only).
-3. **Sound alongside picture:** under 1% left to win (the make is 18.7 s for an ~18.5 s
+2. **Sound alongside picture:** under 1% left to win (the make is 18.7 s for an ~18.5 s
    picture pass). Not worth it.
-4. R3.3 GPU Tier-1 only on Pro/Max hardware.
-5. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
+3. R3.3 GPU Tier-1 only on Pro/Max hardware.
+4. Before any timing run, check that `vm_stat` Swapouts doesn't move during the run.
 
 **Phase 8 round 2 status (2026-10-09):** 2K 36.3–37.0 fps = **2.0× OpenJPEG** (target ≥38 fps
 absolute: ~3% short, within machine noise); 4K 13.7 fps = **2.25×** (target ≥13 met). Quality
