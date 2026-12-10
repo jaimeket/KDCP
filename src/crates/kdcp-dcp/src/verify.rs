@@ -177,6 +177,15 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
         if dcp.standard == crate::Standard::Smpte {
             check_bv21_naming(&mut r, &dcp, cf);
         }
+        if let Some(m) = &cpl.metadata {
+            for p in sound_position_problems(&m.main_sound_configuration) {
+                r.push(
+                    Severity::Warning,
+                    "sound-channel-position",
+                    format!("CPL {}: MainSoundConfiguration {p}", cpl.id),
+                );
+            }
+        }
         if !listed.contains(&cpl.id) {
             r.push(
                 Severity::Error,
@@ -321,6 +330,40 @@ fn check_bv21_naming(r: &mut Report, dcp: &Dcp, cf: &crate::reader::CplFile) {
             }
         }
     }
+}
+
+/// Speakers listed in a `MainSoundConfiguration` (`71/L,R,C,LFE,Lss,Rss,HI,VIN,-,-,Lrs,Rrs`)
+/// away from their SMPTE ST 428-12 channel. Servers that route by channel number would play them
+/// from the wrong speaker. Symbols without a fixed channel are not checked.
+fn sound_position_problems(config: &str) -> Vec<String> {
+    let Some((_, list)) = config.split_once('/') else {
+        return Vec::new();
+    };
+    list.split(',')
+        .enumerate()
+        .filter_map(|(i, sym)| {
+            let want = match sym.trim() {
+                "L" => 1,
+                "R" => 2,
+                "C" => 3,
+                "LFE" => 4,
+                "Ls" | "Lss" => 5,
+                "Rs" | "Rss" => 6,
+                "HI" => 7,
+                "VIN" => 8,
+                "Lrs" => 11,
+                "Rrs" => 12,
+                _ => return None,
+            };
+            (i + 1 != want).then(|| {
+                format!(
+                    "puts {} on channel {}; SMPTE ST 428-12 has it on channel {want}",
+                    sym.trim(),
+                    i + 1
+                )
+            })
+        })
+        .collect()
 }
 
 /// Picture sizes Bv2.1 allows (2K then 4K: Flat, Scope, Full).
@@ -553,4 +596,21 @@ fn name(p: &Path) -> String {
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+#[cfg(test)]
+mod sound_position_tests {
+    use super::sound_position_problems;
+
+    #[test]
+    fn rear_surrounds_belong_on_channels_11_and_12() {
+        assert!(sound_position_problems("51/L,R,C,LFE,Ls,Rs,HI,VIN,-,-,-,-,-,-,-,-").is_empty());
+        assert!(
+            sound_position_problems("71/L,R,C,LFE,Lss,Rss,HI,VIN,-,-,Lrs,Rrs,-,-,-,-").is_empty()
+        );
+        let p = sound_position_problems("71/L,R,C,LFE,Lss,Rss,HI,VIN,Lrs,Rrs,-,-,-,-,-,-");
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("Lrs on channel 9"), "{p:?}");
+        assert!(sound_position_problems("").is_empty());
+    }
 }

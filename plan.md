@@ -1098,10 +1098,14 @@ Tasks, in order:
       and the warnings above. The automatic channel matrix uses the decoder's layout for every
       new format (5.1 and 7.1 to the DCP's MCA labels; stereo to L/R). A test does this per
       format.
-- [ ] **S9. Close:** run fmt, clippy `-D warnings` and `cargo test --workspace` in `src/` and
-      in `ketkino/`. Make one DCP per format and pass it through ClairMeta, dcpverify and
-      `kdcp verify`. Listen in the Player for 5.1 and 7.1 (manual QA, §10). Tick K7 in
-      `ketkino.md`, and add a log entry (§14) with the SNR numbers.
+- [x] **S9. Close** (done 2026-12-10, see §14): fmt, clippy `-D warnings` and the tests in
+      `src/` and `ketkino/`. One DCP per format (21 files) is clean in ClairMeta, dcpverify and
+      `kdcp verify` (`every_format_passes_the_verifiers`). **Found and fixed:** in a
+      16-channel 7.1 DCP the MCA labels and `MainSoundConfiguration` put Lrs/Rrs on channels
+      9/10 while the sound is on ST 428-12 channels 11/12; the name said `51`; the Player
+      dropped the back pair on 5.1/7.1 devices. `kdcp verify` now warns about speakers off
+      their ST 428-12 channel. Listening to 5.1 and 7.1 in the Player is in §10, still to do
+      by hand. K7's sound formats are ticked in `ketkino.md`.
 
 ---
 
@@ -1136,6 +1140,10 @@ Tasks, in order:
       credits. The header logo is
       yellow on the dark background. No blue accents are left over from FilmCraft.
 - [x] Cancel and resume a Make DCP: the cache is reused.
+- [ ] Sound inputs (Phase 11): in the Player, listen to a 5.1 and a 7.1 DCP made from AC-3,
+      E-AC-3 (`eac3_71.mp4`) and AAC 7.1. Every speaker in its place, the 7.1 back pair heard
+      (folded into the surrounds on a 5.1 device, in the stereo downmix on headphones), no
+      clicks at the start or at reel joins.
 
 ---
 
@@ -1877,3 +1885,35 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   checks the codec, rate and channels (all agree with ffprobe) and that every channel lands
   on its DCP speaker in a 16-channel DCP: 7.1's back pair on Lrs/Rrs, mono on C. fmt and
   clippy are clean; both workspaces' tests pass.
+- 2026-12-10 — **Phase 11 S9: Close.** fmt and clippy are clean in both workspaces. Ketkino:
+  125 suites pass. KDCP: 63 suites, all pass except `plays_in_real_time_without_dropping_frames`
+  (6 frames dropped, limit 3), which fails the same way with the S9 change reverted. It is a
+  real-time J2K decode test, and the machine had 5.4 GB of swap in use. New
+  `every_format_passes_the_verifiers` (ignored; about 10 s in release) makes one signed DCP for
+  each of 21 files and checks it with ClairMeta, dcpverify and our verifier: PCM in
+  WAV/AIFF/MOV/CAF (5.1 and 7.1), MP3 48/44.1 kHz, AAC LC 5.1/7.1, HE-AAC, HE-AAC v2, ADTS,
+  ALAC (CAF, M4A), FLAC, Opus, AC-3, and E-AC-3 raw/MP4/MKV/TS 7.1. All clean.
+
+  **A 7.1 bug, found here and fixed.** None of the three verifiers caught it. In a 16-channel
+  DCP the sound pass puts the back pair on ST 428-12 channels 11/12, but the 7.1DS MCA labels
+  and the CPL's `MainSoundConfiguration` named channels 9/10 as Lrs/Rrs. A server that routes
+  by label would play them from silent channels. `Soundfield::channels` now leaves 9/10
+  empty: `71/L,R,C,LFE,Lss,Rss,HI,VIN,-,-,Lrs,Rrs,-,-,-,-`. `klvwalk` shows `MCAChannelID`
+  11/12. The soundfield and the ISDCF audio field (`71`) now follow the mapping
+  (`Film::uses_rear_surrounds`), not the channel count: a 16-channel DCP carrying 5.1 is `51`,
+  and an 8-channel one is no longer called `71`. `kdcp verify` warns
+  (`sound-channel-position`) when a known speaker in `MainSoundConfiguration` is off its
+  ST 428-12 channel. The Player passed only 5.1 through on 6+ channel devices, so the back pair
+  was lost. They now go to outputs 7/8 on an 8-channel device and fold into Ls/Rs at −3 dB on a
+  6-channel one.
+
+  SNR of the DCP's sound track against ffmpeg's decode (sync set; beep offsets 0 unless
+  noted; lengths exact):
+  - PCM WAV/MOV/CAF and ALAC: 157.9–159.5 dB;
+  - MP3: 126.4 dB at 48 kHz, 100.3 dB at 44.1 kHz and 81.3 dB at 22.05 kHz (both resampled);
+  - AAC: 83.1 dB for the ffmpeg 5.1 file, 122.8 dB for afconvert files (M4A, CAF);
+  - HE-AAC: 88.4 dB stereo, 85.3 dB 5.1 (484000 samples, from ffmpeg's edit list);
+  - AC-3: 75.0 dB;
+  - E-AC-3: 77.9 dB (one beep −1 sample: threshold jitter).
+
+  Listening in the Player is left for the §10 checklist.

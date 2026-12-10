@@ -830,6 +830,18 @@ impl Film {
         self.isdcf_name(date).build()
     }
 
+    /// Whether any used content sends sound to the rear surrounds (Lrs/Rrs, ST 428-12 channels
+    /// 11 and 12): that makes the DCP 7.1 in its name and its MCA labels.
+    pub fn uses_rear_surrounds(&self) -> bool {
+        let rear = [DcpChannel::LeftBackSurround, DcpChannel::RightBackSurround];
+        self.content.iter().filter(|c| c.audio.use_audio).any(|c| {
+            let m = &c.audio.mapping;
+            rear.iter().any(|ch| {
+                ch.index() < m.outputs() && (0..m.inputs()).any(|i| m.get(i, ch.index()) != 0.0)
+            })
+        })
+    }
+
     pub fn isdcf_name(&self, date: &str) -> kdcp_dcp::naming::IsdcfName {
         let i = &self.isdcf;
         let mut modifiers = Vec::new();
@@ -858,8 +870,7 @@ impl Film {
         let audio = match self.audio.channels {
             1 => "10",
             2 => "20",
-            6 => "51",
-            8 => "71",
+            _ if self.uses_rear_surrounds() => "71",
             _ => "51",
         };
         kdcp_dcp::naming::IsdcfName {
@@ -1064,6 +1075,16 @@ mod tests {
             film.dcp_name("20261009"),
             "TEARS-OF-STEEL_FTR-1_S_EN-XX_US-NR_51_2K_KET_20261009_KET_SMPTE_OV"
         );
+        // 7.1 only when something plays from the rear surrounds, not by channel count.
+        film.audio.channels = 16;
+        let mut c = Content::new("a.wav");
+        c.audio.mapping = ChannelMap::default_for(6, 16);
+        film.content.push(c);
+        assert!(film.dcp_name("20261009").contains("_51_"));
+        film.content[0].audio.mapping = ChannelMap::default_for(8, 16);
+        assert!(film.dcp_name("20261009").contains("_71_"));
+        film.content[0].audio.use_audio = false;
+        assert!(film.dcp_name("20261009").contains("_51_"));
         film.dcp.use_isdcf_name = false;
         assert_eq!(film.dcp_name("20261009"), "Tears of Steel");
     }

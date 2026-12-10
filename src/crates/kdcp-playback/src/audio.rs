@@ -155,7 +155,9 @@ impl Drop for AudioOut {
 
 /// Mixes DCP channels (`channels` per sample frame, ST 428-12 order L R C LFE Ls Rs HI VI …)
 /// down to `out_channels`: mono sums, 2 is a stereo downmix (ITU-style, without LFE), 6 or
-/// more passes 5.1 through.
+/// more passes 5.1 through. The rear surrounds (channels 11 and 12) go to outputs 7 and 8 of an
+/// 8-channel device (the WAVE/Core Audio 7.1 order puts the extra pair last), and fold into the
+/// surrounds at −3 dB on a 6- or 7-channel one, so 7.1 is never lost.
 pub fn downmix(samples: &[f32], channels: usize, out_channels: usize) -> Vec<f32> {
     let frames = samples.len() / channels.max(1);
     let mut out = vec![0f32; frames * out_channels];
@@ -164,11 +166,18 @@ pub fn downmix(samples: &[f32], channels: usize, out_channels: usize) -> Vec<f32
         .chunks_exact(channels.max(1))
         .zip(out.chunks_exact_mut(out_channels))
     {
+        const K: f32 = 0.707;
         if out_channels >= 6 && channels >= 6 {
             dst[..6].copy_from_slice(&src[..6]);
+            let (lb, rb) = (at(src, 10), at(src, 11));
+            if out_channels >= 8 {
+                (dst[6], dst[7]) = (lb, rb);
+            } else {
+                dst[4] = (dst[4] + K * lb).clamp(-1.0, 1.0);
+                dst[5] = (dst[5] + K * rb).clamp(-1.0, 1.0);
+            }
             continue;
         }
-        const K: f32 = 0.707;
         let (l, r, c, ls, rs) = (at(src, 0), at(src, 1), at(src, 2), at(src, 4), at(src, 5));
         let (lb, rb) = (at(src, 10), at(src, 11));
         let lo = (l + K * c + K * ls + 0.5 * lb) * 0.75;
@@ -200,6 +209,16 @@ mod tests {
         let st = downmix(&f16, 16, 2);
         assert!((st[0] - 0.6).abs() < 1e-6 && st[1] == 0.0);
         assert_eq!(downmix(&[1.0, 1.0, 0.0, 0.0, 0.0, 0.0], 6, 1).len(), 1);
+        // 7.1: the rear surrounds reach an 8-channel device and fold into a 5.1 one.
+        let mut f71 = [0.0f32; 16];
+        (f71[10], f71[11]) = (0.5, -0.5);
+        assert_eq!(&downmix(&f71, 16, 8)[6..], &[0.5, -0.5]);
+        let m = downmix(&f71, 16, 6);
+        assert!((m[4] - 0.3535).abs() < 1e-3 && (m[5] + 0.3535).abs() < 1e-3);
+        // HI and VI-N (channels 7 and 8) are never played.
+        let mut hi = [0.0f32; 16];
+        (hi[6], hi[7]) = (1.0, 1.0);
+        assert!(downmix(&hi, 16, 8).iter().all(|&x| x == 0.0));
     }
 
     #[test]

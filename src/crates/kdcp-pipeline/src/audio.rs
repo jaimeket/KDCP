@@ -34,15 +34,15 @@ pub(crate) struct SoundStats {
     pub audible: bool,
 }
 
-/// The MCA labelling for the film's channel count (5.1 for up to 8 channels, else 7.1DS).
+/// The MCA labelling: 7.1DS when sound is mapped to the rear surrounds (ST 428-12 channels 11
+/// and 12), otherwise 5.1, with HI and VI-N from 8 channels up.
 pub(crate) fn mca_for(film: &Film) -> Mca {
-    let n = film.audio.channels as usize;
-    let field = if n <= 8 {
-        Soundfield::FiveOne
-    } else {
+    let field = if film.uses_rear_surrounds() {
         Soundfield::SevenOneDs
+    } else {
+        Soundfield::FiveOne
     };
-    Mca::standard(field, n, &film.audio.language)
+    Mca::standard(field, film.audio.channels as usize, &film.audio.language)
 }
 
 /// Fails when content whose audio is used has a stream we can't decode (found at examine), so a

@@ -650,3 +650,126 @@ fn every_format_maps_by_its_layout() {
         }
     }
 }
+
+// ---------------------------------------------------------------- S9: every format, every verifier
+
+/// One DCP per sound format (black picture, 24 fps, signed), checked by our verifier (what
+/// `kdcp verify` runs), ClairMeta and libdcp's `dcpverify`. 7.1 sources go to a 16-channel DCP so
+/// the back pair has Lrs/Rrs; the rest to the default 5.1. Slow in a debug build (about 20 DCPs
+/// and two external verifiers each), so it runs on request:
+/// `cargo test --release -p kdcp-testkit --test sound_inputs -- --ignored --nocapture verifiers`.
+#[test]
+#[ignore = "slow: makes about 20 DCPs and runs ClairMeta and dcpverify on each"]
+fn every_format_passes_the_verifiers() {
+    use kdcp_dcp::verify::{Options, Severity, verify};
+    use kdcp_testkit::run_tool;
+
+    let clairmeta = require(Tool::ClairMeta).is_some();
+    let dcpverify = require(Tool::DcpVerify).is_some();
+    let signer = generate_chain(&ChainSpec::kdcp_signer(
+        Timestamp::now().add_seconds(-86_400),
+    ))
+    .unwrap();
+    let mut failures = Vec::new();
+    for (name, channels) in [
+        ("gen/sync_51.wav", 6),
+        ("gen/pcm_s24_71.wav", 16),
+        ("gen/pcm16_stereo.aiff", 6),
+        ("gen/sync_51_pcm.mov", 6),
+        ("gen/pcm24be_51.caf", 6),
+        ("gen/sync_stereo.mp3", 6),
+        ("gen/sync_stereo_44k.mp3", 6),
+        ("gen/sync_51_aac.m4a", 6),
+        ("gen/aac_71.m4a", 16),
+        ("gen/heaac_v1_51.m4a", 6),
+        ("gen/heaac_v2_stereo.m4a", 6),
+        ("gen/heaac_v1_adts.aac", 6),
+        ("gen/alac_51.caf", 6),
+        ("gen/sync_51_alac.m4a", 6),
+        ("gen/flac_stereo.flac", 6),
+        ("gen/opus_stereo.opus", 6),
+        ("gen/sync_51.ac3", 6),
+        ("gen/sync_51.ec3", 6),
+        ("gen/eac3_71.mp4", 16),
+        ("gen/eac3_71.mkv", 16),
+        ("gen/eac3_71.ts", 16),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("skip {name}: not in the corpus");
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut film = Film::new("Sound Test");
+        film.dcp.content_kind = ContentKind::Test;
+        film.dcp.frame_rate = Some(kdcp_core::FrameRate::FPS_24);
+        film.isdcf.rating = Some("NR".into());
+        film.audio.channels = channels;
+        let mut c = Content::new(path.clone());
+        examine_content(&mut c, channels).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        film.content.push(c);
+        let made = make_dcp(
+            &film,
+            &MakeOptions {
+                project_dir: Some(dir.path().join("project")),
+                signer: Some(&signer),
+                ..MakeOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{name}: make: {e:#}"));
+        let dcp = made.dir.to_str().unwrap();
+        // 7.1 sources make a 7.1 DCP (name and MCA), the rest 5.1.
+        let field = if channels == 16 { "_71_" } else { "_51_" };
+        assert!(dcp.contains(field), "{name}: {dcp}");
+
+        let report = verify(&made.dir, &Options::default());
+        let ours: Vec<String> = report
+            .findings
+            .iter()
+            .filter(|i| matches!(i.severity, Severity::Error | Severity::Warning))
+            .map(|i| format!("ours: {} {}", i.code, i.message))
+            .collect();
+        let mut theirs = Vec::new();
+        if clairmeta {
+            let out = run_tool(
+                Tool::ClairMeta,
+                &["check", "-type", "dcp", "-format", "json", dcp],
+            )
+            .unwrap();
+            let report: serde_json::Value =
+                serde_json::from_str(&out[out.find('{').expect("JSON report")..]).unwrap();
+            theirs.extend(
+                report["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|c| c["errors"].as_array().cloned().unwrap_or_default())
+                    .filter(|e| matches!(e["criticality"].as_str(), Some("ERROR" | "WARNING")))
+                    .map(|e| format!("ClairMeta: {}", e["message"])),
+            );
+            if !report["valid"].as_bool().unwrap() {
+                theirs.push("ClairMeta: not valid".into());
+            }
+        }
+        if dcpverify {
+            let out = run_tool(Tool::DcpVerify, &["-q", dcp]).unwrap_or_else(|e| format!("{e:#}"));
+            theirs.extend(
+                out.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| format!("dcpverify: {l}")),
+            );
+        }
+        eprintln!(
+            "{name}: ours {} · ClairMeta/dcpverify {}",
+            if ours.is_empty() { "clean" } else { "ISSUES" },
+            if theirs.is_empty() { "clean" } else { "ISSUES" }
+        );
+        if !ours.is_empty() || !theirs.is_empty() {
+            failures.push(format!(
+                "{name}:\n  {}",
+                [ours, theirs].concat().join("\n  ")
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

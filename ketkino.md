@@ -444,8 +444,9 @@ pub enum FrameData { Cpu(Planes), Surface(HwSurface) }
   - AV1 threading and SIMD;
   - HEVC 4:2:2;
   - interlaced paths.
-- [ ] Missing formats as users report them (HE-AAC, ALAC and E-AC-3 are scheduled in KDCP `plan.md` Phase 11, 2026-12-09): AVI, Opus/FLAC encode, AV1 encode
-      (`rav1e`).
+- [x] Sound formats (KDCP `plan.md` Phase 11, done 2026-12-10): HE-AAC v1/v2, ALAC and E-AC-3
+      through AudioToolbox; raw AC-3/E-AC-3, ADTS and CAF demuxers; codec labels.
+- [ ] Missing formats as users report them: AVI, Opus/FLAC encode, AV1 encode (`rav1e`).
 
 ### Later (not scheduled)
 - The **batch encoder app** itself (UI, watch folders, presets library), on top of K5.

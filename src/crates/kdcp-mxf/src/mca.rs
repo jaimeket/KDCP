@@ -89,12 +89,27 @@ impl Soundfield {
         ]
     }
 
-    /// The standard channel layout (MXF channel order) for this soundfield.
-    pub fn channels(self) -> Vec<McaChannel> {
+    /// The standard channel layout (MXF channel order) for this soundfield, at the SMPTE
+    /// ST 428-12 positions: in 7.1DS the rear surrounds are channels 11 and 12, after two unused
+    /// ones, which is where the sound pass writes them.
+    pub fn channels(self) -> Vec<Option<McaChannel>> {
         use McaChannel::*;
         match self {
-            Soundfield::FiveOne => vec![L, R, C, Lfe, Ls, Rs],
-            Soundfield::SevenOneDs => vec![L, R, C, Lfe, Lss, Rss, Hi, Vin, Lrs, Rrs],
+            Soundfield::FiveOne => [L, R, C, Lfe, Ls, Rs].map(Some).to_vec(),
+            Soundfield::SevenOneDs => vec![
+                Some(L),
+                Some(R),
+                Some(C),
+                Some(Lfe),
+                Some(Lss),
+                Some(Rss),
+                Some(Hi),
+                Some(Vin),
+                None,
+                None,
+                Some(Lrs),
+                Some(Rrs),
+            ],
         }
     }
 
@@ -121,8 +136,7 @@ pub struct Mca {
 impl Mca {
     /// The usual layout: e.g. 5.1 in a 6-channel file, or 5.1 + HI/VI in 8 channels.
     pub fn standard(soundfield: Soundfield, channel_count: usize, language: &str) -> Self {
-        let mut channels: Vec<Option<McaChannel>> =
-            soundfield.channels().into_iter().map(Some).collect();
+        let mut channels = soundfield.channels();
         if soundfield == Soundfield::FiveOne && channel_count >= 8 {
             channels.extend([Some(McaChannel::Hi), Some(McaChannel::Vin)]);
         }
@@ -168,6 +182,12 @@ mod tests {
         assert_eq!(
             m.soundfield.cpl_configuration(&m.channels[..9]),
             "51/L,R,C,LFE,Ls,Rs,HI,VIN,-"
+        );
+        // The rear surrounds sit at ST 428-12 channels 11 and 12, where the sound is written.
+        let m = Mca::standard(Soundfield::SevenOneDs, 16, "en");
+        assert_eq!(
+            m.soundfield.cpl_configuration(&m.channels),
+            "71/L,R,C,LFE,Lss,Rss,HI,VIN,-,-,Lrs,Rrs,-,-,-,-"
         );
     }
 }
