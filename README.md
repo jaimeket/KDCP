@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/logo.svg" alt="KDCP" width="320">
+  <img src="src/assets/brand/logo.svg" alt="KDCP" width="320">
 </p>
 
 # KDCP — Ketcom DCP
@@ -18,11 +18,11 @@ encodes JPEG2000 with its own encoder, and writes SMPTE (Bv2.1) and Interop DCPs
 is checked against three independent verifiers: ClairMeta, libdcp's `dcpverify` and KDCP's own.
 
 **Version 1.0.0** (declared 2026-10-13), with the bit-rate work of October and the sound-input
-work of December 2026 on top. The design and full roadmap are in [../plan.md](../plan.md); the
-JPEG2000 encoder's working log is in [../GPUa.md](../GPUa.md); Ketkino's plan is in
-[../ketkino.md](../ketkino.md).
+work of December 2026 on top. The design and full roadmap are in [plan.md](plan.md); the
+JPEG2000 encoder's working log is in [GPUa.md](GPUa.md). The original brief and Ketkino's own plan
+are kept locally in `plan/` (`indea.md`, `ketkino.md`) and are not in the repository.
 
-![The Editor: a Tears of Steel clip fitted into a 2K Scope DCP, with the fit readouts, the timeline and live hints](docs/screenshots/editor.png)
+![The Editor: a Tears of Steel clip fitted into a 2K Scope DCP, with the fit readouts, the timeline and live hints](src/docs/screenshots/editor.png)
 
 ---
 
@@ -81,7 +81,7 @@ JPEG2000 encoder's working log is in [../GPUa.md](../GPUa.md); Ketkino's plan is
 
 ## Build and run
 
-All commands run from this `src/` folder.
+All commands run from the `src/` folder (`cd src`).
 
 ```bash
 cargo run --release -p kdcp          # open the app
@@ -132,7 +132,7 @@ with no arguments it opens the app; with a subcommand it runs headless.
 - **The preview runs the same image code as the encoder**, so what you see is what goes into
   the DCP.
 
-![The same 2.40:1 clip fitted into a Flat container: letterboxed, "Fills 100.0% of the container width, 77.0% of its height"](docs/screenshots/fit.png)
+![The same 2.40:1 clip fitted into a Flat container: letterboxed, "Fills 100.0% of the container width, 77.0% of its height"](src/docs/screenshots/fit.png)
 
 **Image controls:**
 - Crop (left, right, top, bottom).
@@ -209,7 +209,7 @@ beeps on the same sample, lengths exact):
 | HE-AAC stereo / 5.1 | 88 / 85 dB |
 | AC-3 / E-AC-3 | 75.0 / 77.9 dB |
 
-![An AC-3 5.1 file: codec, layout and the dialnorm note, mapped automatically to L R C LFE Ls Rs](docs/screenshots/audio.png)
+![An AC-3 5.1 file: codec, layout and the dialnorm note, mapped automatically to L R C LFE Ls Rs](src/docs/screenshots/audio.png)
 
 ### Subtitles
 
@@ -223,7 +223,7 @@ beeps on the same sample, lengths exact):
   size, fades and offset.
 - **Player:** subtitles from the DCP, and external subtitle files added for a check.
 
-![Spanish SRT subtitles burned in, previewed in the Editor](docs/screenshots/subtitles.png)
+![Spanish SRT subtitles burned in, previewed in the Editor](src/docs/screenshots/subtitles.png)
 
 ### DCP output
 
@@ -243,7 +243,7 @@ beeps on the same sample, lengths exact):
 - **Server compatibility switches:** Interop AnnotationText, and a plain 5.1 layout label
   instead of MCA for old servers.
 
-![DCP settings: the ISDCF name built live, SMPTE/Interop, 3D, VF, encryption and reels](docs/screenshots/dcp.png)
+![DCP settings: the ISDCF name built live, SMPTE/Interop, 3D, VF, encryption and reels](src/docs/screenshots/dcp.png)
 
 ### Encryption and KDMs
 
@@ -262,7 +262,7 @@ beeps on the same sample, lengths exact):
 - KDMs are accepted by DCP-o-matic. Cross-mode flows: Editor → Make KDMs, and Player → Make KDM
   for this DCP.
 
-![KDM mode: what to unlock, validity, formulation, output naming and the cinemas database](docs/screenshots/kdm.png)
+![KDM mode: what to unlock, validity, formulation, output naming and the cinemas database](src/docs/screenshots/kdm.png)
 
 ### Player
 
@@ -278,7 +278,7 @@ beeps on the same sample, lengths exact):
   fullscreen on a separate window, and a 1:1 zoom.
 - An info panel (CPL metadata, reels, assets, encryption, KDM keys) and **Verify DCP**.
 
-![The Player playing a DCP made by KDCP, with its Spanish subtitle track and sound meters](docs/screenshots/player.png)
+![The Player playing a DCP made by KDCP, with its Spanish subtitle track and sound meters](src/docs/screenshots/player.png)
 
 ### Batch
 
@@ -289,7 +289,7 @@ beeps on the same sample, lengths exact):
 - Apply a template to many projects, or turn many files into one DCP each (ads, trailers).
 - Verify after making, with a notification when done. `kdcp batch run` does the same headless.
 
-![Batch mode with a DCP being made](docs/screenshots/batch.png)
+![Batch mode with a DCP being made](src/docs/screenshots/batch.png)
 
 ### Verification and QC
 
@@ -432,20 +432,52 @@ OpenJPEG in the same session):
 | OpenJPEG 2.5 | 17.9 fps | 5.4 fps | reference |
 | Speed-up | **2.12×** | **2.6×** | |
 
-**A full make**, from source file to verified DCP, against easyDCP Creator+ 4.3.5 (demo, CPU, 8
-cores). The clips are 60 s at 2K Scope (ProRes 422 HQ, 1920×800) and 30 s of 4K (ProRes 422 HQ,
-3840×1714) into a Flat 4K container:
-| Job | KDCP Standard | easyDCP (250 setting) |
+**Against easyDCP Creator+ 4.3.5.**
+
+> **Note: these are older runs, from 16–17 October 2026.** They used KDCP 1.0 with the Phase 8
+> rate control, before encoder round 3 (December), which made real makes another 10–11%
+> faster. easyDCP is not installed on this machine now, so they were not re-run; the numbers
+> come from the progress log in [plan.md](plan.md) §14. easyDCP ran as the demo, CPU encoder,
+> 8 cores, force re-encode, SMPTE 24 fps. Every output is a full make, from source file to a
+> verified DCP.
+
+*Run 1 (2026-10-16), synthetic clip:* 60 s of `testsrc2`, 2048×858 ProRes 422 HQ, stereo, 2K
+Scope. This was before KDCP had constant-quality rate control: it encoded toward its bit
+budget rather than to a quality level.
+| | Time | Picture |
 |---|---|---|
-| 2K Scope, 60 s | **50.0 s**, 439 MB (58.7 Mbit/s mean) | 60 s, 426 MB (56.8 Mbit/s) |
-| 4K Flat, 30 s | **94.2 s**, 743 MB (198.2 Mbit/s mean) | 123 s, 739 MB (197.0 Mbit/s) |
+| KDCP 1.0 (150 Mbit/s budget, the default then) | 40.1–41.1 s (5 cold runs) | 708 MB (94.4 Mbit/s mean) |
+| easyDCP (250 setting) | 36–37 s (internal SSD); 54 s to an external SSD | 357 MB (about 47.6 Mbit/s) |
 
-The files are the same size, and KDCP is **17% faster at 2K and 23% faster at 4K**. All outputs
-pass `dcpverify` (0 errors) and ClairMeta. KDCP's other presets on the 2K clip:
-- High: 61.7 s, 790 MB.
-- Maximum: 83.3 s, 1868 MB (fills 250 Mbit/s).
+KDCP was about 10% slower and wrote twice the picture data. That started the Phase 8 work:
+easyDCP's "250 Mbit/s" is a ceiling, and it encodes to a quality level.
 
-Since those runs, Round 3 made real makes another 10–11% faster.
+*Run 2 (2026-10-17), real footage:* 60 s of Tears of Steel from 6:00, ProRes 422 HQ 1920×800,
+2K Scope.
+| | Time | Picture | Mean / peak Mbit/s |
+|---|---|---|---|
+| **KDCP Standard** (the default since then) | **50.0 s** (28.8 fps) | 439 MB | 58.7 / 115.1 |
+| KDCP High | 61.7 s (23.3 fps) | 790 MB | 105.4 / 172.1 |
+| KDCP Maximum (fills 250) | 83.3 s (17.3 fps) | 1868 MB | 249.2 / 249.3 |
+| KDCP at a 100 / 50 Mbit/s budget (before the presets) | 56.6 s / 58.0 s | 745 / 371 MB | 99.3 / 49.5 (mean) |
+| easyDCP (250 setting) | 60 s | 426 MB | 56.8 / 103.8 |
+
+Sound was the same in both (51,885,646 bytes). At the same size, **KDCP Standard is 17%
+faster**. Standard vs Maximum: 55.8 dB PSNR, SSIM 0.9979.
+
+*Run 3 (2026-10-17), 4K:* 30 s (720 frames) of Tears of Steel 4K, ProRes 422 HQ 3840×1714,
+into a Flat 4K container (3996×2160), which is what easyDCP chose.
+| | Time | Picture | Mean / peak Mbit/s | `dcpverify` |
+|---|---|---|---|---|
+| **KDCP Standard** | **94.2 s** | 743 MB | 198.2 / 248.1 | 0 errors, 146 "close to the limit" warnings |
+| KDCP High | 98.8 s | 905 MB | | |
+| easyDCP (250 setting) | 123 s | 739 MB | 197.0 / 248.4 | 0 errors, 101 warnings |
+
+The same size, and **KDCP is 23% faster at 4K**. ClairMeta and `kdcp verify` pass on every
+KDCP output.
+
+Picture quality was not compared directly: the two tools handle colour differently, and the
+demo puts a watermark on the picture (Phase 10 has a colour-managed comparison task).
 
 **Against DCP-o-matic 2.16.8, run on 2026-12-10**, in the same session on the same machine.
 The job is the 60 s 2K Scope clip at 150 Mbit/s; DCP-o-matic fills the bandwidth, so KDCP used
@@ -510,7 +542,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Edit an existing DCP without the source** | Metadata, merge, copy modes (re-encode next) | Yes (full editing) | Re-make with the DCP as content, combiner |
 | **IMF output** | No (out of scope) | Yes | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
-| **Speed, 60 s of 2K real footage** | **50 s** (Standard) | 60 s | 5.5× slower than KDCP at 150 Mbit/s (measured) |
+| **Speed, 60 s of 2K real footage** | **50 s** (Standard, Oct 2026) | 60 s (Oct 2026) | 5.5× slower than KDCP at 150 Mbit/s (measured) |
 
 **Where KDCP is ahead:**
 - KDMs, DKDMs, Player, Batch and QC are all in one app.
@@ -531,7 +563,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 
 ## Pending features
 
-The plan is in [../plan.md](../plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
+The plan is in [plan.md](plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
 focus). All of these write a new DCP:
 - Decrypt with a KDM; encrypt or re-key with new keys and a DKDM.
 - Trim the start or end; split and join reels (frames copied, no decoding).
@@ -589,18 +621,20 @@ AAC 7.1.
 
 ## Layout
 
-- `crates/`: the libraries:
+Everything is under `src/` except Ketkino, the plans and the brand originals.
+- `src/crates/`: the libraries:
   - the image, sound, JPEG2000, MXF, DCP, crypto, KDM, subtitles, project, pipeline, engine
     and playback crates;
   - the UI shell, and one crate per app mode.
-- `apps/kdcp/`: the single `kdcp` binary (the app by default, the command-line tool with
+- `src/apps/kdcp/`: the single `kdcp` binary (the app by default, the command-line tool with
   subcommands).
-- `../ketkino/`: Ketkino, the media engine (its own workspace).
-- `assets/`: brand files, fonts and icons (the originals are in `../image/`).
-- `xtask/`: developer tasks (`ci`, `package`, `icons`).
-- `docs/screenshots/`: the images in this file.
+- `ketkino/`: Ketkino, the media engine (its own workspace).
+- `src/assets/`: brand files, fonts and icons (the originals are in `image/`).
+- `src/xtask/`: developer tasks (`ci`, `package`, `icons`).
+- `src/docs/screenshots/`: the images in this file.
+- `plan.md` (the KDCP plan and progress log) and `GPUa.md` (the encoder's working log).
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE) and [ATTRIBUTION.md](ATTRIBUTION.md). Screenshots show *Tears of
+MIT. See [LICENSE](src/LICENSE) and [ATTRIBUTION.md](src/ATTRIBUTION.md). Screenshots show *Tears of
 Steel* (© Blender Foundation, mango.blender.org, CC BY 3.0).

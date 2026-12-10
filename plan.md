@@ -2,7 +2,7 @@
 
 > **Read this whole file before you write any code.** It is the source of truth for the project.
 > It is written so that any agent (human or Claude) can pick up the work cold. The original
-> brief is in [indea.md](indea.md). When this plan and the brief disagree, this plan wins, unless
+> brief is in [plan/indea.md](plan/indea.md) (kept locally, not in git). When this plan and the brief disagree, this plan wins, unless
 > the user says otherwise.
 
 KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Package (DCP)**
@@ -18,7 +18,8 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
-   `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
+   `plan.md`, `GPUa.md`, `README.md` and `image/` (the original brand files) stay at the repo root;
+   the brief and Ketkino's plan are in `plan/` (`plan/indea.md`, `plan/ketkino.md`, gitignored).
 2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
    inputs). New work comes from Phase 12 (current focus, ordered), then Phase 9 or Phase 10 in
    §8; Phase 10 is not ordered, so agree the next item with the user.
@@ -63,7 +64,7 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
   See §2.2 and §2.5.
 
 ### Non-goals (for v1)
-- Rewriting FFmpeg: done differently, see Ketkino (`ketkino.md`). Decoding sits behind a trait (§5.3).
+- Rewriting FFmpeg: done differently, see Ketkino (`plan/ketkino.md`). Decoding sits behind a trait (§5.3).
 - Network encoding servers (DCP-o-matic has them). This is planned for after v1 (Phase 8+).
 - Windows and Linux builds (after v1; keep the code portable).
 - Dolby Atmos / immersive audio, Dolby Vision, closed captions beyond the basics.
@@ -91,7 +92,7 @@ DCI-profile codestreams, SMPTE 429 track files, encryption, or a signed CPL/PKL.
 is: **use a media engine for decoding only**, and build the DCP layer ourselves in Rust. (Done: the engine is Ketkino and KDCP no longer links FFmpeg, see §14, 2026-10-10, K6.)
 
 The "FFmpeg in Rust" goal was met by Ketkino, built on FilmCraft's pure-Rust (MIT/Apache)
-decoders and shipped in 1.0 (see `ketkino.md`).
+decoders and shipped in 1.0 (see `plan/ketkino.md`).
 
 ### 2.2 Look and feel: FilmCraft (ArtCraft team)
 The brief says "Artcraft" and links [storytold/filmcraft](https://github.com/storytold/filmcraft).
@@ -980,7 +981,7 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 Every common sound source must work in a DCP: MP3, MP4/M4A, WAV, AAC and Dolby AC-3/E-AC-3. The
 user chose this over more encoder speed on 2026-12-09. Tier-1 context-modelling is the only
 encoder idea left, and its payoff is uncertain (GPUa.md round 3), so it waits (Phase 10). Decoding
-lives in Ketkino (`ketkino/`, its own rules in `ketkino.md`); KDCP-side work is in `kdcp-media`,
+lives in Ketkino (`ketkino/`, its own rules in `plan/ketkino.md`); KDCP-side work is in `kdcp-media`,
 `kdcp-audio`, `kdcp-pipeline` and the Editor. Clean-room as always: implement from the specs. Don't
 translate FFmpeg (LGPL), fdk-aac or the 3GPP/ISO reference code (non-MIT licences).
 
@@ -1107,7 +1108,7 @@ Tasks, in order:
       9/10 while the sound is on ST 428-12 channels 11/12; the name said `51`; the Player
       dropped the back pair on 5.1/7.1 devices. `kdcp verify` now warns about speakers off
       their ST 428-12 channel. Listening to 5.1 and 7.1 in the Player is in §10, still to do
-      by hand. K7's sound formats are ticked in `ketkino.md`.
+      by hand. K7's sound formats are ticked in `plan/ketkino.md`.
 
 ### Phase 12 — Editing existing DCPs (created 2026-12-10; **current focus**)
 Change a finished DCP without its source: re-encode it at another bit rate or resolution,
@@ -1274,7 +1275,7 @@ re-wraps and re-keys.
 | OpenJPEG speed | Phase 2.5: our own native + GPU encoder, plus frame parallelism and the encode cache. |
 | GPU Tier-1 slower than expected (research shows modest gains) | Per-stage CPU/GPU placement, chosen by self-benchmark; the hybrid fallback rule in Phase 2.5 bounds the effort. |
 | Our encoder produces non-conformant or worse-looking codestreams | Bit-identical GPU↔native tests, OpenJPEG decode of every frame, three conformance oracles, PSNR gate against OpenJPEG. |
-| Media decode coverage gaps in Ketkino (AVI, 10-bit H.264 4:2:2…) | Sound gaps (HE-AAC, ALAC, E-AC-3) are Phase 11; others are listed in `ketkino.md` K7 and fixed as users report them; the `ffmpeg` binary can pre-convert in the meantime. A gap must fail loudly, never write a silent track (Phase 11 S1). |
+| Media decode coverage gaps in Ketkino (AVI, 10-bit H.264 4:2:2…) | Sound gaps (HE-AAC, ALAC, E-AC-3) are Phase 11; others are listed in `plan/ketkino.md` K7 and fixed as users report them; the `ffmpeg` binary can pre-convert in the meantime. A gap must fail loudly, never write a silent track (Phase 11 S1). |
 | Patents and trademarks on audio codecs (AAC pool, Dolby) | Phase 11 licence notes: AC-3/E-AC-3 decode only, never the Dolby name or logo; TrueHD/Atmos on hold; AAC licensing is an open question (§12). |
 | Real-time 4K playback on CPU | Adaptive `reduce`, a prefetch ring, and GPU colour conversion. |
 | Licence contamination from DCP-o-matic | Clean-room rule (§0.7), behaviour-only reference, and this documented decision. |
@@ -1676,12 +1677,12 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     LGPL FFmpeg linked dynamically already lets the MIT app ship. Revisit only if profiling shows
     decode itself limiting (e.g. 8K, ProRes 4444 4K): the next step would then be VideoToolbox
     hardware decode through FFmpeg, not a new decoder.
-- 2026-10-10 — **KDCP now decodes with Ketkino (ketkino.md K3).** `kdcp-media` has a
+- 2026-10-10 — **KDCP now decodes with Ketkino (plan/ketkino.md K3).** `kdcp-media` has a
   `KetkinoBackend`; `open_movie` / `open_movie_preview` choose between it and FFmpeg
   (Preferences → Media → Decoder, or `KDCP_DECODER`); the default tries Ketkino and falls back to
   FFmpeg for what it can't decode. Editor preview of 4K H.264 went from 46 to 182 fps. The earlier
   decision above ("no Rust rewrite of FFmpeg") is superseded by the user's request for Ketkino; the
-  numbers and details are in ketkino.md §12.
+  numbers and details are in plan/ketkino.md §12.
 
 - 2026-10-10 — **K6: FFmpeg removed from KDCP.** `kdcp-export` now encodes with Ketkino (H.264 on
   VideoToolbox with a software fallback, AAC; ProRes 422 HQ with 24-bit PCM; MP4 and MOV with fast
@@ -2053,3 +2054,9 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - The machine was loaded: OpenJPEG ran at 10.5 fps against its logged 17.9, native 32.7
     against 38.0, and KDCP Standard took 88.9 s for that clip against 50.0 s in October. The
     README quotes the clean logged numbers as the reference.
+- 2026-12-10 — **Repo layout:** `README.md` moved from `src/` to the root, with paths rebased. Its
+  easyDCP benchmarks now show all three October runs (synthetic, real 2K with the bit-rate
+  sweep, 4K), marked as older and not re-run (easyDCP isn't installed here). `indea.md` and
+  `ketkino.md` moved to `plan/` and are no longer tracked (gitignored; the earlier versions stay
+  in git history). References in this file now point to `plan/`. Code comments still cite
+  "ketkino.md §n" by name.
