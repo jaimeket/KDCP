@@ -20,8 +20,9 @@ enum Bar {
     /// for example MP3's bit reservoir at the start).
     Lossy { edge: usize },
     /// For quiet real-world AC-3 / E-AC-3 mixes: decoders fill zero-bit mantissas with their own
-    /// random dither, which swamps a signal-relative SNR when the mix is far below full scale. The
-    /// difference must be at least `db` below a full-scale sine instead.
+    /// random dither (and E-AC-3's spectral extension and AHT add noise of their own), which
+    /// swamps a signal-relative SNR when the mix is far below full scale. The difference must be
+    /// at least `db` below a full-scale sine instead.
     Dithered { db: f64 },
 }
 
@@ -31,7 +32,8 @@ enum Status {
     /// Must meet its bar.
     Works,
     /// Fails today, with the Phase 11 task that fixes it and what goes wrong. When the task lands,
-    /// `known_gaps_still_fail` fails until the entry becomes `Works`.
+    /// `known_gaps_still_fail` fails until the entry becomes `Works`. (None left after S7.)
+    #[allow(dead_code)]
     Gap(&'static str),
 }
 use Status::{Gap, Works};
@@ -90,20 +92,21 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/ac3_51.mp4", Bar::Lossy { edge: 0 }, Works),
     ("fate/ac3/monsters_inc_5.1_448.ac3", Bar::Dithered { db: 60.0 }, Works),
     ("gen/sync_51.ac3", Bar::Lossy { edge: 0 }, Works),
-    // E-AC-3 (S7)
-    ("fate/eac3/the_great_wall_7.1.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("fate/eac3/coupling_aht.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("fate/eac3/csi_miami_5.1_256_spx_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("fate/eac3/csi_miami_stereo_128_spx_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("fate/eac3/matrix2_commentary1_stereo_192_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("fate/eac3/serenity_english_5.1_1536_small.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("gen/eac3_51_192k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("gen/eac3_51_384k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("gen/eac3_51_640k.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
-    ("gen/eac3_71.mp4", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
-    ("gen/eac3_71.mkv", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
-    ("gen/eac3_71.ts", Bar::Lossy { edge: 0 }, Gap("S7: no E-AC-3 decoder")),
-    ("gen/sync_51.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
+    // E-AC-3 (S7), through AudioToolbox. It drops a raw stream's first 256 samples (encoder
+    // priming, which ffmpeg keeps); we put them back as silence, so the start is left out.
+    ("fate/eac3/the_great_wall_7.1.eac3", Bar::Dithered { db: 74.0 }, Works),
+    ("fate/eac3/coupling_aht.ec3", Bar::Dithered { db: 82.0 }, Works),
+    ("fate/eac3/csi_miami_5.1_256_spx_small.eac3", Bar::Dithered { db: 57.0 }, Works),
+    ("fate/eac3/csi_miami_stereo_128_spx_small.eac3", Bar::Dithered { db: 59.0 }, Works),
+    ("fate/eac3/matrix2_commentary1_stereo_192_small.eac3", Bar::Dithered { db: 57.0 }, Works),
+    ("fate/eac3/serenity_english_5.1_1536_small.eac3", Bar::Dithered { db: 100.0 }, Works),
+    ("gen/eac3_51_192k.ec3", Bar::Lossy { edge: 256 }, Works),
+    ("gen/eac3_51_384k.ec3", Bar::Lossy { edge: 256 }, Works),
+    ("gen/eac3_51_640k.ec3", Bar::Lossy { edge: 256 }, Works),
+    ("gen/eac3_71.mp4", Bar::Dithered { db: 74.0 }, Works),
+    ("gen/eac3_71.mkv", Bar::Dithered { db: 74.0 }, Works),
+    ("gen/eac3_71.ts", Bar::Dithered { db: 74.0 }, Works),
+    ("gen/sync_51.ec3", Bar::Lossy { edge: 256 }, Works),
 ];
 
 /// Our decode of the first audio stream: interleaved bytes in the decoder's sample format, the
@@ -570,6 +573,7 @@ fn ac3_streams_describe_themselves() {
         ("gen/eac3_51_384k.ec3", 6, 0x60f, -31, false),
         ("fate/eac3/the_great_wall_7.1.eac3", 8, 0x63f, -31, false),
         ("gen/eac3_71.mp4", 8, 0x63f, -31, false),
+        ("gen/eac3_71.ts", 8, 0x63f, -31, false),
     ] {
         let path = corpus_dir().join(name);
         if !path.exists() {

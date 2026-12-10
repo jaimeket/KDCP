@@ -51,8 +51,13 @@ pub fn add(project: &Path, media: &[PathBuf]) -> anyhow::Result<()> {
         let c = &film.content[n];
         println!("added {}", describe(c, &film));
         for (i, a) in c.examined.iter().flat_map(|e| e.audio.iter()).enumerate() {
-            for note in a.notes() {
-                println!("  note: audio stream {}: {note}", i + 1);
+            for (level, note) in a.notes() {
+                let kind = if level == kdcp_project::NoteLevel::Warning {
+                    "warning"
+                } else {
+                    "note"
+                };
+                println!("  {kind}: audio stream {}: {note}", i + 1);
             }
             if let Some(p) = &a.problem {
                 println!(

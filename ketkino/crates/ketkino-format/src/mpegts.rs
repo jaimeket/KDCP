@@ -191,17 +191,17 @@ fn stream_info(index: usize, fi: usize, s: &ts::Stream, file: &ts::File, src: &S
             info.codec = CodecId::Aac;
             info.audio = Some(AudioInfo { sample_rate: rate, channels: if ch == 7 { 8 } else { ch }, bits_per_sample: None, channel_mask: None, ac3: None });
         }
-        ts::Codec::Ac3 => {
-            let h = ac3_header(&file.read_unit(src, fi, 0).ok()?)?;
+        ts::Codec::Ac3 | ts::Codec::Eac3 => {
+            let unit = file.read_unit(src, fi, 0).ok()?;
+            let p = crate::ac3info::program(&unit)?;
             info.kind = StreamKind::Audio;
-            info.codec = CodecId::Ac3;
-            const CH: [u16; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
+            info.codec = if p.enhanced { CodecId::Eac3 } else { CodecId::Ac3 };
             info.audio = Some(AudioInfo {
-                sample_rate: h.sample_rate,
-                channels: CH[h.acmod as usize & 7] + h.lfeon as u16,
+                sample_rate: crate::ac3info::sync_frame(&unit)?.raw.sample_rate,
+                channels: p.channels,
                 bits_per_sample: None,
-                channel_mask: None,
-                ac3: None,
+                channel_mask: p.mask,
+                ac3: Some(p.info),
             });
         }
         ts::Codec::MpegAudio => {
@@ -235,8 +235,4 @@ fn stream_info(index: usize, fi: usize, s: &ts::Stream, file: &ts::File, src: &S
         }
     }
     Some(info)
-}
-
-fn ac3_header(frame: &[u8]) -> Option<filmcraft_ac3::Header> {
-    filmcraft_ac3::parse_header(frame).ok()
 }

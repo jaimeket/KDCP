@@ -611,25 +611,52 @@ pub struct ExaminedAudio {
     /// Two independent mono programs (AC-3 1+1); only the first is mapped, to C.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dual_mono: bool,
+    /// E-AC-3 with object audio (JOC): the objects aren't rendered, only the channel bed is used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub objects_dropped: bool,
+}
+
+/// How much a note about a sound stream matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteLevel {
+    /// Worth showing with the stream (the Audio tab, `kdcp add`).
+    Detail,
+    /// Also a hint: the sound is used as it is, but the user may want to know.
+    Info,
+    /// Also a warning hint: part of the sound isn't used, or not as the file intends.
+    Warning,
 }
 
 impl ExaminedAudio {
     /// Notes for the user about how this stream is used: things a file says that we show but
     /// don't apply, or apply in a way that may surprise.
-    pub fn notes(&self) -> Vec<String> {
+    pub fn notes(&self) -> Vec<(NoteLevel, String)> {
         let mut out = Vec::new();
         if self.dual_mono {
-            out.push(
-                "two mono programs (1+1), not stereo: the first is mapped to C; map the \
-                 second yourself if it is wanted"
+            out.push((
+                NoteLevel::Warning,
+                "two mono programs (1+1), not stereo: the first is mapped to C; map the second \
+                 yourself if it is wanted"
                     .to_string(),
-            );
+            ));
+        }
+        if self.objects_dropped {
+            out.push((
+                NoteLevel::Warning,
+                "object audio (JOC) isn't rendered: only the channel bed is used".to_string(),
+            ));
         }
         if self.matrix_surround {
-            out.push("matrix-encoded surround (Lt/Rt), mapped as L/R".to_string());
+            out.push((
+                NoteLevel::Info,
+                "matrix-encoded surround (Lt/Rt), mapped as L/R".to_string(),
+            ));
         }
         if let Some(d) = self.dialnorm_db {
-            out.push(format!("dialnorm {d} dB (not applied; use the gain)"));
+            out.push((
+                NoteLevel::Detail,
+                format!("dialnorm {d} dB (not applied; use the gain)"),
+            ));
         }
         out
     }
@@ -1128,6 +1155,7 @@ mod dual_mono_tests {
                 dialnorm_db: Some(-27),
                 matrix_surround: false,
                 dual_mono: true,
+                objects_dropped: false,
             }],
             ..Examined::default()
         }
@@ -1144,8 +1172,10 @@ mod dual_mono_tests {
             assert_eq!(m.get(1, o), 0.0);
         }
         let notes = c.examined.as_ref().unwrap().audio[0].notes();
-        assert!(notes[0].contains("two mono programs"), "{notes:?}");
-        assert!(notes[1].contains("-27 dB"), "{notes:?}");
+        assert_eq!(notes[0].0, NoteLevel::Warning);
+        assert!(notes[0].1.contains("two mono programs"), "{notes:?}");
+        assert_eq!(notes[1].0, NoteLevel::Detail);
+        assert!(notes[1].1.contains("-27 dB"), "{notes:?}");
         // A stereo DCP has no C: the first program goes to both sides.
         let mut c = Content::new("x.ac3");
         c.set_examined(dual_mono(), 2);

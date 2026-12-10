@@ -1087,7 +1087,7 @@ Tasks, in order:
       dialnorm in the content's Audio tab, and leave the level to the user's gain. Flag Lt/Rt
       stereo ("matrix-encoded surround, mapped as L/R"). Test L R C LFE Ls Rs → MCA for 5.1 and
       for every `acmod`, including 1+1 (dual mono: use the first program, with a warning).
-- [ ] **S7. E-AC-3 through AudioToolbox** (the same module, format `'ec-3'`). Feed whole sync
+- [x] **S7. E-AC-3 through AudioToolbox** (the same module, format `'ec-3'`). Feed whole sync
       frames, with the independent and dependent substreams together, so 7.1 comes out as one
       8-channel block. The MP4 `dec3`, MKV and TS paths already reach the decoder. Set the
       converter's dynamic-range compression to none, as in S6. JOC/Atmos objects are not
@@ -1829,3 +1829,38 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   to compare). Results: AC-3 75–85 dB against ffmpeg; KDCP end to end `sync_51.ac3` 75.0 dB, 0
   offset, 480000 samples. No 1+1 file in the corpus (ffmpeg can't make one): covered by a unit
   test. fmt and clippy are clean; both workspaces' tests pass.
+- 2026-12-10 — **Phase 11 S7: E-AC-3 through AudioToolbox.** `AtDecoder` takes E-AC-3 (and
+  AC-3 behind `KETKINO_AC3=apple`). Four AudioToolbox quirks, none of them documented; each is
+  measured and compensated:
+  - **It drops a stream's first 256 samples** (as encoder priming) and its prime info says 0.
+    So the first packet gives 1248 frames and every later one starts 32 frames early. The
+    decoder puts the 256 back as silence and gives each packet exactly its own samples at its
+    own time, holding one packet back. It never computes times, which a millisecond time base
+    (Matroska) would round: a first version that shifted times lost 16 samples per MKV file.
+    The tail comes out by sending the last packet again at the end.
+  - **It remixes to a default layout for the channel count**, whatever the stream is: 2/0+LFE
+    comes out as L R C with the LFE gone, and 2/2 as L R C Cs. Setting the input or output
+    layout changes nothing. 5.1 output carries every 3- to 5-channel layout intact (a back
+    centre at −3 dB in both surrounds), so those decode to 5.1 and keep their own channels.
+  - E-AC-3 dependent substreams must reach it in one packet with their independent frame. The
+    TS splitter now keeps them together, and TS maps E-AC-3 to `CodecId::Eac3` with its 7.1
+    layout (that known probe difference is gone).
+  - DRC off, as for AC-3.
+
+  The E-AC-3 header is now read through `addbsi`: Lt/Rt `dsurmod` (E-AC-3 too) and JOC object
+  audio (`flag_ec3_extension_type_a`, `Ac3Info::objects`). With objects, only the bed comes
+  out: Ketkino logs a warning, and KDCP shows it with `kdcp add`, in the hints and on the
+  Audio tab. Notes now carry a level (detail, info, warning). Results against ffmpeg
+  (`-drc_scale 0`):
+  - ffmpeg-made 5.1 at 192/384/640k: 80.4/79.6/82.4 dB (first 256 samples left out);
+  - `sync_51.ec3`: 79.2 dB;
+  - FATE files, by the full-scale bar: 7.1 77.5 dB in raw, MP4, MKV and TS; coupling/AHT
+    85.3 dB; SPX 60.0–62.9 dB; serenity 111.6 dB;
+  - every length exact.
+
+  AudioToolbox AC-3 now matches ffmpeg as closely as our own decoder (77–81 dB), and every
+  layout reaches the right channels (checked with a different tone per channel). KDCP end to
+  end: `sync_51.ec3` 77.9 dB, 480000 samples. The beep-onset check now accepts one sample of
+  threshold jitter when the SNR is 70 dB or more, since a real one-sample shift would cost tens
+  of dB. Not done: no JOC file in the corpus (a hand-built header tests the flag). fmt and
+  clippy are clean; both workspaces' tests pass.

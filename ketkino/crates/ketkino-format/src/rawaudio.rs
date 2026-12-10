@@ -115,21 +115,13 @@ impl RawAudioDemuxer {
         if kind == ContainerKind::Ac3 {
             let (off, size, _) = frames[0];
             let packet = &data[(off - start) as usize..(off - start) as usize + size as usize];
-            ac3 = crate::ac3info::ac3_info(packet);
-            // E-AC-3 when the program is, or when dependent substreams extend an AC-3 core (7.1).
-            let core = crate::ac3info::sync_frame(packet).map_or(0, |f| f.raw.len);
-            let enhanced = ac3.is_some_and(|a| a.enhanced) || packet.len() > core;
-            if let Some(a) = ac3.as_mut() {
-                a.enhanced = enhanced;
-            }
-            codec = if enhanced { CodecId::Eac3 } else { CodecId::Ac3 };
-            if enhanced {
-                if let Some((n, mask)) = crate::ac3info::program_layout(packet) {
-                    channels = n;
-                    channel_mask = mask;
-                }
+            if let Some(p) = crate::ac3info::program(packet) {
+                codec = if p.enhanced { CodecId::Eac3 } else { CodecId::Ac3 };
+                channels = p.channels;
+                channel_mask = p.mask;
+                ac3 = Some(p.info);
             } else {
-                channel_mask = ac3.and_then(|a| crate::ac3_mask(a.acmod, a.lfeon));
+                codec = CodecId::Ac3;
             }
         }
         let tb = Rational::new(1, first.sample_rate as i64);

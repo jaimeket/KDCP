@@ -179,6 +179,7 @@ impl KetkinoSource {
                         dialnorm_db: i.dialnorm_db,
                         matrix_surround: i.matrix_surround,
                         dual_mono: i.dual_mono,
+                        objects: i.objects,
                     }),
                 }
             })

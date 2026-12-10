@@ -174,6 +174,7 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
                 dialnorm_db: a.ac3.map(|i| i.dialnorm_db),
                 matrix_surround: a.ac3.is_some_and(|i| i.matrix_surround),
                 dual_mono: a.ac3.is_some_and(|i| i.dual_mono),
+                objects_dropped: a.ac3.is_some_and(|i| i.objects),
             })
             .collect(),
         j2k: false,

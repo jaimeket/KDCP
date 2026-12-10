@@ -2,7 +2,7 @@
 
 use kdcp_dcp::cpl::ContentKind;
 use kdcp_project::playlist::{FrameRateChange, Playlist};
-use kdcp_project::{ContentType, Film};
+use kdcp_project::{ContentType, Film, NoteLevel};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -51,11 +51,14 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
             && let Some(a) = ex.audio.get(c.audio.stream)
             && c.has_audio()
         {
-            // Dialnorm is shown on the Audio tab only; it isn't a surprise.
-            if a.dual_mono {
-                out.push((Level::Warning, format!("{name}: {}.", a.notes()[0])));
-            } else if a.matrix_surround {
-                out.push((Level::Info, format!("{name}: {}.", a.notes()[0])));
+            // Details (dialnorm) are shown on the Audio tab only.
+            for (level, note) in a.notes() {
+                let level = match level {
+                    NoteLevel::Detail => continue,
+                    NoteLevel::Info => Level::Info,
+                    NoteLevel::Warning => Level::Warning,
+                };
+                out.push((level, format!("{name}: {note}.")));
             }
         }
         if let Some(ex) = &c.examined

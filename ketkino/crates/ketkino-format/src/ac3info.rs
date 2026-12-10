@@ -137,9 +137,8 @@ pub fn ac3_mask(acmod: u8, lfeon: bool) -> Option<u32> {
     Some(base | if lfeon { 0x8 } else { 0 })
 }
 
-/// What an AC-3 sync frame's bit stream information says (dialogue level, Lt/Rt, dual mono).
-/// For E-AC-3, the dialogue level and dual mono only: its surround mode sits behind optional
-/// mixing metadata.
+/// What an AC-3 or E-AC-3 sync frame's bit stream information says (dialogue level, Lt/Rt,
+/// dual mono, and for E-AC-3 whether objects ride along).
 pub fn ac3_info(frame: &[u8]) -> Option<Ac3Info> {
     if frame.len() < 8 || frame[0] != 0x0B || frame[1] != 0x77 {
         return None;
@@ -159,16 +158,153 @@ pub fn ac3_info(frame: &[u8]) -> Option<Ac3Info> {
         let dsurmod = if acmod == 2 { b.read(2)? } else { 0 };
         let lfeon = b.read(1)? == 1;
         let dialnorm = b.read(5)?;
-        return Some(Ac3Info { dialnorm_db: level(dialnorm), matrix_surround: dsurmod == 2, dual_mono: acmod == 0, enhanced: false, acmod, lfeon });
+        return Some(Ac3Info {
+            dialnorm_db: level(dialnorm),
+            matrix_surround: dsurmod == 2,
+            dual_mono: acmod == 0,
+            enhanced: false,
+            acmod,
+            lfeon,
+            objects: false,
+        });
     }
-    let mut b = Bits::new(&frame[2..]);
-    b.skip(2 + 3 + 11);
-    b.skip(4); // fscod, then fscod2 or numblkscod
+    let e = eac3_bsi(frame)?;
+    Some(Ac3Info {
+        dialnorm_db: level(e.dialnorm),
+        matrix_surround: e.dsurmod == 2,
+        dual_mono: e.acmod == 0,
+        enhanced: true,
+        acmod: e.acmod,
+        lfeon: e.lfeon,
+        objects: e.objects,
+    })
+}
+
+/// The parts of an E-AC-3 bit stream information block (A/52 Annex E, E.2.2.2) we use.
+struct Eac3Bsi {
+    acmod: u8,
+    lfeon: bool,
+    dialnorm: u32,
+    /// Lt/Rt (2) from the informational metadata; 0 when absent.
+    dsurmod: u32,
+    /// `flag_ec3_extension_type_a` in `addbsi`: joint object coding (JOC, ETSI TS 103 420),
+    /// that is, object audio alongside the channel bed.
+    objects: bool,
+}
+
+/// Reads an E-AC-3 header through `addbsi`, skipping the mixing metadata on the way.
+fn eac3_bsi(frame: &[u8]) -> Option<Eac3Bsi> {
+    let mut b = Bits::new(frame.get(2..)?);
+    let strmtyp = b.read(2)?;
+    b.skip(3 + 11); // substreamid, frmsiz
+    let fscod = b.read(2)?;
+    let numblkscod = if fscod == 3 {
+        b.skip(2); // fscod2
+        3
+    } else {
+        b.read(2)?
+    };
+    let blocks = [1, 2, 3, 6][numblkscod as usize];
     let acmod = b.read(3)? as u8;
     let lfeon = b.read(1)? == 1;
     b.skip(5); // bsid
     let dialnorm = b.read(5)?;
-    Some(Ac3Info { dialnorm_db: level(dialnorm), matrix_surround: false, dual_mono: acmod == 0, enhanced: true, acmod, lfeon })
+    let opt = |b: &mut Bits, n: usize| -> Option<()> {
+        if b.read(1)? == 1 {
+            b.skip(n);
+        }
+        Some(())
+    };
+    opt(&mut b, 8)?; // compr
+    if acmod == 0 {
+        b.skip(5); // dialnorm2
+        opt(&mut b, 8)?; // compr2
+    }
+    if strmtyp == 1 {
+        opt(&mut b, 16)?; // chanmap
+    }
+    if b.read(1)? == 1 {
+        // mixmdate
+        if acmod > 2 {
+            b.skip(2); // dmixmod
+        }
+        if acmod & 1 != 0 && acmod > 2 {
+            b.skip(6); // ltrtcmixlev, lorocmixlev
+        }
+        if acmod & 4 != 0 {
+            b.skip(6); // ltrtsurmixlev, lorosurmixlev
+        }
+        if lfeon {
+            opt(&mut b, 5)?; // lfemixlevcod
+        }
+        if strmtyp == 0 {
+            opt(&mut b, 6)?; // pgmscl
+            if acmod == 0 {
+                opt(&mut b, 6)?; // pgmscl2
+            }
+            opt(&mut b, 6)?; // extpgmscl
+            match b.read(2)? {
+                1 => b.skip(5), // premixcmpsel, drcsrc, premixcmpscl
+                2 => b.skip(12),
+                3 => {
+                    let len = b.read(5)? as usize;
+                    b.skip((len + 2) * 8);
+                }
+                _ => {}
+            }
+            if acmod < 2 {
+                opt(&mut b, 14)?; // panmean, paninfo
+                if acmod == 0 {
+                    opt(&mut b, 14)?; // panmean2, paninfo2
+                }
+            }
+            if b.read(1)? == 1 {
+                // frmmixcfginfoe
+                if numblkscod == 0 {
+                    b.skip(5);
+                } else {
+                    for _ in 0..blocks {
+                        opt(&mut b, 5)?;
+                    }
+                }
+            }
+        }
+    }
+    let mut dsurmod = 0;
+    if b.read(1)? == 1 {
+        // infomdate
+        b.skip(3 + 1 + 1); // bsmod, copyrightb, origbs
+        if acmod == 2 {
+            dsurmod = b.read(2)?;
+            b.skip(2); // dheadphonmod
+        }
+        if acmod >= 6 {
+            b.skip(2); // dsurexmod
+        }
+        opt(&mut b, 8)?; // mixlevel, roomtyp, adconvtyp
+        if acmod == 0 {
+            opt(&mut b, 8)?;
+        }
+        if fscod < 3 {
+            b.skip(1); // sourcefscod
+        }
+    }
+    if strmtyp == 0 && numblkscod != 3 {
+        b.skip(1); // convsync
+    }
+    if strmtyp == 2 {
+        let blkid = numblkscod == 3 || b.read(1)? == 1;
+        if blkid {
+            b.skip(6); // frmsizecod
+        }
+    }
+    let mut objects = false;
+    if b.read(1)? == 1 {
+        // addbsie: addbsil, then addbsi; its first byte's last bit is flag_ec3_extension_type_a.
+        b.skip(6);
+        objects = b.read(8)? & 1 == 1;
+    }
+    Some(Eac3Bsi { acmod, lfeon, dialnorm, dsurmod, objects })
 }
 
 /// E-AC-3 channel locations (`chanmap`, Table E.1.4; location 0 is the most significant bit).
@@ -254,9 +390,96 @@ pub(crate) fn program_layout(packet: &[u8]) -> Option<(u16, Option<u32>)> {
     Some((count as u16, known.then_some(mask)))
 }
 
+/// What one access unit (an AC-3 frame, or an E-AC-3 independent frame with its dependents)
+/// says about the stream.
+pub(crate) struct Program {
+    /// E-AC-3 when the program is, or when dependent substreams extend an AC-3 core (7.1).
+    pub enhanced: bool,
+    pub channels: u16,
+    pub mask: Option<u32>,
+    pub info: Ac3Info,
+}
+
+pub(crate) fn program(packet: &[u8]) -> Option<Program> {
+    let mut info = ac3_info(packet)?;
+    let core = sync_frame(packet)?.raw.len;
+    let enhanced = info.enhanced || packet.len() > core;
+    info.enhanced = enhanced;
+    let (channels, mask) = if enhanced {
+        program_layout(packet)?
+    } else {
+        let mask = ac3_mask(info.acmod, info.lfeon);
+        let channels = if info.dual_mono { 2 } else { [2u16, 1, 2, 3, 3, 4, 4, 5][info.acmod as usize & 7] + info.lfeon as u16 };
+        (channels, mask)
+    };
+    Some(Program { enhanced, channels, mask, info })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes bits most significant first.
+    #[derive(Default)]
+    struct Writer {
+        bits: Vec<bool>,
+    }
+
+    impl Writer {
+        fn put(&mut self, n: usize, v: u32) -> &mut Self {
+            self.bits.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+            self
+        }
+        fn bytes(&self) -> Vec<u8> {
+            self.bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, &b)| a | (u8::from(b) << (7 - i)))).collect()
+        }
+    }
+
+    /// An E-AC-3 header: independent, 48 kHz, 6 blocks, with mixing and informational metadata
+    /// and `addbsi`.
+    fn eac3(acmod: u32, dsurmod: u32, extension_a: bool) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.put(16, 0x0B77).put(2, 0).put(3, 0).put(11, 511).put(2, 0).put(2, 3);
+        w.put(3, acmod).put(1, 1).put(5, 16).put(5, 27).put(1, 1).put(8, 0x55); // lfeon, bsid, dialnorm, compr
+        // mixmdate: dmixmod etc. by acmod, lfemixlevcod, pgmscl, no extpgmscl, mixdef 3 (2 bytes),
+        // frmmixcfginfo: per block (6), only the second has blkmixcfginfo.
+        w.put(1, 1);
+        if acmod > 2 {
+            w.put(2, 1);
+        }
+        if acmod & 1 != 0 && acmod > 2 {
+            w.put(6, 0);
+        }
+        if acmod & 4 != 0 {
+            w.put(6, 0);
+        }
+        w.put(1, 1).put(5, 10).put(1, 1).put(6, 3).put(1, 0).put(2, 3).put(5, 0).put(16, 0xFFFF).put(1, 1);
+        w.put(1, 0).put(1, 1).put(5, 2).put(4, 0);
+        // infomdate
+        w.put(1, 1).put(3, 0).put(1, 0).put(1, 1);
+        if acmod == 2 {
+            w.put(2, dsurmod).put(2, 0);
+        }
+        if acmod >= 6 {
+            w.put(2, 0);
+        }
+        w.put(1, 1).put(8, 0xAA).put(1, 0); // audprodi, sourcefscod
+        // addbsie, addbsil 1, flag_ec3_extension_type_a, complexity_index_type_a
+        w.put(1, 1).put(6, 1).put(7, 0).put(1, u32::from(extension_a)).put(8, 16);
+        let mut out = w.bytes();
+        out.resize(1024, 0);
+        out
+    }
+
+    #[test]
+    fn eac3_objects_and_matrix_surround() {
+        let i = ac3_info(&eac3(7, 0, true)).unwrap();
+        assert!(i.enhanced && i.objects && i.lfeon && !i.matrix_surround, "{i:?}");
+        assert_eq!((i.acmod, i.dialnorm_db), (7, -27));
+        assert!(!ac3_info(&eac3(7, 0, false)).unwrap().objects);
+        let i = ac3_info(&eac3(2, 2, false)).unwrap();
+        assert!(i.matrix_surround && !i.objects, "{i:?}");
+    }
 
     #[test]
     fn ac3_header_and_info() {

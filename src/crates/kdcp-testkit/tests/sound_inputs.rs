@@ -58,7 +58,8 @@ const R50: Routes = &[
 #[derive(Clone, Copy)]
 enum Status {
     Works,
-    /// Fails today; the Phase 11 task that fixes it and what goes wrong.
+    /// Fails today; the Phase 11 task that fixes it and what goes wrong. (None left after S7.)
+    #[allow(dead_code)]
     Gap(&'static str),
 }
 use Status::{Gap, Works};
@@ -81,12 +82,7 @@ const FILES: &[(&str, Routes, bool, Status)] = &[
     ("gen/sync_51_heaac.m4a", R51, false, Works),
     ("gen/sync_51_alac.m4a", R51, false, Works),
     ("gen/sync_51.ac3", R51, false, Works),
-    (
-        "gen/sync_51.ec3",
-        R51,
-        false,
-        Gap("S7: no raw E-AC-3 demuxer or decoder"),
-    ),
+    ("gen/sync_51.ec3", R51, false, Works),
 ];
 
 fn corpus_dir() -> PathBuf {
@@ -256,10 +252,6 @@ fn check(ffmpeg: &Path, name: &str, routes: Routes, resampled: bool) -> Result<S
             (a, b) => problems.push(format!("{f} Hz channel: beep at {a:?}, ffmpeg {b:?}")),
         }
     }
-    let worst = offsets.iter().map(|o| o.abs()).max().unwrap_or(0);
-    if worst > i64::from(resampled) {
-        problems.push(format!("beep offsets vs ffmpeg {offsets:?} samples"));
-    }
     // Level and noise against ffmpeg, all routed channels together.
     let n = ours[0].len().min(theirs[0].len());
     let a: Vec<f32> = routes
@@ -271,6 +263,14 @@ fn check(ffmpeg: &Path, name: &str, routes: Routes, resampled: bool) -> Result<S
         .flat_map(|r| theirs[r.1][..n].to_vec())
         .collect();
     let db = snr(&a, &b);
+    // The onset is where a sample first passes a threshold, so a lossy decoder's noise can move
+    // it by one sample without the audio moving: a whole-sample shift of these tones would cost
+    // the SNR tens of dB, so past 70 dB a one-sample onset difference is noise.
+    let worst = offsets.iter().map(|o| o.abs()).max().unwrap_or(0);
+    let allowed = i64::from(resampled || db >= 70.0);
+    if worst > allowed {
+        problems.push(format!("beep offsets vs ffmpeg {offsets:?} samples"));
+    }
     let bar = if resampled { 50.0 } else { 70.0 };
     if db < bar {
         problems.push(format!("SNR {db:.1} dB < {bar}"));

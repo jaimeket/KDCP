@@ -78,7 +78,7 @@ pub struct Ac3Info {
     /// Dialogue level in dB below full scale (`dialnorm`; 0 counts as -31). Playback systems
     /// normalise to -31; a cinema mix is usually -27 or -31. Not applied by the decoder.
     pub dialnorm_db: i8,
-    /// Stereo marked as matrix-encoded surround (Lt/Rt, `dsurmod` 2). AC-3 only.
+    /// Stereo marked as matrix-encoded surround (Lt/Rt, `dsurmod` 2).
     pub matrix_surround: bool,
     /// Two independent mono programs (1+1, `acmod` 0): channel 1 and channel 2 are not L and R.
     pub dual_mono: bool,
@@ -87,6 +87,10 @@ pub struct Ac3Info {
     /// Audio coding mode (0 1+1, 1 C, 2 L R, 3 L C R, 4 L R S, 5 L C R S, 6 L R Ls Rs, 7 L C R Ls Rs).
     pub acmod: u8,
     pub lfeon: bool,
+    /// E-AC-3 with joint object coding (JOC): object audio rides along with the channel bed.
+    /// Decoders without an object renderer put out the bed only.
+    #[serde(default)]
+    pub objects: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -78,6 +78,8 @@ pub struct Ac3Details {
     pub matrix_surround: bool,
     /// Two independent mono programs (1+1), not stereo.
     pub dual_mono: bool,
+    /// E-AC-3 with object audio (JOC): only the channel bed is decoded.
+    pub objects: bool,
 }
 
 /// One decoded picture: full-range R'G'B' 16-bit, with its presentation time.

@@ -240,6 +240,12 @@ const AC3_CHANNELS: [u32; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
 
 /// Frame length at the start of `b` for the given sync type (`None`: no valid header; `Some(0)`
 /// is never returned).
+/// An E-AC-3 sync frame that extends the previous one's access unit: a dependent substream
+/// (`strmtyp` 1) or an independent substream other than 0.
+fn eac3_continues(sync: AudioSync, b: &[u8]) -> bool {
+    matches!(sync, AudioSync::Ac3) && b.len() > 5 && (11..=16).contains(&(b[5] >> 3)) && (b[2] >> 6 == 1 || (b[2] >> 3) & 7 != 0)
+}
+
 fn frame_len(sync: AudioSync, b: &[u8]) -> Option<usize> {
     match sync {
         AudioSync::Mpa => mpa_header(b).map(|h| h.0),
@@ -571,6 +577,16 @@ impl Splitter {
                 return;
             }
             match frame_len(sync, &self.buf[i..]) {
+                Some(len) if self.next_frame == Some(at) && self.open.is_some() && eac3_continues(sync, &self.buf[i..]) => {
+                    // An E-AC-3 dependent substream (or a further independent one) belongs to
+                    // the open frame's access unit: 7.1 is a 5.1 frame plus its dependent.
+                    self.next_frame = Some(at + len as u64);
+                    if at + len as u64 >= self.buf_start + self.buf.len() as u64 {
+                        self.buf.clear();
+                        self.buf_start = at + len as u64;
+                        return;
+                    }
+                }
                 Some(len) if self.next_frame == Some(at) || self.confirmed(sync, i, len) => {
                     self.close(at);
                     let (pos, offset) = self.locate(at).unwrap_or((u64::MAX, 0));

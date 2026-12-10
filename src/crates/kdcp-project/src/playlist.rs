@@ -321,6 +321,7 @@ mod tests {
                     dialnorm_db: None,
                     matrix_surround: false,
                     dual_mono: false,
+                    objects_dropped: false,
                 }],
                 ..Examined::default()
             },
