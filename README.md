@@ -637,7 +637,9 @@ Everything is under `src/` except Ketkino, the plans and the brand originals.
   - the UI shell, and one crate per app mode.
 - `src/apps/kdcp/`: the single `kdcp` binary (the app by default, the command-line tool with
   subcommands).
-- `ketkino/`: Ketkino, the media engine (its own workspace).
+- `ketkino/`: Ketkino, the media engine (its own workspace), a git submodule of the shared
+  [Ketkino](https://github.com/jaimeket/Ketkino) repository. Clone KDCP with
+  `git clone --recursive`, or run `git submodule update --init` in an existing checkout.
 - `src/assets/`: brand files, fonts and icons (the originals are in `image/`).
 - `src/xtask/`: developer tasks (`ci`, `package`, `icons`).
 - `src/docs/screenshots/`: the images in this file.

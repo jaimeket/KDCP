@@ -1,0 +1,4 @@
+[submodule "ketkino"]
+	path = ketkino
+	url = https://github.com/jaimeket/Ketkino.git
+	branch = main

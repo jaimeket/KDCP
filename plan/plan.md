@@ -38,10 +38,13 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
    §2.3. Use them only as **behavioural references** (field names, UX, defaults) and as
    **validation oracles**. Implement from the SMPTE specs listed in §3.
 8. Commit after each completed task with a clear message (`phase-N: <task>`).
-9. **Anything under `ketkino/`, and any KDCP-side improvement Ketkino could use, goes into
-   `ketkinoChanges.md`** (repo root, gitignored; handover notes for the Ketkino team). Add a
-   **Planned** entry when the work is planned, and change it to **Done** with the commit and the
-   results when it lands. Newest first.
+9. **`ketkino/` is a git submodule of the shared Ketkino repository**
+   (`github.com/jaimeket/Ketkino`, used by KDCP and Kicoder since 2026-12-10). Ketkino's rules
+   and plan are `ketkino/PLAN.md`. To change Ketkino: work inside `ketkino/` on a branch, keep the
+   change generic (no KDCP-only behaviour), merge it into Ketkino's `main` with its tests passing,
+   then move KDCP's pin forward in a KDCP commit (`git -C ketkino pull`, then commit `ketkino`).
+   Before moving the pin, KDCP's own tests must pass on the new Ketkino. Log the change in
+   Ketkino's `PLAN.md` progress log; `ketkinoChanges.md` is no longer needed for new work.
 
 ---
 
@@ -979,7 +982,7 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 Every common sound source must work in a DCP: MP3, MP4/M4A, WAV, AAC and Dolby AC-3/E-AC-3. The
 user chose this over more encoder speed on 2026-12-09. Tier-1 context-modelling is the only
 encoder idea left, and its payoff is uncertain (GPUa.md round 3), so it waits (Phase 10). Decoding
-lives in Ketkino (`ketkino/`, its own rules in `plan/ketkino.md`); KDCP-side work is in `kdcp-media`,
+lives in Ketkino (`ketkino/`, its own rules in `ketkino/PLAN.md`); KDCP-side work is in `kdcp-media`,
 `kdcp-audio`, `kdcp-pipeline` and the Editor. Clean-room as always: implement from the specs. Don't
 translate FFmpeg (LGPL), fdk-aac or the 3GPP/ISO reference code (non-MIT licences).
 
@@ -1412,6 +1415,7 @@ encoding.
 | 2026-10-08 | **Single app** `KDCP.app` / one `kdcp` binary; Editor, Player, Batch and KDM are modes (`kdcp-mode-*` crates); GUI by default, CLI via subcommands | User decision |
 | 2026-10-08 | One in-process engine per app (`LocalEngine`) shared by all modes; persisted queue; IPC/remote engine moved to Phase 8+ | Follows from single app; still satisfies brief item 5 (one render engine all parts connect to) |
 | 2026-10-10 | Ketkino (FFmpeg replacement) lives in `ketkino/` at the repo root, outside `src/` | Shared with a future encoder app; an exception to rule 1 of §0 |
+| 2026-12-10 | `ketkino/` becomes a submodule of `github.com/jaimeket/Ketkino`, shared with Kicoder | Agreed with the Kicoder side; one engine, one history. KDCP's Ketkino work up to phase-11 S8 is in it unchanged; Kicoder's changes were merged on top (see `ketkino/PLAN.md`) |
 | 2026-10-08 | macOS-only v1 (13+, Apple Silicon first, universal binary at packaging) | User decision |
 | 2026-10-08 | SMPTE primary, Interop kept as a variant | User decision |
 | 2026-10-08 | `danger` token `#E8664F` instead of FilmCraft's `#DC513D` | Contrast test: 4.47:1 on brand black fails AA |
@@ -2166,3 +2170,12 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   Q4 sign language video (RDD 52; the VP9 encoder is a question for the user), Q5 close. Phase 10
   items for these now point here, and the decision log records the reversal of "IMF decided
   against". Nothing built yet.
+- 2026-12-10 — **`ketkino/` is a submodule of the shared Ketkino repository**
+  (`github.com/jaimeket/Ketkino`, agreed with the Kicoder side; rule 9 rewritten). KDCP's
+  `ketkino/` was identical to the KDCP side of the shared repo's merge (same tree), so none of
+  KDCP's engine work changed. Pinned at Ketkino `ecc8aea`, which adds what Kicoder merged in (IDR-safe
+  seeks, VideoToolbox open-GOP recovery, lazy Matroska open) and two fixes found by Kicoder's
+  benchmark: every picture of a file that starts on an open-GOP I picture on the hardware path, and
+  no extra frames after a hole before the last picture. `cargo xtask ci`: all checks passed, 257
+  tests passed, 0 failed, 8 ignored. Handover note at the top of `ketkinoChanges.md`, which takes no
+  new entries.
