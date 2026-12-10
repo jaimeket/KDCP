@@ -22,8 +22,9 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
    `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
    `ketkino.md` (Ketkino's plan).
 2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
-   inputs). New work comes from Phase 12 (current focus, ordered), then Phase 9 or Phase 10 in
-   §8; Phase 10 is not ordered, so agree the next item with the user.
+   inputs). New work comes from Phase 12 (current focus, ordered), then Phase 13 (parity with
+   easyDCP, ordered), then Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
+   next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
    broken.
@@ -901,11 +902,8 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
       calibrated on 2026-10-17, see §14: Standard λ 1380 at 4K vs 1024 at 2K. On 2026-12-09
       Standard's early-stop margin went 0.5 → 0.7 and λ was re-matched to the same sizes:
       990 at 2K, 1150 at 4K; High stays 256 / 345. GPUa.md round 3.)
-- [ ] **Visual weightings:** easyDCP offers them (CPU only, "improves quality at low bitrates").
-      Our simple band-weight experiment showed nothing (see Phase 8 lessons). Needs the JPEG2000
-      CSF tables, viewing-distance assumptions and a subjective test; low priority.
-- [ ] **True lossless and non-DCI formats:** reversible 5/3 transform, 12-bit and 4:2:2
-      output (easyDCP's Transcoder has Lossless, bit depth and 4:2:2). Different codec path.
+- **Visual weightings** and **lossless, 12-bit and 4:2:2:** moved to **Phase 13** on
+  2026-12-10.
 - [ ] **Presets row** (250 / 150 / 100 / 50) in the Editor and Batch; a `dcpverify` oracle test
       (opt-in) on a noise clip at the default bandwidth.
 
@@ -956,12 +954,11 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 - [x] **Trim track files:** a trim only ever encoded (or copied) the frames the composition uses;
       now tested for copied J2K as well.
 - [ ] **Standalone J2K transcoder:** *not built, by decision.*
-- [ ] **Non-DCP outputs (IMF, 12-bit, 4:2:2):** *decided against.* KDCP makes DCPs; IMF is a
-      different standard with its own validators and workflows (revisit only on user demand).
+- **Non-DCP outputs (IMF, 12-bit, 4:2:2):** decided against on 2026-10-17, then **reversed by the
+  user on 2026-12-10**; now Phase 13.
 - [ ] **Dolby Atmos / DTS:X aux data tracks:** not built. Needs the IAB/Atmos MXF descriptor
       layout and a validator to check against; no sample file or oracle here.
-- [ ] **Sign Language Video track (RDD 52):** not built, for the same reason (VP9 in MXF, 2 s
-      padding rules, no oracle).
+- **Sign Language Video track (RDD 52):** moved to **Phase 13** on 2026-12-10.
 - [x] **Mixed 2K/4K and 2D/3D in one DCP:** make each part as its own DCP, then `kdcp merge`
       (reels keep their own picture size and 2D/3D flag; the merge warns about the mix; our
       verifier passes it). Per-clip resolution inside one project is not supported.
@@ -1224,6 +1221,98 @@ re-wraps and re-keys.
       our Player and in DCP-o-matic Player. Then a §14 entry with the numbers (PSNR, speed,
       sizes).
 
+### Phase 13 — Parity with easyDCP Creator+ (created 2026-12-10; after Phase 12)
+The user wants KDCP on a par with easyDCP Creator+ 4.3.5 for every feature in the README's
+comparison table where it is behind. Phase 12 already covers one of them, **editing an existing
+DCP without its source**. This phase covers the rest:
+- visual weighting;
+- lossless, 12-bit and 4:2:2 JPEG2000;
+- IMF output;
+- the sign language video track (RDD 52).
+
+**Order.** The user listed them as: sign language, editing, IMF, visual weighting, lossless /
+12-bit / 4:2:2. They are built in dependency order instead:
+- The encoder modes (Q1, Q2) come first, because IMF's JPEG2000 profiles need them.
+- Sign language video comes last, because it needs a VP9 encoder, which is the largest open
+  question (Q4).
+
+The other remaining gaps stay in Phase 10, not here: Atmos/DTS:X aux data, CCAP and GPU
+encoding.
+
+**Decisions** (record changes in §13):
+- **Parity means doing what easyDCP does, checked by an oracle.** It does not mean matching
+  its look. Each feature ships with a validator run (dcpverify, ClairMeta, Photon or asdcplib)
+  wherever one exists.
+- **Clean-room as always.** Kakadu, OpenJPEG's encoder internals, libvpx's encoder and Netflix
+  Photon are behavioural references only. Photon (Apache-2.0) runs as an oracle, never linked.
+- **Visual weighting is an option, not the default,** unless Q1 measures a gain. Phase 8's
+  band-weight experiment showed none at 5–50 Mbit/s.
+
+**Tasks**
+- [ ] **Q0. Gap audit.** Go through easyDCP Creator+ 4.3.5's manual and changelog, and the
+      Standalone Transcoder, feature by feature against KDCP after Phase 12. Turn every "Yes |
+      No" row of the README's comparison table into a task here or a decision not to build it.
+      Collect sample outputs and validators:
+      - **IMF:** Netflix Photon, plus easyDCP IMF packages if the demo makes them.
+      - **Sign language:** an RDD 52 DCP from easyDCP or DCP-o-matic.
+      - **Lossless:** the easyDCP Transcoder's output.
+- [ ] **Q1. Visual weighting.** Implement JPEG2000 visual weighting from ISO/IEC 15444-1
+      (Annex J, CSF-based weights per subband) for a stated viewing distance, as easyDCP
+      offers it ("improves quality at low bit rates").
+      - **Setting:** `dcp.visual_weighting = off | cinema | <distance in picture heights>`, in the
+        Editor, the CLI and Batch.
+      - **Measure** at 25–100 Mbit/s on three kinds of footage (clean master, grainy scan,
+        animation), against plain MSE rate control: VMAF, MS-SSIM, and a blind A/B on the
+        Player in a dark room.
+      - **Default:** off unless it measurably wins. Either way, `dcpverify` must stay clean.
+- [ ] **Q2. Lossless, 12-bit and 4:2:2 JPEG2000** (easyDCP's Transcoder modes):
+      - **Lossless:** reversible 5/3 wavelet and RCT, with no rate control. Not DCI-compliant,
+        so it is only for archival masters and IMF; the DCP path refuses it with the reason.
+      - **Bit depth and sampling:** 12-bit (and 10-bit) RGB or YCbCr output, and 4:2:2
+        subsampling, for IMF and J2K sequences.
+      - **Encoder:** extend the native encoder (`kdcp-j2k`): the 5/3 lifting, the RCT, the
+        subsampled components, and the profiles in ST 422 / ISO 15444-1 Amd for broadcast and
+        IMF.
+      - **Acceptance:** lossless decodes bit-exact through OpenJPEG; 12-bit and 4:2:2 decode
+        correctly through OpenJPEG and Kakadu-free oracles; speed is noted against the DCI path.
+- [ ] **Q3. IMF output** (SMPTE ST 2067), Application 2E first:
+      - **Package:** a CPL with segments and sequences, an OPL, and the PKL and ASSETMAP.
+      - **Track files:** J2K picture track files (ST 2067-5 / -21) using Q2's lossless or
+        high-bit-rate profiles, PCM sound (ST 2067-2, including MCA), and IMSC1 timed text from
+        our subtitle inputs.
+      - **Supplemental packages:** versions that reference an original's assets, like VF/OV.
+      - **Where:** a new crate `kdcp-imf`, reusing `kdcp-mxf` and `kdcp-crypto`. In the UI,
+        "Output: DCP | IMF" in the Editor and Batch; on the CLI, `kdcp make --imf`.
+      - **Acceptance:**
+        - Netflix Photon reports no errors;
+        - asdcplib reads every track file;
+        - a package round-trips through `kdcp info`;
+        - optionally, an IMF player (for example easyDCP Player+ or DaVinci Resolve, if
+          available) opens it.
+- [ ] **Q4. Sign language video track** (ISDCF RDD 52):
+      - **What it is:** a VP9 video of the signer, carried in DCP sound channel 15
+        (`DcpChannel::SignLanguage`) and packed into the PCM per RDD 52, with its padding and
+        timing rules.
+      - **Open question for the user (§12):** the **VP9 encoder**. Ketkino decodes VP9 but can't
+        encode it, and VideoToolbox has no VP9 encoder. The options:
+        - a clean-room VP9 encoder in Ketkino: large;
+        - libvpx (BSD-3) through FFI: needs an `unsafe` exception like `ketkino-hw`, and a C
+          build;
+        - an existing VP9 file as input: no encoding at all, only checks.
+
+        Start with the last option (bring your own VP9, checked for the RDD 52 profile and frame
+        size). Add encoding once the user decides.
+      - **Content:** in the Editor, a "Sign language video" content type, shown in the Player as
+        a picture-in-picture.
+      - **Acceptance:** dcpverify (libdcp checks sign-language tracks) and ClairMeta are clean,
+        and DCP-o-matic Player and ours show the video.
+- [ ] **Q5. Close:**
+      - fmt, clippy `-D warnings` and `cargo test --workspace` in both workspaces;
+      - an oracle run for each feature;
+      - the README's comparison table updated, with every row KDCP now matches marked;
+      - a §14 entry with the measurements (Q1 visual-weighting results, Q2 lossless sizes and
+        speed, Q3 Photon output).
+
 ---
 
 ## 9. Testing strategy
@@ -1301,6 +1390,13 @@ re-wraps and re-keys.
   Other platforms need their own answer (Media Foundation on Windows; Linux has no licensed
   system codec).
 
+- **VP9 encoder for sign language video (Phase 13, Q4).** Choose one:
+  - a clean-room VP9 encoder in Ketkino, which is large;
+  - libvpx (BSD-3) through FFI, which needs an `unsafe` exception and a C build;
+  - only accept VP9 files made elsewhere.
+
+  Default until answered: accept existing VP9 files only.
+
 **Answered on 2026-12-09:**
 6. AAC patent licence: **use Apple's AudioToolbox** for AAC decode and encode on macOS. Native and
    licensed by Apple; improve later (NEON, own code) only if it pays (Phase 10).
@@ -1345,6 +1441,8 @@ re-wraps and re-keys.
 | 2026-10-16 | Compete with easyDCP Creator+: visual weightings, higher-bitrate/lossless and a speed target added to Phase 8; feature gaps listed in Phase 10 | User decision after inspecting easyDCP (Kakadu on CPU, CUDA GPU on Windows only) |
 
 | 2026-12-10 | New Phase 12, editing existing DCPs (re-encode, decrypt/encrypt, trim, reels, subtitles, Editor UI), is the current focus; Phase 11 closed | User decision after Phase 11; the Phase 10 "Editing existing DCPs" items move there |
+
+| 2026-12-10 | New Phase 13, parity with easyDCP Creator+: visual weighting, lossless/12-bit/4:2:2, IMF output, sign language video (RDD 52); editing existing DCPs stays Phase 12. Reverses "IMF and non-DCI outputs: decided against" (2026-10-17) and "sign language: not built" | User decision: be on par with easyDCP on every row of the comparison |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -2063,3 +2161,8 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   "ketkino.md §n" by name.
 - 2026-12-10 — **`plan.md` and `GPUa.md` moved to `plan/`** (still tracked), next to the
   gitignored `indea.md` and `ketkino.md`. The README links point there.
+- 2026-12-10 — **Plan: Phase 13, parity with easyDCP Creator+** (after Phase 12): Q0 gap audit,
+  Q1 visual weighting, Q2 lossless / 12-bit / 4:2:2, Q3 IMF output (App 2E, Photon as oracle),
+  Q4 sign language video (RDD 52; the VP9 encoder is a question for the user), Q5 close. Phase 10
+  items for these now point here, and the decision log records the reversal of "IMF decided
+  against". Nothing built yet.

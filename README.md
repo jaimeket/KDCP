@@ -556,9 +556,9 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 **Where it is behind:**
 - Other platforms.
 - GPU and network rendering.
-- Atmos/IAB, CCAP and sign-language tracks.
-- Lossless and 12-bit output.
-- Full editing of existing DCPs, which is the next phase.
+- Atmos/IAB and CCAP tracks.
+- Lossless and 12-bit output, IMF, visual weighting and sign-language video (Phase 13).
+- Full editing of existing DCPs, which is the next phase (Phase 12).
 
 ---
 
@@ -572,6 +572,16 @@ focus). All of these write a new DCP:
 - Add, replace or remove subtitles.
 - All of the above for 3D, Interop and VF DCPs.
 - An "Open DCP to edit" project in the Editor, queued as Batch jobs.
+
+**Then, Phase 13: parity with easyDCP Creator+.**
+- **Visual weighting:** JPEG2000 CSF weights for a viewing distance, as an option.
+- **Lossless, 12-bit and 4:2:2 JPEG2000:** for masters and IMF, not for DCPs.
+- **IMF output** (SMPTE ST 2067, Application 2E), checked with Netflix Photon.
+- **Sign language video track** (RDD 52). It is VP9 in sound channel 15; how to encode the VP9
+  is still an open question.
+
+With Phase 12, these close every "behind" row in the comparison table except Atmos/DTS:X aux
+data, CCAP and GPU encoding.
 
 **Phase 9: other platforms**
 - A universal (Intel + Apple Silicon) `KDCP.app`.
@@ -588,8 +598,6 @@ focus). All of these write a new DCP:
 - **Encoding:**
   - GPU encoding on larger Apple GPUs (Pro/Max/Ultra);
   - networked render nodes (`kdcp engine serve`);
-  - lossless and 12-bit output;
-  - visual weighting;
   - calibrating the presets on more footage;
   - a bit-rate presets row;
   - an optional grok plugin.
@@ -607,7 +615,7 @@ focus). All of these write a new DCP:
   - SDI/HDMI output (DeckLink).
 - **Editor:**
   - a subtitle font and appearance dialog;
-  - Atmos/IAB passthrough, CCAP closed captions and a sign-language track;
+  - Atmos/IAB passthrough and CCAP closed captions;
   - HDR/PQ input with tone mapping;
   - a stereo → 5.1 upmixer;
   - DCP-o-matic project import.
