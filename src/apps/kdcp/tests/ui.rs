@@ -99,8 +99,10 @@ fn editor_opens_a_project() {
 }
 
 /// Renders the window to `$KDCP_SCREENSHOT` (a .png path) for a visual check. With
-/// `KDCP_SCREENSHOT_PROJECT=1` a project with a clip is open; `KDCP_SCREENSHOT_CLICK` clicks
-/// labels in order (comma separated) first.
+/// `KDCP_SCREENSHOT_PROJECT=1` a project with a clip is open, or the project folder it names
+/// (made with `kdcp new/add/set`); `KDCP_SCREENSHOT_DCP=<folder>` opens a DCP in the Player
+/// instead; `KDCP_SCREENSHOT_MODE=player|batch|kdm` switches mode; `KDCP_SCREENSHOT_CLICK`
+/// clicks labels in order (comma separated) first.
 #[test]
 #[ignore = "writes a screenshot; run with --ignored and KDCP_SCREENSHOT=out.png"]
 fn screenshot() {
@@ -109,10 +111,32 @@ fn screenshot() {
     };
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir.path().join("config"));
-    if std::env::var_os("KDCP_SCREENSHOT_PROJECT").is_some()
-        && let Some(p) = project_with_clip(dir.path())
-    {
-        h.state_mut().open_path(p);
+    if let Some(named) = std::env::var_os("KDCP_SCREENSHOT_PROJECT") {
+        let named = std::path::PathBuf::from(named);
+        let project = if named.is_dir() {
+            Some(named)
+        } else {
+            project_with_clip(dir.path())
+        };
+        if let Some(p) = project {
+            h.state_mut().open_path(p);
+            settle(&mut h);
+        }
+    }
+    if let Some(dcp) = std::env::var_os("KDCP_SCREENSHOT_DCP") {
+        h.state_mut().open_path(dcp.into());
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+    }
+    if let Ok(mode) = std::env::var("KDCP_SCREENSHOT_MODE") {
+        let key = match mode.as_str() {
+            "player" => egui::Key::Num2,
+            "batch" => egui::Key::Num3,
+            "kdm" => egui::Key::Num4,
+            _ => egui::Key::Num1,
+        };
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
         settle(&mut h);
     }
     if let Ok(clicks) = std::env::var("KDCP_SCREENSHOT_CLICK") {

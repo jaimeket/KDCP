@@ -1,26 +1,606 @@
-# KDCP
+<p align="center">
+  <img src="assets/brand/logo.svg" alt="KDCP" width="320">
+</p>
 
-Ketcom DCP: a free, open-source Digital Cinema Package suite written in Rust. One macOS app
-with four modes: Editor, Player, Batch Converter and KDM Creator.
+# KDCP — Ketcom DCP
 
-The full design and roadmap is in [../plan.md](../plan.md). Read it before contributing.
+KDCP is a free, open-source (MIT) suite for making and handling **Digital Cinema Packages**,
+written in Rust for Apple Silicon Macs. One app has four modes:
+- **Editor:** make DCPs from your media.
+- **Player:** play and check DCPs, including encrypted ones.
+- **Batch:** a queue for many projects.
+- **KDM:** make keys for cinemas.
+
+The same `kdcp` binary is also a full command-line tool.
+
+It reads media through **Ketkino**, Ketcom's own Rust media engine (no FFmpeg inside the app),
+encodes JPEG2000 with its own encoder, and writes SMPTE (Bv2.1) and Interop DCPs. Every output
+is checked against three independent verifiers: ClairMeta, libdcp's `dcpverify` and KDCP's own.
+
+**Version 1.0.0** (declared 2026-10-13), with the bit-rate work of October and the sound-input
+work of December 2026 on top. The design and full roadmap are in [../plan.md](../plan.md); the
+JPEG2000 encoder's working log is in [../GPUa.md](../GPUa.md); Ketkino's plan is in
+[../ketkino.md](../ketkino.md).
+
+![The Editor: a Tears of Steel clip fitted into a 2K Scope DCP, with the fit readouts, the timeline and live hints](docs/screenshots/editor.png)
+
+---
+
+## Contents
+
+- [Requirements](#requirements)
+- [Build and run](#build-and-run)
+- [Features](#features)
+  - [Picture](#picture)
+  - [Sound](#sound)
+  - [Subtitles](#subtitles)
+  - [DCP output](#dcp-output)
+  - [Encryption and KDMs](#encryption-and-kdms)
+  - [Player](#player)
+  - [Batch](#batch)
+  - [Verification and QC](#verification-and-qc)
+  - [Working with existing DCPs](#working-with-existing-dcps)
+  - [Export](#export)
+  - [Command line](#command-line)
+  - [The app](#the-app)
+- [Improvements since 1.0](#improvements-since-10)
+- [Benchmarks](#benchmarks)
+- [Comparison with easyDCP and DCP-o-matic](#comparison-with-easydcp-and-dcp-o-matic)
+- [Pending features](#pending-features)
+- [Layout](#layout)
+- [Licence](#licence)
+
+---
+
+## Requirements
+
+**To run `KDCP.app`:**
+- A Mac with **Apple Silicon** (M1 or later). Intel Macs are not supported yet (Phase 9).
+- **macOS 13 Ventura** or later.
+- 16 GB of RAM is what it is developed and measured on; 4K work is comfortable with 16 GB or more.
+- Free disk space of about 1.5× the DCP's size while it is made (the frame cache plus the DCP).
+
+**To build from source:**
+- Rust **1.88** or later (stable; edition 2024). `rust-toolchain.toml` pins the stable channel
+  with `rustfmt` and `clippy`.
+- Xcode Command Line Tools (for the Apple frameworks: VideoToolbox, AudioToolbox, Metal).
+- Native arm64 Homebrew in `/opt/homebrew` for `pkg-config` (see `.cargo/config.toml`).
+
+**For the test suite (optional):** tests that need a tool skip themselves when it is missing.
+| Tool | Used for | Where KDCP looks |
+|---|---|---|
+| `ffmpeg`, `ffprobe` | Generating test media and as a decode oracle (never linked into the app) | `KDCP_FFMPEG`, `/opt/homebrew/bin` |
+| `opj_decompress` | JPEG2000 decode oracle | `KDCP_OPJ_DECOMPRESS`, `/opt/homebrew/bin` |
+| asdcplib (`asdcp-info`, `asdcp-wrap`, `klvwalk`, …) | MXF oracle | `~/.local/kdcp-tools/bin` |
+| ClairMeta (wrapped as `kdcp-clairmeta`) | DCP checker | `~/.local/kdcp-tools/bin` |
+| DCP-o-matic 2 Verifier (`dcpomatic2_verify_cli`) | libdcp's `dcpverify` | `/Applications/DCP-o-matic 2 Verifier.app` |
+| `xmlsec1` | Signature oracle | `/opt/homebrew/bin` |
+| Ketkino corpus | Sound and media format tests | `KETKINO_CORPUS`, `~/.local/kdcp-tools/ketkino-corpus` |
+
+---
 
 ## Build and run
 
 All commands run from this `src/` folder.
 
 ```bash
-cargo run -p kdcp          # open the app
-cargo xtask ci             # fmt check, clippy, tests
+cargo run --release -p kdcp          # open the app
+cargo run --release -p kdcp -- help  # the command-line tool
+cargo xtask ci                       # fmt check, clippy -D warnings, tests
+cargo xtask package                  # dist/KDCP.app and dist/KDCP-<version>-aarch64.dmg
 ```
+
+The screenshots in this file are rendered offscreen from the real app by a UI test, so they can
+be remade after a UI change:
+```bash
+KDCP_SCREENSHOT=out.png KDCP_SCREENSHOT_PROJECT=<project folder> \
+  KDCP_SCREENSHOT_CLICK="clip.mov   movie,Audio" \
+  cargo test --release -p kdcp --test ui -- --ignored --exact screenshot
+```
+`KDCP_SCREENSHOT_DCP=<folder>` opens a DCP in the Player, and `KDCP_SCREENSHOT_MODE=batch|kdm`
+switches mode.
+
+`cargo xtask package` builds an ad-hoc-signed arm64 `KDCP.app` and a `.dmg`, and offers to link
+`kdcp` into `/usr/local/bin`. Inside the bundle the binary is `KDCP.app/Contents/MacOS/kdcp`:
+with no arguments it opens the app; with a subcommand it runs headless.
+
+---
+
+## Features
+
+### Picture
+
+**Inputs** (decoded by Ketkino):
+- **Video codecs:** H.264, HEVC (8- and 10-bit), ProRes (all profiles, with alpha), DNxHD/DNxHR,
+  MPEG-2, VP9, AV1 and MJPEG.
+- **Containers:** MP4, MOV, MKV/WebM, MXF and MPEG-TS/PS.
+- **Stills and sequences:** PNG, JPEG, TIFF and DPX, as single stills or numbered folders.
+- **Hardware decode:** H.264 and HEVC go through Apple's media engines (VideoToolbox), and colour
+  conversion and scaling run on the GPU. Everything else uses multi-core software decoders.
+- **JPEG2000 as content:** a folder of `.j2c` files or a DCP picture MXF. Frames that already
+  meet the DCI profile and the bit rate are **copied without re-encoding**; the rest are decoded
+  and encoded again (`dcp.reencode = if_necessary | always | never`).
+
+**Improved fitting.** This is KDCP's main change from DCP-o-matic's workflow:
+- **Proportional scaling in percentages**, with the aspect ratio locked by default.
+- **Fit** (letterbox/pillarbox, the default), **Fill** (covers the container and crops the
+  excess), **Custom %** (10–400%, where 100% is Fit and the Fill value is shown), and Stretch
+  (hidden under Advanced, with a warning).
+- **Live readouts:** the image size in pixels, how much of the container's width and height it
+  fills, how much of the source is cropped, and the effective aspect.
+- **Position offsets** of −100% to +100% on each axis, and a container overlay on the preview.
+- **The preview runs the same image code as the encoder**, so what you see is what goes into
+  the DCP.
+
+![The same 2.40:1 clip fitted into a Flat container: letterboxed, "Fills 100.0% of the container width, 77.0% of its height"](docs/screenshots/fit.png)
+
+**Image controls:**
+- Crop (left, right, top, bottom).
+- Fades in and out.
+- Colour conversion presets: Rec.709, sRGB, Rec.2020, P3 and Rec.1886, plus custom gamma,
+  primaries and white, with Bradford white-point adaptation.
+- Full or video range.
+- A frame-rate override for mis-detected files.
+- 25 → 24 fps and similar changes adjust the runtime and the sound's pitch without drift.
+
+**DCP picture:**
+- **Containers:** Flat (1998×1080 / 3996×2160), Scope (2048×858 / 4096×1716) and Full
+  (2048×1080 / 4096×2160).
+- **2K and 4K**, at 24, 25, 30, 48, 50 and 60 fps.
+- **3D** (SMPTE ST 429-10): left/right, top/bottom, alternate, or left/right files.
+
+**The native JPEG2000 encoder** (pure Rust, the default):
+- **2.1× OpenJPEG at 2K** and **2.6× at 4K** on an M1, with PSNR within 0.1 dB of OpenJPEG
+  (see [Benchmarks](#benchmarks)).
+- It follows the DCI profile (including MCT = 1), the per-frame limit and the per-component
+  limit. `dcpverify` checks the component limit, which our own verifier and ClairMeta missed
+  at first.
+- **Quality presets:**
+  - **Standard** (the default) encodes to a constant quality, matched to easyDCP's file size
+    on real footage.
+  - **High** keeps more detail.
+  - **Maximum** fills the bit budget.
+- **Bandwidth up to 250 Mbit/s** (the DCI maximum, and the default ceiling). An opt-in
+  "higher bit rates" setting allows up to 500 Mbit/s, which is not DCI-compliant: `make`,
+  `verify` and `qc` warn about it.
+- **A resumable frame cache:** each frame is keyed by a BLAKE3 hash of its inputs. A cancelled
+  make resumes where it stopped, and a re-make after a metadata change takes about 5% of the
+  original time.
+- OpenJPEG is kept as an alternative backend.
+
+### Sound
+
+**Inputs:** every common sound format, decoded and mapped automatically.
+| Format | Containers | Decoder |
+|---|---|---|
+| PCM 8/16/24/32-bit, float | WAV/BWF, RF64, AIFF/AIFF-C, CAF, MOV/MP4, MXF, MKV | Ketkino |
+| MP3 (MPEG-1/2/2.5, mono/stereo, free format) | `.mp3`, MP4, MKV | Ketkino (nanomp3), gapless |
+| AAC LC, HE-AAC v1, HE-AAC v2 (stereo to 7.1) | MP4/M4A, MOV, ADTS `.aac`, CAF, MKV, TS | Apple AudioToolbox |
+| ALAC | MP4/M4A, CAF | Apple AudioToolbox |
+| AC-3 (every channel layout, including 1+1) | `.ac3`, MP4, MKV, TS | Ketkino |
+| E-AC-3 (5.1 and 7.1) | `.ec3`/`.eac3`, MP4, MKV, TS | Apple AudioToolbox |
+| FLAC, Opus, Vorbis | `.flac`, Ogg, MKV/WebM | Ketkino |
+
+- **Exact length and sync.** Encoder delay and padding come from MP4 edit lists, iTunes
+  `iTunSMPB`, LAME headers and the CAF `pakt` chunk. Damaged packets become silence of the right
+  length, so the sound stays in sync, and the make reports them.
+- **Automatic channel mapping by speaker layout.** Mono goes to C, stereo to L/R, 5.1 to L R C LFE
+  Ls Rs, and 7.1's back pair to Lrs/Rrs (ST 428-12 channels 11/12) in a 16-channel DCP.
+  "Quad" and "5.0 (back)" files put their back pair on the surrounds instead of on C/LFE.
+- **AC-3/E-AC-3 for cinema:**
+  - Dynamic-range compression is off.
+  - Dialnorm is shown but not applied, so you set the level with the gain.
+  - Matrix-encoded stereo (Lt/Rt) is flagged.
+  - Two mono programs (1+1) use the first program, with a warning.
+  - E-AC-3 object audio (JOC) decodes to its 5.1/7.1 bed, with a warning.
+- **Examining a file** shows each stream's codec and profile (for example "HE-AAC v2"), its
+  layout, rate and channel count, and notes (dialnorm, Lt/Rt, dual mono, objects).
+- **Mapping matrix:** inputs × up to 16 DCP channels, with dB gains, a gain control, a delay
+  (ms) and a per-stream picker.
+- **Resampling** to 48 kHz or 96 kHz with a high-quality resampler, and LUFS measurement.
+
+**Measured against ffmpeg's decode of the same file** (each sync-test file → DCP sound track;
+beeps on the same sample, lengths exact):
+| Source | SNR |
+|---|---|
+| PCM (WAV, MOV, CAF), ALAC | 158–160 dB (bit-exact) |
+| MP3 48 kHz / 44.1 kHz / 22.05 kHz (resampled) | 126 / 100 / 81 dB |
+| AAC (ffmpeg-made / Apple-made) | 83 / 123 dB |
+| HE-AAC stereo / 5.1 | 88 / 85 dB |
+| AC-3 / E-AC-3 | 75.0 / 77.9 dB |
+
+![An AC-3 5.1 file: codec, layout and the dialnorm note, mapped automatically to L R C LFE Ls Rs](docs/screenshots/audio.png)
+
+### Subtitles
+
+- **Inputs:** SRT, ASS/SSA and DCP subtitle XML (SMPTE and Interop).
+- **As a DCP subtitle track:** SMPTE ST 428-7 timed-text MXF (encrypted along with the DCP when
+  asked), or Interop `DCSubtitle` XML plus the font, split per reel.
+- **Burned into the picture**, with the bundled Liberation Sans.
+- **Placement and style:** X/Y offset and scale, line spacing, fade in and fade out (written as
+  `FadeUpTime`/`FadeDownTime`, and applied when burning in).
+- **Converter:** `kdcp subs in.srt -o out.xml|out.mxf` with the standard, frame rate, language,
+  size, fades and offset.
+- **Player:** subtitles from the DCP, and external subtitle files added for a check.
+
+![Spanish SRT subtitles burned in, previewed in the Editor](docs/screenshots/subtitles.png)
+
+### DCP output
+
+- **SMPTE** (Bv2.1) and **Interop**.
+- Correct CPL, PKL, ASSETMAP and VOLINDEX, signed with an ST 430-2 certificate chain made on
+  first use.
+- **ISDCF names** built from the settings (content type, version, languages, territory, rating,
+  audio, resolution, studio, facility, date, standard, OV/VF). The audio field follows what is
+  actually mapped: `71` only when something plays from the back surrounds.
+- **MCA sound labels** (5.1, 5.1 + HI/VI-N, 7.1DS), matching the CPL's
+  `MainSoundConfiguration`.
+- **Markers:** FFOC/LFOC are automatic. FFEC/FFMC are required for features, and FFTC, LFTC,
+  FFOI, LFOI, LFEC and LFMC are also available.
+- **Reels:** a single reel, one per content item, or by size (GB of picture).
+- **Metadata:** ratings, content versions, the Bv2.1 composition metadata, and luminance.
+- **VF (version file)** over an OV, also encrypted, and **3D**.
+- **Server compatibility switches:** Interop AnnotationText, and a plain 5.1 layout label
+  instead of MCA for old servers.
+
+![DCP settings: the ISDCF name built live, SMPTE/Interop, 3D, VF, encryption and reels](docs/screenshots/dcp.png)
+
+### Encryption and KDMs
+
+- **Encrypted DCPs** (SMPTE ST 429-6): AES-128 per track file, with the keys kept in the
+  project.
+- **KDMs and DKDMs** in every formulation (Modified Transitional 1, Multiple MT1, DCI Any, DCI
+  Specific), with forensic marking options.
+- The output is one XML per screen, named from a template, optionally in a folder or ZIP per
+  cinema.
+- **Cinemas and screens database:** certificates are imported and checked for role and chain;
+  it imports and exports JSON.
+- Validity windows have presets and warnings when the window falls outside the recipient
+  certificate's validity.
+- **DKDMs** for our own certificate, and KDMs made later from them. **Self-KDMs** let our own
+  Player open a DCP.
+- KDMs are accepted by DCP-o-matic. Cross-mode flows: Editor → Make KDMs, and Player → Make KDM
+  for this DCP.
+
+![KDM mode: what to unlock, validity, formulation, output naming and the cinemas database](docs/screenshots/kdm.png)
+
+### Player
+
+- Plays **DCPs we make and DCPs we receive**, a single MXF, OV + VF, and **encrypted DCPs** with
+  a KDM for the Player's own certificate. It shows the KDM's validity and refuses keys outside
+  the window.
+- **Frame-parallel decode** with a look-ahead ring. When a 4K frame can't keep up, it drops to
+  half resolution. The sound clock is the master.
+- XYZ → Rec.709 or Display P3 display conversion. The sound is downmixed to stereo, or played
+  as 5.1/7.1 on multichannel devices. Per-channel meters.
+- Subtitles drawn over the picture; external subtitles can be added for a check.
+- **Transport:** frame stepping, a scrub bar with reel marks, jump to timecode, loop,
+  fullscreen on a separate window, and a 1:1 zoom.
+- An info panel (CPL metadata, reels, assets, encryption, KDM keys) and **Verify DCP**.
+
+![The Player playing a DCP made by KDCP, with its Spanish subtitle track and sound meters](docs/screenshots/player.png)
+
+### Batch
+
+- One queue for every job in the app, whichever mode started it.
+- Reorder, pause, resume and cancel. Jobs can be added as project folders or dropped in.
+- **Survives a quit or crash:** unfinished jobs come back as "paused (interrupted)", and the
+  frame cache makes resuming cheap.
+- Apply a template to many projects, or turn many files into one DCP each (ads, trailers).
+- Verify after making, with a notification when done. `kdcp batch run` does the same headless.
+
+![Batch mode with a DCP being made](docs/screenshots/batch.png)
+
+### Verification and QC
+
+- **`kdcp verify`:**
+  - Structure, hashes and signatures.
+  - The JPEG2000 profile and bit rates.
+  - Bv2.1 text rules (AnnotationText, picture sizes).
+  - Speakers placed off their ST 428-12 channel.
+  - VF + OV checks.
+- **`kdcp qc`:**
+  - Picture bit rate (mean and peak) against the limit.
+  - Sound levels, LUFS, silence and phase.
+  - Picture and sound length.
+  - HTML and JSON reports; exit status 1 when something is wrong; encrypted DCPs with a KDM.
+- **Tested against three verifiers.** The test suite runs ClairMeta, libdcp's `dcpverify` and
+  asdcplib on outputs:
+  - 2K and 4K, Flat and Scope;
+  - several reels, encrypted, Interop and 3D;
+  - every sound format;
+  - all bit-rate settings.
+
+### Working with existing DCPs
+
+- **`kdcp edit`:** a new composition over the same track files (hard-linked, nothing is
+  re-encoded). It can change the title, content kind, ratings and markers, then re-hashes and
+  re-signs. It works on encrypted DCPs without their KDMs.
+- **`kdcp merge`:** join compositions into one, reel by reel. Different 2K/4K and 2D/3D parts
+  are allowed (with a warning), and nothing is decoded.
+- **Copy modes:** a DCP's picture MXF or a `.j2c` folder can be content; conforming frames are
+  copied, not re-encoded.
+- Re-encoding, decrypting, trimming, reel changes and subtitle edits are the next phase (see
+  [Pending features](#pending-features)).
+
+### Export
+
+- `kdcp export`, and Export in the app: a DCP → **MP4 (H.264 + AAC)** or **ProRes MOV**, for
+  screeners.
+- Options: half resolution, burned-in subtitles, choice of composition, and encrypted DCPs with
+  a KDM.
+- H.264 and AAC are encoded by Apple's VideoToolbox and AudioToolbox.
+
+### Command line
+
+One binary, `kdcp`; every app feature is scriptable.
+```
+kdcp new <dir> --name X [--template T]     create a project
+kdcp add <project> <media...>              examine and add media (prints codec, layout, notes)
+kdcp set <project> key=value...            e.g. dcp.container=scope dcp.quality=high audio.channels=16
+kdcp make <project> [-o DIR]               make the DCP (prints fps, mean/peak bit rate, verify)
+kdcp verify <dcp>                          structure, hashes, signatures, J2K, Bv2.1
+kdcp qc <dcp> [--kdm k.xml] [--html r.html]
+kdcp info <project|dcp|mxf>                describe it
+kdcp edit <dcp> -o OUT [--title …] [--marker FFEC=…]
+kdcp merge A B:1 -o OUT
+kdcp subs in.srt -o out.mxf [--fade-in 0.1]
+kdcp export <dcp> -o screener.mp4 [--kdm k.xml]
+kdcp kdm --project P --cert screen.pem --from now --to +1w [--formulation dci-any]
+kdcp dkdm …  |  kdcp certs init|show|export  |  kdcp batch run <projects…>
+```
+
+Example:
+```
+$ kdcp add film sound_71.ts
+added sound_71.ts: sound
+      audio 1: E-AC-3, 7.1 (8 ch), 48000 Hz
+        note: dialnorm -31 dB (not applied; use the gain)
+```
+
+### The app
+
+- **One window, four modes** (Editor · Player · Batch · KDM; ⌘1–⌘4). Each mode keeps its state
+  when hidden, so switching never loses work.
+- A dark, FilmCraft-style pro-editor look in KDCP's colours.
+- **Editor:**
+  - the content list and settings, a preview monitor with overlays and the timeline;
+  - **live hints** (frame-rate changes, loudness, long subtitle lines, Bv2.1 rules, name
+    length, sound warnings);
+  - a jobs panel, undo and redo, templates and Preferences.
+- **macOS:**
+  - a native menu bar, drag and drop onto the window or the Dock icon, and a single instance;
+  - a Dock progress badge and notifications;
+  - document types for projects, DCPs and KDMs.
+
+---
+
+## Improvements since 1.0
+
+**Phase 8: bit rate and quality (October 2026)**
+- Quality presets (Standard, High, Maximum). Standard matches easyDCP's file size on real
+  footage and is faster than it at both 2K and 4K.
+- A 250 Mbit/s ceiling by default, and an opt-in up to 500.
+- **A real conformance bug fixed:** `dcpverify` rejected frames where one colour component held
+  most of the data. The encoder now enforces the DCI per-component limit.
+- `kdcp qc --limit-mbps`; `kdcp make` prints the mean and peak bit rate.
+- Competitive features: JPEG2000 copy modes, `kdcp merge`, subtitle fades and the `kdcp subs`
+  converter, server compatibility switches, and trimmed track files.
+
+**Encoder speed, round 3 (December 2026)**
+- Our own Lanczos3 resize, and a faster colour conversion: **real makes +11% (2K) and +10%
+  (4K)**.
+- λ estimates for High and Maximum (+3–9%), and a tuned Standard early stop (+9%, same size).
+- GPU encoding was measured again on the M1 and kept off: the serial MQ coder alone takes
+  longer on the GPU than the whole Tier-1 stage does on the CPU.
+
+**Phase 11: every common sound format (December 2026)**
+- **MP3:**
+  - Trimmed MP3 sources used to give silent DCP sound. MP3 now decodes through nanomp3,
+    matching ffmpeg at 128 dB.
+  - Exact trims, free-format files, MPEG-2/2.5 and mono.
+- **AAC, HE-AAC v1/v2, ALAC and E-AC-3** decode through Apple's AudioToolbox.
+  - **New readers:** raw `.aac` (ADTS), CAF, and raw AC-3/E-AC-3.
+  - **AudioToolbox's undocumented quirks are handled:** E-AC-3 start-up samples, its remixing
+    of 2.1/quad/5.0 layouts, and E-AC-3 7.1 packets.
+- **AC-3 for cinema:** no dynamic-range compression, dialnorm shown, Lt/Rt flagged, and 1+1
+  handled.
+- **Never a silent track:** undecodable sound stops the make with the reason; damaged sound is
+  concealed and reported; silent sound gets a warning.
+- **Layouts:** mapping by speaker layout (WAVE channel masks, quad, 5.0 back, 7.1), and the BWF
+  time reference.
+- **Codec, profile, layout and notes** shown in `kdcp add`, `kdcp info` and the Audio tab.
+- **7.1 fixes:**
+  - The MCA labels and `MainSoundConfiguration` now put Lrs/Rrs on ST 428-12 channels 11/12,
+    where the sound is. Before, they named 9/10, and none of ClairMeta, `dcpverify` or our
+    verifier noticed; `kdcp verify` now checks this.
+  - The ISDCF audio field follows the mapping.
+  - The Player plays the back pair on multichannel devices.
+
+---
+
+## Benchmarks
+
+Apple **M1 Mac mini (8 cores, 16 GB)**, macOS 15. Footage: *Tears of Steel* (Blender
+Foundation, CC BY 3.0).
+
+**JPEG2000 encoder alone** (`bench_encoders`, 48 frames from three points of the film, 3 runs,
+OpenJPEG in the same session):
+| Encoder | 2K Scope, 150 Mbit/s | 4K Scope, 250 Mbit/s | PSNR |
+|---|---|---|---|
+| KDCP native | **38.0 fps** | **14.1 fps** | −0.07 / −0.08 dB vs OpenJPEG |
+| OpenJPEG 2.5 | 17.9 fps | 5.4 fps | reference |
+| Speed-up | **2.12×** | **2.6×** | |
+
+**A full make**, from source file to verified DCP, against easyDCP Creator+ 4.3.5 (demo, CPU, 8
+cores). The clips are 60 s at 2K Scope (ProRes 422 HQ, 1920×800) and 30 s of 4K (ProRes 422 HQ,
+3840×1714) into a Flat 4K container:
+| Job | KDCP Standard | easyDCP (250 setting) |
+|---|---|---|
+| 2K Scope, 60 s | **50.0 s**, 439 MB (58.7 Mbit/s mean) | 60 s, 426 MB (56.8 Mbit/s) |
+| 4K Flat, 30 s | **94.2 s**, 743 MB (198.2 Mbit/s mean) | 123 s, 739 MB (197.0 Mbit/s) |
+
+The files are the same size, and KDCP is **17% faster at 2K and 23% faster at 4K**. All outputs
+pass `dcpverify` (0 errors) and ClairMeta. KDCP's other presets on the 2K clip:
+- High: 61.7 s, 790 MB.
+- Maximum: 83.3 s, 1868 MB (fills 250 Mbit/s).
+
+Since those runs, Round 3 made real makes another 10–11% faster.
+
+**Against DCP-o-matic 2.16.8, run on 2026-12-10**, in the same session on the same machine.
+The job is the 60 s 2K Scope clip at 150 Mbit/s; DCP-o-matic fills the bandwidth, so KDCP used
+Maximum to fill it too:
+| | Time | fps | Picture |
+|---|---|---|---|
+| **KDCP 1.0** (native encoder) | **126.5 s** | **11.4** | 1120 MB (149.3 Mbit/s mean) |
+| DCP-o-matic 2.16.8 (`dcpomatic2_cli`, OpenJPEG) | 696.4 s | 2.1 | 1124 MB |
+
+KDCP is **5.5× faster** on this run, for the same file size. Two caveats:
+- The DCP-o-matic build here is Intel, running under Rosetta. On 2026-10-08, with a quiet
+  machine, KDCP was 3.2× faster on a 30 s clip (19.7 vs 6.2 fps).
+- The machine was running other apps on 2026-12-10, and these absolute times are about 1.7×
+  the clean runs. OpenJPEG ran at 10.5 fps against its logged 17.9. The comparison holds
+  because both tools ran under the same conditions; the clean figures above are the reference.
+  In the same session, KDCP Standard took 88.9 s for the 60 s clip.
+
+**Sound decode:**
+- AudioToolbox decodes AAC and E-AC-3 in a few milliseconds per second of sound, which is not
+  measurable in a make.
+- MP3 decoding used to cost 7 s of a 28 s make (failing packets). It now costs nothing
+  measurable.
+
+---
+
+## Comparison with easyDCP and DCP-o-matic
+
+Compared with **easyDCP Creator+ 4.3.5** (Fraunhofer IIS; inspected and benchmarked here) and
+**DCP-o-matic 2.16**. "Separate" means the feature exists as another product or app from the
+same maker. The other tools' columns come from their manuals, from running them here, and from
+the inspection logged in plan.md. "Not checked" means we haven't confirmed it either way.
+
+| Feature | KDCP 1.0 | easyDCP Creator+ | DCP-o-matic 2 |
+|---|---|---|---|
+| **Licence / price** | MIT, free | Commercial (demo watermarks output) | GPL, free |
+| **Platforms** | macOS, Apple Silicon native | macOS, Windows | macOS, Windows, Linux (the macOS build tested here is Intel, under Rosetta) |
+| **JPEG2000 encoder** | Own, pure Rust (2.1–2.6× OpenJPEG) | Kakadu (commercial) | OpenJPEG |
+| **GPU encoding** | No (measured, slower on the M1) | CUDA, Windows only | NVIDIA via grok, recent versions |
+| **Network render nodes** | No (planned) | No | Yes (encode servers) |
+| **Constant-quality rate control** | Yes (Standard/High/Maximum) | Yes | No (fills the bandwidth) |
+| **Higher than 250 Mbit/s** | Opt-in, up to 500 | Yes | Advanced setting |
+| **Lossless, 12-bit, 4:2:2** | No | Yes (Standalone Transcoder) | No |
+| **Visual weighting** | No (no measurable gain) | Yes | No |
+| **Fit in %, aspect locked, live readouts** | **Yes** | Scale settings | Fit to container / custom size |
+| **SMPTE / Interop** | Both | Both | Both |
+| **3D** | Yes | Yes | Yes |
+| **Encryption** | Yes | Yes | Yes |
+| **KDM / DKDM creation** | **Built in** (all formulations, cinemas DB) | Separate (KDM Generator) | Built in, plus a separate KDM Creator app |
+| **Player with KDM** | **Built in** | Separate (easyDCP Player) | Separate app (DCP-o-matic Player) |
+| **Batch queue** | Built in, survives crashes | Yes | Separate app (Batch converter) |
+| **QC report** (bit rate, LUFS, phase, silence) | **Yes**, HTML/JSON | Not checked | Verifier only |
+| **Verifier** | Built in, ClairMeta- and `dcpverify`-tested | Yes | Separate app (`dcpverify`) |
+| **Export to MP4/ProRes** | Yes | Yes | Yes |
+| **Sound: MP3, AAC/HE-AAC, ALAC, AC-3, E-AC-3, FLAC, Opus** | **All**, natively decoded | Not checked | All (FFmpeg) |
+| **Sound mapping by speaker layout** | Yes (incl. 7.1, quad, 1+1) | Not checked | Yes |
+| **Upmixer (stereo → 5.1)** | No (planned) | No | Yes |
+| **Atmos / IAB passthrough** | No | Yes (aux data) | Yes |
+| **Closed captions (CCAP)** | No | Yes | Yes |
+| **Sign language video (RDD 52)** | No | Yes | Not checked |
+| **Subtitles: SRT/ASS/XML in, burn-in, fades** | Yes | Yes | Yes |
+| **VF / OV** | Yes, also encrypted | Yes | Yes |
+| **Edit an existing DCP without the source** | Metadata, merge, copy modes (re-encode next) | Yes (full editing) | Re-make with the DCP as content, combiner |
+| **IMF output** | No (out of scope) | Yes | No |
+| **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
+| **Speed, 60 s of 2K real footage** | **50 s** (Standard) | 60 s | 5.5× slower than KDCP at 150 Mbit/s (measured) |
+
+**Where KDCP is ahead:**
+- KDMs, DKDMs, Player, Batch and QC are all in one app.
+- Constant-quality encoding at easyDCP's size and faster.
+- Native Apple Silicon.
+- Sound formats are decoded natively, with exact sync.
+- The fitting tools.
+- Open source.
+
+**Where it is behind:**
+- Other platforms.
+- GPU and network rendering.
+- Atmos/IAB, CCAP and sign-language tracks.
+- Lossless and 12-bit output.
+- Full editing of existing DCPs, which is the next phase.
+
+---
+
+## Pending features
+
+The plan is in [../plan.md](../plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
+focus). All of these write a new DCP:
+- Decrypt with a KDM; encrypt or re-key with new keys and a DKDM.
+- Trim the start or end; split and join reels (frames copied, no decoding).
+- Re-encode the picture: bit rate, quality, 2K↔4K, staying in XYZ.
+- Add, replace or remove subtitles.
+- All of the above for 3D, Interop and VF DCPs.
+- An "Open DCP to edit" project in the Editor, queued as Batch jobs.
+
+**Phase 9: other platforms**
+- A universal (Intel + Apple Silicon) `KDCP.app`.
+- Windows and Linux builds, and CI for each.
+
+**Phase 10: later, not ordered**
+- **Distribution:**
+  - Developer ID signing and notarization;
+  - Finder "Open With" on a running app;
+  - rendering in the background with the window hidden;
+  - auto-update;
+  - Spanish and English UI;
+  - Edit-menu clipboard items.
+- **Encoding:**
+  - GPU encoding on larger Apple GPUs (Pro/Max/Ultra);
+  - networked render nodes (`kdcp engine serve`);
+  - lossless and 12-bit output;
+  - visual weighting;
+  - calibrating the presets on more footage;
+  - a bit-rate presets row;
+  - an optional grok plugin.
+- **QC:**
+  - per-frame PSNR/SSIM against the source, with thumbnails of the worst frames;
+  - PDF reports;
+  - a QC button in the Editor and the Player;
+  - an Interop 3D oracle run.
+- **Player:**
+  - GPU display conversion;
+  - choosing the fullscreen display;
+  - a 3D preview (anaglyph, side by side);
+  - a waveform on the timeline;
+  - several subtitle tracks;
+  - SDI/HDMI output (DeckLink).
+- **Editor:**
+  - a subtitle font and appearance dialog;
+  - Atmos/IAB passthrough, CCAP closed captions and a sign-language track;
+  - HDR/PQ input with tone mapping;
+  - a stereo → 5.1 upmixer;
+  - DCP-o-matic project import.
+- **Sound:** our own E-AC-3, HE-AAC and ALAC decoders for platforms without AudioToolbox, NEON
+  work only if measured to pay, and writing `iTunSMPB` in exports.
+- **Delivery:** emailing KDMs, and TMS upload (FTP/SCP).
+
+**Manual QA still to do:** listen in the Player to 5.1 and 7.1 DCPs made from AC-3, E-AC-3 and
+AAC 7.1.
+
+---
 
 ## Layout
 
-- `crates/`: libraries (engine, DCP layer, UI shell, one crate per app mode)
-- `apps/kdcp/`: the single `kdcp` binary (GUI by default, CLI with subcommands)
-- `assets/brand/`: logos and palette (originals in `../image/`)
-- `xtask/`: developer tasks
+- `crates/`: the libraries:
+  - the image, sound, JPEG2000, MXF, DCP, crypto, KDM, subtitles, project, pipeline, engine
+    and playback crates;
+  - the UI shell, and one crate per app mode.
+- `apps/kdcp/`: the single `kdcp` binary (the app by default, the command-line tool with
+  subcommands).
+- `../ketkino/`: Ketkino, the media engine (its own workspace).
+- `assets/`: brand files, fonts and icons (the originals are in `../image/`).
+- `xtask/`: developer tasks (`ci`, `package`, `icons`).
+- `docs/screenshots/`: the images in this file.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE) and [ATTRIBUTION.md](ATTRIBUTION.md).
+MIT. See [LICENSE](LICENSE) and [ATTRIBUTION.md](ATTRIBUTION.md). Screenshots show *Tears of
+Steel* (© Blender Foundation, mango.blender.org, CC BY 3.0).

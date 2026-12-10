@@ -924,6 +924,9 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 - [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping in the DCP
       path, an audio upmixer.
 - [ ] DCP-o-matic project import.
+- [ ] The Audio tab's mapping matrix is too narrow for 16 channels: the Lrs/Rrs columns (11/12) are
+      cut off on the right, so a 7.1 source's back pair looks unmapped (found 2026-12-10 while
+      taking README screenshots). Scroll horizontally or wrap.
 
 **Audio codecs: innovate** (added 2026-12-09; only after Phase 11 ships on the native path)
 - [ ] **Measure first:** audio decode as a share of `kdcp make` time (`bench_audio`, real makes).
@@ -2038,3 +2041,15 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   from Phase 10). Phase 11 is closed (the listening QA stays in §10). Tasks E0–E9: fixtures,
   decrypt, encrypt/re-key, trim, reel split/join, picture re-encode (2K↔4K, bit rate, in XYZ),
   subtitles, 3D/VF/Interop, the Editor/Batch UI, and close. Nothing built yet.
+- 2026-12-10 — **README rewritten** (`src/README.md`): requirements, every feature by area
+  (picture, sound, subtitles, DCP output, KDMs, Player, Batch, QC, existing DCPs, export, CLI),
+  improvements since 1.0, benchmarks, a comparison with easyDCP and DCP-o-matic, and the pending
+  features. Eight screenshots from the real app (`src/docs/screenshots/`, rendered offscreen by
+  the `screenshot` UI test, which now takes a project folder, a DCP or a mode). **New
+  benchmark, same session:**
+  - DCP-o-matic 2.16.8 (Intel build, Rosetta) took 696.4 s (2.1 fps) for 60 s of Tears of Steel
+    at 2K Scope 150 Mbit/s, 1124 MB.
+  - KDCP took 126.5 s (11.4 fps), 1120 MB: 5.5× faster.
+  - The machine was loaded: OpenJPEG ran at 10.5 fps against its logged 17.9, native 32.7
+    against 38.0, and KDCP Standard took 88.9 s for that clip against 50.0 s in October. The
+    README quotes the clean logged numbers as the reference.
