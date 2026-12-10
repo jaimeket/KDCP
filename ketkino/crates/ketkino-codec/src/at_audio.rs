@@ -1,5 +1,5 @@
 //! Audio through the platform's decoder (AudioToolbox on macOS): AAC (LC, HE-AAC v1/v2, any
-//! channel configuration), with Apple holding the licences. Packets map one to one onto frames,
+//! channel configuration) and ALAC, with Apple holding the licences. Packets map one to one onto frames,
 //! which keep the packet's time; the container's edit list (or the gapless info) trims the
 //! encoder's priming, as for every other codec.
 
@@ -10,16 +10,28 @@ use ketkino_format::StreamInfo;
 use ketkino_hw::audio::{AtAudioConfig, AtAudioDecoder, AtFormat, aac_esds};
 use std::collections::VecDeque;
 
-/// Whether `stream` goes to the platform decoder. On macOS that is every AAC stream: our own AAC
-/// decoder stays for other systems (and, in debug builds, `KETKINO_NATIVE_AUDIO=0` for checking).
+/// Whether `stream` goes to the platform decoder. On macOS that is every AAC and ALAC stream: our
+/// own AAC decoder stays for other systems (and, in debug builds, `KETKINO_NATIVE_AUDIO=0` for
+/// checking AAC against it).
 pub(crate) fn applies(stream: &StreamInfo) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    if cfg!(debug_assertions) && std::env::var("KETKINO_NATIVE_AUDIO").is_ok_and(|v| v.trim() == "0") {
-        return false;
+    match stream.codec {
+        CodecId::Aac => !(cfg!(debug_assertions) && std::env::var("KETKINO_NATIVE_AUDIO").is_ok_and(|v| v.trim() == "0")),
+        CodecId::Alac => true,
+        _ => false,
     }
-    matches!(stream.codec, CodecId::Aac)
+}
+
+/// The 24-byte `ALACSpecificConfig` from a cookie in any of its forms: bare (MP4's `alac` box
+/// payload), or inside `frma` + `alac` atoms (CAF's `kuki`, QuickTime's `wave`).
+fn alac_config(cookie: &[u8]) -> Vec<u8> {
+    let atom = (0..cookie.len().saturating_sub(36)).find(|&i| &cookie[i + 4..i + 8] == b"alac" && cookie[i..i + 4] == [0, 0, 0, 36]);
+    match atom {
+        Some(i) => cookie[i + 12..i + 36].to_vec(),
+        None => cookie.to_vec(),
+    }
 }
 
 /// The fields of an AudioSpecificConfig the platform decoder's setup depends on.
@@ -92,9 +104,10 @@ fn implicit_sbr(asc: &[u8], access_unit: &[u8]) -> bool {
 /// AAC through AudioToolbox. The converter opens at the first packet: for a stream that signals
 /// AAC-LC at 24 kHz or less, that packet shows whether SBR follows (implicit HE-AAC), and ADTS
 /// streams only describe themselves in their packets.
-pub struct AtAacDecoder {
+pub struct AtDecoder {
+    format: AtFormat,
     dec: Option<AtAudioDecoder>,
-    /// The container's AudioSpecificConfig; empty for ADTS.
+    /// The container's codec configuration (for AAC, the AudioSpecificConfig; empty for ADTS).
     asc: Vec<u8>,
     stream_rate: u32,
     stream_channels: u32,
@@ -104,10 +117,15 @@ pub struct AtAacDecoder {
     next: Option<Timestamp>,
 }
 
-impl AtAacDecoder {
+impl AtDecoder {
     pub fn new(s: &StreamInfo) -> Result<Self> {
         let (rate, channels) = s.audio.as_ref().map_or((0, 0), |a| (a.sample_rate, a.channels as u32));
-        Ok(AtAacDecoder {
+        let format = match s.codec {
+            CodecId::Alac => AtFormat::Alac,
+            _ => AtFormat::Aac,
+        };
+        Ok(AtDecoder {
+            format,
             dec: None,
             asc: s.extradata.clone(),
             stream_rate: rate,
@@ -145,7 +163,7 @@ impl AtAacDecoder {
             // audio once decoding is under way is damage it skipped without saying so: report it,
             // and the reader puts silence of its length in its place.
             if data.is_some() && self.next.is_some() {
-                return Err(Error::invalid("AAC: damaged packet (AudioToolbox gave no audio for it)"));
+                return Err(Error::invalid("damaged packet (AudioToolbox gave no audio for it)"));
             }
             return Ok(());
         }
@@ -173,14 +191,25 @@ impl AtAacDecoder {
     }
 }
 
-impl Decoder for AtAacDecoder {
+impl Decoder for AtDecoder {
     fn name(&self) -> &'static str {
-        "AudioToolbox AAC"
+        match self.format {
+            AtFormat::Alac => "AudioToolbox ALAC",
+            _ => "AudioToolbox AAC",
+        }
     }
 
     fn send(&mut self, packet: Option<&Packet>) -> Result<()> {
         let Some(p) = packet else { return self.decode(None, None) };
         let pts = packet_time(p).map(|t| Timestamp::new(t.value, self.time_base));
+        if self.format != AtFormat::Aac {
+            if self.dec.is_none() {
+                let config =
+                    AtAudioConfig { format: self.format, cookie: alac_config(&self.asc), sample_rate: self.stream_rate, channels: self.stream_channels };
+                self.dec = Some(AtAudioDecoder::new(&config)?);
+            }
+            return self.decode(Some(&p.data), pts);
+        }
         if !self.asc.is_empty() {
             if self.dec.is_none() {
                 let asc = self.asc.clone();

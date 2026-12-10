@@ -5,6 +5,7 @@
 mod aiff;
 mod annexb;
 mod bitstream;
+mod caf;
 mod flac;
 mod image;
 mod mkv;
@@ -151,6 +152,7 @@ fn open_unguarded(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
         ContainerKind::MpegTs | ContainerKind::MpegPs => Ok(Box::new(mpegts::MpegTsDemuxer::open(source)?)),
         ContainerKind::Mxf => Ok(Box::new(mxf::MxfDemuxer::open(source)?)),
         ContainerKind::Mp3 => Ok(Box::new(mp3::Mp3Demuxer::open(source)?)),
+        ContainerKind::Caf => Ok(Box::new(caf::CafDemuxer::open(source)?)),
         ContainerKind::Adts => Ok(Box::new(rawaudio::RawAudioDemuxer::open_adts(source)?)),
         ContainerKind::Flac => Ok(Box::new(flac::FlacDemuxer::open(source)?)),
         ContainerKind::Aiff => Ok(Box::new(aiff::AiffDemuxer::open(source)?)),

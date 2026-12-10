@@ -69,10 +69,13 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/aac_afconvert.m4a", Bar::Lossy { edge: 0 }, Works),
     ("gen/heaac_afconvert.m4a", Bar::Lossy { edge: 0 }, Works),
     // ALAC (S5)
-    ("gen/alac_stereo16.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
-    ("gen/alac_51_24.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
-    ("gen/alac_stereo.caf", Bar::Exact, Gap("S5: no CAF demuxer")),
-    ("gen/sync_51_alac.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
+    ("gen/alac_stereo16.m4a", Bar::Exact, Works),
+    ("gen/alac_51_24.m4a", Bar::Exact, Works),
+    ("gen/alac_stereo.caf", Bar::Exact, Works),
+    ("gen/sync_51_alac.m4a", Bar::Exact, Works),
+    ("gen/pcm24be_51.caf", Bar::Exact, Works),
+    ("gen/alac_51.caf", Bar::Exact, Works),
+    ("gen/aac_stereo.caf", Bar::Lossy { edge: 0 }, Works),
     // AC-3 (S6)
     ("gen/ac3_mono.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
     ("gen/ac3_ltrt_dialnorm27.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),

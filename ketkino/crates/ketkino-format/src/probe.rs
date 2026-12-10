@@ -16,6 +16,8 @@ pub enum ContainerKind {
     Mp3,
     /// Raw ADTS AAC.
     Adts,
+    /// Core Audio Format.
+    Caf,
     /// H.264 or HEVC Annex B elementary stream.
     AnnexB,
     /// A still image (or a numbered sequence of them).
@@ -42,6 +44,7 @@ impl ContainerKind {
             ContainerKind::Flac => "flac",
             ContainerKind::Mp3 => "mp3",
             ContainerKind::Adts => "adts",
+            ContainerKind::Caf => "caf",
             ContainerKind::AnnexB => "annexb",
             ContainerKind::Png => "png",
             ContainerKind::Jpeg => "jpeg",
@@ -93,6 +96,9 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
     }
     if h.starts_with(b"SDPX") || h.starts_with(b"XPDS") {
         return Dpx;
+    }
+    if h.len() >= 8 && &h[..4] == b"caff" && h[4..6] == [0, 1] {
+        return Caf;
     }
     if h.starts_with(b"OggS") {
         return Ogg;

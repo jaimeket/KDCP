@@ -75,13 +75,11 @@ const FILES: &[(&str, Routes, bool, Status)] = &[
     ("gen/sync_51_aac.m4a", R51, false, Works),
     ("gen/aac_afconvert.m4a", R20, false, Works),
     ("gen/heaac_afconvert.m4a", R20, false, Works),
+    ("gen/pcm24be_51.caf", R51, false, Works),
+    ("gen/alac_51.caf", R51, false, Works),
+    ("gen/aac_stereo.caf", R20, false, Works),
     ("gen/sync_51_heaac.m4a", R51, false, Works),
-    (
-        "gen/sync_51_alac.m4a",
-        R51,
-        false,
-        Gap("S5: no ALAC decoder"),
-    ),
+    ("gen/sync_51_alac.m4a", R51, false, Works),
     (
         "gen/sync_51.ac3",
         R51,

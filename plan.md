@@ -1074,9 +1074,12 @@ Tasks, in order:
       that AudioToolbox silently skips are reported, so sync holds. Export AAC is encoded by
       AudioToolbox (priming 2112 in the edit list; afconvert decodes it starting from 0, no
       click). Not done: writing `iTunSMPB` (see §14).
-- [ ] **S5. ALAC through AudioToolbox** (the same module; the `alac` cookie is the magic cookie).
-      Bit-exact against ffmpeg. Also a CAF demuxer if the corpus shows Logic/Pro Tools exports
-      need it (decide in S0).
+- [x] **S5. ALAC through AudioToolbox** (done 2026-12-10, see §14). The same decoder as AAC
+      (`AtDecoder`), with the ALAC cookie taken from any of its forms (bare, or inside
+      `frma`/`alac` atoms). Bit-exact against ffmpeg (16-bit stereo, 24-bit 5.1, sync 5.1).
+      **A CAF demuxer** (Logic, GarageBand and `afconvert` export CAF): big-endian and
+      little-endian PCM, ALAC and AAC (priming and length from `pakt`), the speaker mask from
+      `chan`. Corpus: `pcm24be_51.caf`, `alac_51.caf` and `aac_stereo.caf` made by `afconvert`.
 - [ ] **S6. AC-3 for cinema:** found in S0: **raw `.ac3` files can't be opened** (no demuxer; AC-3
       in MP4/MKV/TS works). Add a raw AC-3/E-AC-3 demuxer (sync word 0x0B77, frame size from the
       header; for E-AC-3, group an independent substream with its dependent ones into one
@@ -1801,3 +1804,11 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   AVFoundation and ffmpeg honour our edit list; Apple's AudioFile API takes only the priming from
   it and keeps the last packet's padding. fmt and clippy are clean; the Ketkino workspace tests
   and the KDCP testkit/media/pipeline/export/audio/project tests pass.
+- 2026-12-10 — **Phase 11 S5: ALAC and CAF.** `AtDecoder` (renamed from `AtAacDecoder`) takes
+  ALAC. The new `ketkino-format::caf` reads `desc`/`kuki`/`pakt`/`chan`/`data`. Gotcha: CAF's
+  PCM flag bit 2 means *little* endian (CoreAudio's ASBD bit 2 means big endian), and CAF
+  integers are always signed. Bit-exact against ffmpeg: `alac_stereo16.m4a`, `alac_51_24.m4a`,
+  `sync_51_alac.m4a`, `alac_stereo.caf`, `alac_51.caf`, `pcm24be_51.caf`. `aac_stereo.caf`
+  136.7 dB at 480000 samples (priming 2112 and remainder 192 from `pakt`). KDCP end to end:
+  ALAC m4a/CAF and BE PCM CAF 159.5 dB, AAC CAF 122.8 dB, 0 offset, 480000 samples. fmt and
+  clippy are clean; the Ketkino workspace and the KDCP testkit/media/pipeline tests pass.

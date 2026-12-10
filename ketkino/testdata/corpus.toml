@@ -486,6 +486,26 @@ kind = "generate"
 tool = "afconvert"
 args = ["-f", "m4af", "-d", "aach", "-b", "64000", "{corpus}/gen/sync_stereo.wav"]
 
+# CAF as Apple's tools write it (S5): big-endian PCM, ALAC and AAC (priming in `pakt`), 5.1 with
+# a `chan` layout.
+[[file]]
+name = "gen/pcm24be_51.caf"
+kind = "generate"
+tool = "afconvert"
+args = ["-f", "caff", "-d", "BEI24", "{corpus}/gen/sync_51.wav"]
+
+[[file]]
+name = "gen/alac_51.caf"
+kind = "generate"
+tool = "afconvert"
+args = ["-f", "caff", "-d", "alac", "{corpus}/gen/sync_51.wav"]
+
+[[file]]
+name = "gen/aac_stereo.caf"
+kind = "generate"
+tool = "afconvert"
+args = ["-f", "caff", "-d", "aac", "-b", "192000", "{corpus}/gen/sync_stereo.wav"]
+
 # --- Damaged files ---
 [[file]]
 name = "nasty/h264_truncated.mp4"

@@ -100,7 +100,7 @@ pub fn open_decoder_opts(stream: &StreamInfo, opts: DecoderOptions) -> Result<Bo
     // The platform's audio decoders (AudioToolbox) are not "hardware": they are the decoder for
     // those formats on that platform, whatever the policy.
     if at_audio::applies(stream) {
-        return Ok(Box::new(Guarded(Box::new(at_audio::AtAacDecoder::new(stream)?))));
+        return Ok(Box::new(Guarded(Box::new(at_audio::AtDecoder::new(stream)?))));
     }
     let env_off = std::env::var("KETKINO_HW").is_ok_and(|v| v.trim() == "0");
     if policy != HwPolicy::Off && !(env_off && policy == HwPolicy::Auto) && hw::hw_stream(stream).is_some() {
