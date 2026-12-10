@@ -97,11 +97,31 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
             video: false,
             audio: Some(n),
         };
-        if let Err(e) = kdcp_media::open_movie(path, sel) {
-            a.problem = Some(match e {
-                kdcp_media::Error::Open { message, .. } => message,
-                e => e.to_string(),
-            });
+        match kdcp_media::open_movie(path, sel) {
+            // The first frame is decoded by now: its rate and channels are the truth (an
+            // implicit HE-AAC stream signals half its rate until then).
+            Ok(src) => {
+                if let Some(d) = src.info().audio.get(n)
+                    && (d.sample_rate, d.channels) != (a.sample_rate, a.channels)
+                {
+                    a.sample_rate = d.sample_rate;
+                    a.codec = d.label.clone();
+                    if d.channels != a.channels {
+                        a.channels = d.channels;
+                        a.channel_mask = d.channel_mask;
+                        a.layout = d
+                            .channel_mask
+                            .and_then(kdcp_audio::layout_name)
+                            .map_or_else(|| d.layout.clone(), str::to_string);
+                    }
+                }
+            }
+            Err(e) => {
+                a.problem = Some(match e {
+                    kdcp_media::Error::Open { message, .. } => message,
+                    e => e.to_string(),
+                });
+            }
         }
     }
     // A sound file whose sound can't be decoded is no use at all.
@@ -160,6 +180,7 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
             .audio
             .iter()
             .map(|a| ExaminedAudio {
+                codec: a.label.clone(),
                 channels: a.channels,
                 sample_rate: a.sample_rate,
                 layout: a

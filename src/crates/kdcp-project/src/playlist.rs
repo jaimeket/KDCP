@@ -310,6 +310,7 @@ mod tests {
                     full_range: false,
                 }),
                 audio: vec![ExaminedAudio {
+                    codec: "PCM 24-bit".into(),
                     channels: 2,
                     sample_rate: 48_000,
                     layout: "stereo".into(),

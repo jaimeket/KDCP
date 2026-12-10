@@ -585,6 +585,10 @@ pub struct ExaminedVideo {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExaminedAudio {
+    /// Codec and profile ("AAC LC", "HE-AAC v2", "AC-3", "PCM 24-bit"); empty in projects
+    /// examined before it was recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub codec: String,
     pub channels: u16,
     pub sample_rate: u32,
     pub layout: String,
@@ -1144,6 +1148,7 @@ mod dual_mono_tests {
     fn dual_mono() -> Examined {
         Examined {
             audio: vec![ExaminedAudio {
+                codec: "AC-3".into(),
                 channels: 2,
                 sample_rate: 48_000,
                 layout: "stereo".into(),

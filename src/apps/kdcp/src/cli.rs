@@ -51,14 +51,6 @@ pub fn add(project: &Path, media: &[PathBuf]) -> anyhow::Result<()> {
         let c = &film.content[n];
         println!("added {}", describe(c, &film));
         for (i, a) in c.examined.iter().flat_map(|e| e.audio.iter()).enumerate() {
-            for (level, note) in a.notes() {
-                let kind = if level == kdcp_project::NoteLevel::Warning {
-                    "warning"
-                } else {
-                    "note"
-                };
-                println!("  {kind}: audio stream {}: {note}", i + 1);
-            }
             if let Some(p) = &a.problem {
                 println!(
                     "  warning: audio stream {} can't be decoded: {p}{}",
@@ -97,6 +89,7 @@ fn describe(c: &Content, film: &Film) -> String {
     let mut parts = vec![format!(
         "{name}: {}",
         match ex.kind {
+            ContentType::Movie if ex.video.is_none() => "sound",
             ContentType::Movie => "movie",
             ContentType::ImageSequence => "image sequence",
             ContentType::Still => "still image",
@@ -127,10 +120,35 @@ fn describe(c: &Content, film: &Film) -> String {
             if c.text.burn_in { ", burned in" } else { "" }
         ));
     }
-    for a in &ex.audio {
-        parts.push(format!("audio {} ch @ {} Hz", a.channels, a.sample_rate));
+    let mut text = parts.join(", ");
+    for (i, a) in ex.audio.iter().enumerate() {
+        let codec = if a.codec.is_empty() {
+            String::new()
+        } else {
+            format!("{}, ", a.codec)
+        };
+        let used = if c.audio.use_audio && i == c.audio.stream {
+            ""
+        } else {
+            " (not used)"
+        };
+        text += &format!(
+            "\n      audio {}: {codec}{} ({} ch), {} Hz{used}",
+            i + 1,
+            a.layout,
+            a.channels,
+            a.sample_rate
+        );
+        for (level, note) in a.notes() {
+            let kind = if level == kdcp_project::NoteLevel::Warning {
+                "warning"
+            } else {
+                "note"
+            };
+            text += &format!("\n        {kind}: {note}");
+        }
     }
-    parts.join(", ")
+    text
 }
 
 fn seconds(frames: u64, fps: u32) -> String {

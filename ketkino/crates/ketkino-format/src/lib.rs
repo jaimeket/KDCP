@@ -21,6 +21,40 @@ mod rawaudio;
 mod wav;
 
 pub use ac3info::{ac3_info, ac3_mask};
+
+/// A sound stream's codec and profile, as a person reads them: "AAC LC", "HE-AAC v2", "AC-3",
+/// "E-AC-3", "PCM 24-bit", "MP3". AAC's profile comes from its AudioSpecificConfig; raw ADTS has
+/// none in the stream info, so it says "AAC" (an implicit HE-AAC stream shows only when
+/// decoding, by its doubled sample rate).
+pub fn codec_label(s: &StreamInfo) -> String {
+    match &s.codec {
+        CodecId::Aac => {
+            if let Some((_, ps)) = mp4::sbr_rate(&s.extradata) {
+                return if ps { "HE-AAC v2" } else { "HE-AAC" }.into();
+            }
+            match s.extradata.first().map(|b| b >> 3) {
+                Some(1) => "AAC Main",
+                Some(2) => "AAC LC",
+                Some(3) => "AAC SSR",
+                Some(4) => "AAC LTP",
+                Some(23) => "AAC LD",
+                Some(39) => "AAC ELD",
+                _ => "AAC",
+            }
+            .into()
+        }
+        CodecId::Ac3 => "AC-3".into(),
+        CodecId::Eac3 => "E-AC-3".into(),
+        CodecId::Mp3 => "MP3".into(),
+        CodecId::Mp2 => "MP2".into(),
+        CodecId::Opus => "Opus".into(),
+        CodecId::Vorbis => "Vorbis".into(),
+        CodecId::Flac => "FLAC".into(),
+        CodecId::Alac => "ALAC".into(),
+        CodecId::Pcm { bits, float, .. } => format!("PCM {bits}-bit{}", if *float { " float" } else { "" }),
+        c => c.name(),
+    }
+}
 pub use image::{open_sequence, sequence_files};
 pub use mux::{ImageSequenceMuxer, MkvMuxer, Mp4Muxer, MuxOptions, Muxer, MxfMuxer, StreamParams, WavMuxer, container_for_extension, create as create_muxer};
 pub use ogg::xiph_lace;

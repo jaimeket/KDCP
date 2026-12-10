@@ -327,7 +327,7 @@ fn video_info(t: &iso::Track) -> Option<VideoInfo> {
 /// for plain AAC. Both explicit forms count (ISO/IEC 14496-3 §1.6.2.1, §1.6.6): hierarchical
 /// (object type 5 or 29 first), and backward compatible (an AAC-LC config followed by sync
 /// extension 0x2B7, object type 5 with `sbrPresentFlag`, then maybe 0x548 with `psPresentFlag`).
-fn sbr_rate(asc: &[u8]) -> Option<(u32, bool)> {
+pub(crate) fn sbr_rate(asc: &[u8]) -> Option<(u32, bool)> {
     const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
     let bits = |pos: &mut usize, n: usize| -> Option<u32> {
         let mut v = 0u32;

@@ -387,7 +387,17 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
                         ui.selectable_value(
                             &mut c.audio.stream,
                             i,
-                            format!("Stream {} ({} ch, {})", i + 1, s.channels, s.layout),
+                            if s.codec.is_empty() {
+                                format!("Stream {} ({} ch, {})", i + 1, s.channels, s.layout)
+                            } else {
+                                format!(
+                                    "Stream {} ({}, {} ch, {})",
+                                    i + 1,
+                                    s.codec,
+                                    s.channels,
+                                    s.layout
+                                )
+                            },
                         );
                     }
                 });
@@ -396,8 +406,15 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
     let s = &streams[c.audio.stream.min(streams.len() - 1)];
     ui.label(
         RichText::new(format!(
-            "{} channels · {} Hz · {}",
-            s.channels, s.sample_rate, s.layout
+            "{}{} channels · {} Hz · {}",
+            if s.codec.is_empty() {
+                String::new()
+            } else {
+                format!("{} · ", s.codec)
+            },
+            s.channels,
+            s.sample_rate,
+            s.layout
         ))
         .small()
         .color(t.text_faint),

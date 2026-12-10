@@ -590,3 +590,63 @@ fn ac3_layouts_map_to_their_speakers() {
         }
     }
 }
+
+// ---------------------------------------------------------------- S8: every format describes itself
+
+/// Each format: what examining it shows (codec, channels, rate, after decoding its first frame)
+/// and where the automatic mapping sends each channel, in a 16-channel DCP (DCP channels: 0 L,
+/// 1 R, 2 C, 3 LFE, 4 Ls, 5 Rs, 10 Lrs, 11 Rrs).
+#[test]
+fn every_format_maps_by_its_layout() {
+    const S51: &[usize] = &[0, 1, 2, 3, 4, 5];
+    // FFmpeg's 7.1: L R C LFE, back pair, side pair.
+    const S71: &[usize] = &[0, 1, 2, 3, 10, 11, 4, 5];
+    for (name, codec, rate, routes) in [
+        ("gen/sync_stereo.wav", "PCM 24-bit", 48000, &[0, 1][..]),
+        ("gen/pcm16_stereo.aiff", "PCM 16-bit", 44100, &[0, 1][..]),
+        ("gen/pcm_u8_mono.wav", "PCM 8-bit", 44100, &[2][..]),
+        ("gen/sync_51.wav", "PCM 24-bit", 48000, S51),
+        ("gen/pcm_s24_71.wav", "PCM 24-bit", 48000, S71),
+        ("gen/sync_stereo.mp3", "MP3", 48000, &[0, 1][..]),
+        ("gen/sync_51_aac.m4a", "AAC LC", 48000, S51),
+        ("gen/aac_71.m4a", "AAC LC", 48000, S71),
+        ("gen/heaac_v1_51.m4a", "HE-AAC", 48000, S51),
+        ("gen/heaac_v2_stereo.m4a", "HE-AAC v2", 48000, &[0, 1][..]),
+        // Implicit HE-AAC: the stream signals 24 kHz until its first frame is decoded.
+        ("gen/heaac_v1_adts.aac", "HE-AAC", 48000, &[0, 1][..]),
+        ("gen/alac_51.caf", "ALAC", 48000, S51),
+        // Mono, despite its name (as ffprobe says too).
+        ("gen/flac_stereo.flac", "FLAC", 44100, &[2][..]),
+        ("gen/opus_stereo.opus", "Opus", 48000, &[0, 1][..]),
+        ("gen/ac3_51.ac3", "AC-3", 48000, S51),
+        ("gen/eac3_51_384k.ec3", "E-AC-3", 48000, S51),
+        ("gen/eac3_71.mp4", "E-AC-3", 48000, S71),
+        ("gen/eac3_71.mkv", "E-AC-3", 48000, S71),
+        ("gen/eac3_71.ts", "E-AC-3", 48000, S71),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("skip {name}: not in the corpus");
+            continue;
+        }
+        let mut c = Content::new(path.clone());
+        examine_content(&mut c, 16).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let a = &c.examined.as_ref().unwrap().audio[0];
+        eprintln!(
+            "{name}: {} · {} ch · {} Hz · {}",
+            a.codec, a.channels, a.sample_rate, a.layout
+        );
+        assert_eq!(
+            (a.codec.as_str(), a.sample_rate, a.channels as usize),
+            (codec, rate, routes.len()),
+            "{name}"
+        );
+        let m = &c.audio.mapping;
+        for (input, &out) in routes.iter().enumerate() {
+            let used: Vec<usize> = (0..m.outputs())
+                .filter(|&o| m.get(input, o) != 0.0)
+                .collect();
+            assert_eq!(used, vec![out], "{name}: input {input}");
+        }
+    }
+}

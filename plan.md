@@ -1094,7 +1094,7 @@ Tasks, in order:
       rendered: the bed comes out, with a warning. Acceptance: the S0 numbers on 5.1 and 7.1
       files at 3 common bit rates. Our own decoder (ETSI TS 102 366) is not built now; it is in
       Phase 10, "Audio codecs: innovate".
-- [ ] **S8. Editor and CLI:** the Audio tab and `kdcp info` show codec, profile, layout, rate
+- [x] **S8. Editor and CLI:** the Audio tab and `kdcp info` show codec, profile, layout, rate
       and the warnings above. The automatic channel matrix uses the decoder's layout for every
       new format (5.1 and 7.1 to the DCP's MCA labels; stereo to L/R). A test does this per
       format.
@@ -1863,4 +1863,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   end: `sync_51.ec3` 77.9 dB, 480000 samples. The beep-onset check now accepts one sample of
   threshold jitter when the SNR is 70 dB or more, since a real one-sample shift would cost tens
   of dB. Not done: no JOC file in the corpus (a hand-built header tests the flag). fmt and
+  clippy are clean; both workspaces' tests pass.
+- 2026-12-10 — **Phase 11 S8: Editor and CLI.** Ketkino's new `codec_label` names each sound
+  stream's codec and profile: AAC LC/Main/LTP/LD/ELD, HE-AAC, HE-AAC v2, AC-3, E-AC-3, MP3,
+  ALAC, FLAC, Opus, "PCM 24-bit". `ExaminedAudio::codec` stores it (optional in JSON).
+  Examine now takes the rate and channels from the decoder's first frame. So implicit HE-AAC
+  in ADTS shows as "HE-AAC, 48000 Hz", not 24 kHz LC, and its mapping follows. `kdcp add` and
+  `kdcp info` list every stream as "codec, layout (n ch), rate", with its notes and warnings.
+  Streams not in use are marked, and sound-only content says "sound", not "movie". The Audio
+  tab and stream picker show the codec. The new test `every_format_maps_by_its_layout` covers
+  19 files: PCM in WAV/AIFF (8/16/24-bit, mono to 7.1), MP3, AAC LC 5.1/7.1, HE-AAC 5.1,
+  HE-AAC v2, implicit HE ADTS, ALAC, FLAC, Opus, AC-3, and E-AC-3 raw/MP4/MKV/TS. For each, it
+  checks the codec, rate and channels (all agree with ffprobe) and that every channel lands
+  on its DCP speaker in a 16-channel DCP: 7.1's back pair on Lrs/Rrs, mono on C. fmt and
   clippy are clean; both workspaces' tests pass.

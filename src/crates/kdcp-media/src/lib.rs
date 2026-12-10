@@ -58,6 +58,8 @@ pub struct AudioStreamInfo {
     /// Index among the file's audio streams (0 = first audio stream).
     pub index: usize,
     pub codec: String,
+    /// Codec and profile as a person reads them ("AAC LC", "HE-AAC v2", "E-AC-3", "PCM 24-bit").
+    pub label: String,
     pub channels: u16,
     pub sample_rate: u32,
     pub layout: String,

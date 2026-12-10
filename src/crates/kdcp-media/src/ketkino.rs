@@ -163,6 +163,7 @@ impl KetkinoSource {
                 AudioStreamInfo {
                     index: n,
                     codec: s.codec.name(),
+                    label: ketkino_format::codec_label(s),
                     channels: a.channels,
                     sample_rate: a.sample_rate,
                     layout: layout_name(a.channels),
@@ -231,6 +232,32 @@ impl KetkinoSource {
         };
         let primed_video = prime(video.as_ref().map(|v| v.stream))?;
         let primed_audio = prime(audio)?;
+        // What the decoder puts out is the truth: an implicit HE-AAC stream signals half its
+        // rate (and HE-AAC v2 one channel) until its first frame is decoded.
+        let mut info = info;
+        if let (Some(n), Some(Frame::Audio(f))) = (select.audio, &primed_audio)
+            && let Some(a) = info.audio.get_mut(n)
+        {
+            let channels = f.layout.channels();
+            if f.sample_rate > 0 && f.sample_rate != a.sample_rate {
+                if f.sample_rate == 2 * a.sample_rate && a.codec == "aac" {
+                    a.label = if channels > a.channels {
+                        "HE-AAC v2"
+                    } else {
+                        "HE-AAC"
+                    }
+                    .into();
+                }
+                a.sample_rate = f.sample_rate;
+            }
+            if channels > 0 && channels != a.channels {
+                a.channels = channels;
+                a.channel_mask = a
+                    .channel_mask
+                    .filter(|m| m.count_ones() == u32::from(channels));
+                a.layout = layout_name(channels);
+            }
+        }
         Ok(KetkinoSource {
             info,
             reader,
