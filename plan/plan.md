@@ -2,7 +2,7 @@
 
 > **Read this whole file before you write any code.** It is the source of truth for the project.
 > It is written so that any agent (human or Claude) can pick up the work cold. The original
-> brief is in [plan/indea.md](plan/indea.md) (kept locally, not in git). When this plan and the brief disagree, this plan wins, unless
+> brief is in [indea.md](indea.md) (kept locally, not in git). When this plan and the brief disagree, this plan wins, unless
 > the user says otherwise.
 
 KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Package (DCP)**
@@ -18,8 +18,9 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
-   `plan.md`, `GPUa.md`, `README.md` and `image/` (the original brand files) stay at the repo root;
-   the brief and Ketkino's plan are in `plan/` (`plan/indea.md`, `plan/ketkino.md`, gitignored).
+   `README.md` and `image/` (the original brand files) stay at the repo root. The plans live in
+   `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
+   `ketkino.md` (Ketkino's plan).
 2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
    inputs). New work comes from Phase 12 (current focus, ordered), then Phase 9 or Phase 10 in
    §8; Phase 10 is not ordered, so agree the next item with the user.
@@ -2060,3 +2061,5 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   `ketkino.md` moved to `plan/` and are no longer tracked (gitignored; the earlier versions stay
   in git history). References in this file now point to `plan/`. Code comments still cite
   "ketkino.md §n" by name.
+- 2026-12-10 — **`plan.md` and `GPUa.md` moved to `plan/`** (still tracked), next to the
+  gitignored `indea.md` and `ketkino.md`. The README links point there.

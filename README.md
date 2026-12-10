@@ -18,9 +18,10 @@ encodes JPEG2000 with its own encoder, and writes SMPTE (Bv2.1) and Interop DCPs
 is checked against three independent verifiers: ClairMeta, libdcp's `dcpverify` and KDCP's own.
 
 **Version 1.0.0** (declared 2026-10-13), with the bit-rate work of October and the sound-input
-work of December 2026 on top. The design and full roadmap are in [plan.md](plan.md); the
-JPEG2000 encoder's working log is in [GPUa.md](GPUa.md). The original brief and Ketkino's own plan
-are kept locally in `plan/` (`indea.md`, `ketkino.md`) and are not in the repository.
+work of December 2026 on top. The design and full roadmap are in [plan/plan.md](plan/plan.md); the
+JPEG2000 encoder's working log is in [plan/GPUa.md](plan/GPUa.md). The original brief and
+Ketkino's own plan are kept locally in `plan/` (`indea.md`, `ketkino.md`) and are not in the
+repository.
 
 ![The Editor: a Tears of Steel clip fitted into a 2K Scope DCP, with the fit readouts, the timeline and live hints](src/docs/screenshots/editor.png)
 
@@ -437,7 +438,7 @@ OpenJPEG in the same session):
 > **Note: these are older runs, from 16–17 October 2026.** They used KDCP 1.0 with the Phase 8
 > rate control, before encoder round 3 (December), which made real makes another 10–11%
 > faster. easyDCP is not installed on this machine now, so they were not re-run; the numbers
-> come from the progress log in [plan.md](plan.md) §14. easyDCP ran as the demo, CPU encoder,
+> come from the progress log in [plan/plan.md](plan/plan.md) §14. easyDCP ran as the demo, CPU encoder,
 > 8 cores, force re-encode, SMPTE 24 fps. Every output is a full make, from source file to a
 > verified DCP.
 
@@ -563,7 +564,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 
 ## Pending features
 
-The plan is in [plan.md](plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
+The plan is in [plan/plan.md](plan/plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
 focus). All of these write a new DCP:
 - Decrypt with a KDM; encrypt or re-key with new keys and a DKDM.
 - Trim the start or end; split and join reels (frames copied, no decoding).
@@ -632,7 +633,7 @@ Everything is under `src/` except Ketkino, the plans and the brand originals.
 - `src/assets/`: brand files, fonts and icons (the originals are in `image/`).
 - `src/xtask/`: developer tasks (`ci`, `package`, `icons`).
 - `src/docs/screenshots/`: the images in this file.
-- `plan.md` (the KDCP plan and progress log) and `GPUa.md` (the encoder's working log).
+- `plan/`: `plan.md` (the KDCP plan and progress log) and `GPUa.md` (the encoder's working log).
 
 ## Licence
 
