@@ -50,6 +50,17 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
         if let Some(ex) = &c.examined
             && let Some(a) = ex.audio.get(c.audio.stream)
             && c.has_audio()
+        {
+            // Dialnorm is shown on the Audio tab only; it isn't a surprise.
+            if a.dual_mono {
+                out.push((Level::Warning, format!("{name}: {}.", a.notes()[0])));
+            } else if a.matrix_surround {
+                out.push((Level::Info, format!("{name}: {}.", a.notes()[0])));
+            }
+        }
+        if let Some(ex) = &c.examined
+            && let Some(a) = ex.audio.get(c.audio.stream)
+            && c.has_audio()
             && a.channels as usize > film.audio.channels as usize
         {
             out.push((

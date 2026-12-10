@@ -65,6 +65,19 @@ pub struct AudioStreamInfo {
     pub channel_mask: Option<u32>,
     /// A BWF file's time reference (its start as a time of day), in seconds.
     pub time_reference_seconds: Option<f64>,
+    /// AC-3/E-AC-3 stream metadata, when the stream is one.
+    pub ac3: Option<Ac3Details>,
+}
+
+/// What an AC-3/E-AC-3 stream says about itself. Nothing here is applied to the sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ac3Details {
+    /// Dialogue level in dBFS (−1 … −31).
+    pub dialnorm_db: i8,
+    /// Two-channel Lt/Rt (matrix-encoded surround).
+    pub matrix_surround: bool,
+    /// Two independent mono programs (1+1), not stereo.
+    pub dual_mono: bool,
 }
 
 /// One decoded picture: full-range R'G'B' 16-bit, with its presentation time.

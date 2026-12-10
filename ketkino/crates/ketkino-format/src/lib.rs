@@ -2,6 +2,7 @@
 //!
 //! [`open`] sniffs the bytes (never the extension) and returns a [`Demuxer`].
 
+mod ac3info;
 mod aiff;
 mod annexb;
 mod bitstream;
@@ -19,6 +20,7 @@ mod probe;
 mod rawaudio;
 mod wav;
 
+pub use ac3info::{ac3_info, ac3_mask};
 pub use image::{open_sequence, sequence_files};
 pub use mux::{ImageSequenceMuxer, MkvMuxer, Mp4Muxer, MuxOptions, Muxer, MxfMuxer, StreamParams, WavMuxer, container_for_extension, create as create_muxer};
 pub use ogg::xiph_lace;
@@ -64,6 +66,27 @@ pub struct AudioInfo {
     /// doesn't say; then only the count is known.
     #[serde(default)]
     pub channel_mask: Option<u32>,
+    /// AC-3 / E-AC-3: what the first sync frame says (dialogue level, Lt/Rt, dual mono), when the
+    /// demuxer could read it at open (raw files, MP4/MOV).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ac3: Option<Ac3Info>,
+}
+
+/// An AC-3 / E-AC-3 stream's description of itself (ETSI TS 102 366 bit stream information).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Ac3Info {
+    /// Dialogue level in dB below full scale (`dialnorm`; 0 counts as -31). Playback systems
+    /// normalise to -31; a cinema mix is usually -27 or -31. Not applied by the decoder.
+    pub dialnorm_db: i8,
+    /// Stereo marked as matrix-encoded surround (Lt/Rt, `dsurmod` 2). AC-3 only.
+    pub matrix_surround: bool,
+    /// Two independent mono programs (1+1, `acmod` 0): channel 1 and channel 2 are not L and R.
+    pub dual_mono: bool,
+    /// E-AC-3 (`bsid` 11–16).
+    pub enhanced: bool,
+    /// Audio coding mode (0 1+1, 1 C, 2 L R, 3 L C R, 4 L R S, 5 L C R S, 6 L R Ls Rs, 7 L C R Ls Rs).
+    pub acmod: u8,
+    pub lfeon: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -152,6 +175,7 @@ fn open_unguarded(source: Arc<dyn ByteSource>) -> Result<Box<dyn Demuxer>> {
         ContainerKind::MpegTs | ContainerKind::MpegPs => Ok(Box::new(mpegts::MpegTsDemuxer::open(source)?)),
         ContainerKind::Mxf => Ok(Box::new(mxf::MxfDemuxer::open(source)?)),
         ContainerKind::Mp3 => Ok(Box::new(mp3::Mp3Demuxer::open(source)?)),
+        ContainerKind::Ac3 => Ok(Box::new(rawaudio::RawAudioDemuxer::open_ac3(source)?)),
         ContainerKind::Caf => Ok(Box::new(caf::CafDemuxer::open(source)?)),
         ContainerKind::Adts => Ok(Box::new(rawaudio::RawAudioDemuxer::open_adts(source)?)),
         ContainerKind::Flac => Ok(Box::new(flac::FlacDemuxer::open(source)?)),

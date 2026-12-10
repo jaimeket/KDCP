@@ -43,7 +43,10 @@ impl Mp4Demuxer {
     pub fn open(src: Arc<dyn ByteSource>) -> Result<Self> {
         let mut file = iso::open(Src(src.clone())).map_err(map_err)?;
         apply_itunsmpb(&mut file);
-        let streams = file.tracks.iter().enumerate().map(|(i, t)| stream_info(i, t, file.timescale)).collect::<Vec<_>>();
+        let mut streams = file.tracks.iter().enumerate().map(|(i, t)| stream_info(i, t, file.timescale)).collect::<Vec<_>>();
+        for (s, t) in streams.iter_mut().zip(&file.tracks) {
+            ac3_details(src.as_ref(), s, t);
+        }
         let movie_tb = Rational::new(1, file.timescale as i64);
         let info = MediaInfo {
             container: if file.is_quicktime { ContainerKind::Mov } else { ContainerKind::Mp4 },
@@ -181,6 +184,29 @@ fn stream_info(index: usize, t: &iso::Track, movie_timescale: u32) -> StreamInfo
         video,
         audio,
         start_timecode,
+    }
+}
+
+/// AC-3 / E-AC-3: what the first sync frame says (dialogue level, Lt/Rt, dual mono) and the
+/// speaker layout, read from the track's first sample. E-AC-3 samples hold a whole program, so
+/// 7.1 (dependent substreams) counts all eight channels.
+fn ac3_details(src: &dyn ByteSource, s: &mut StreamInfo, t: &iso::Track) {
+    if !matches!(s.codec, CodecId::Ac3 | CodecId::Eac3) {
+        return;
+    }
+    let (Some(first), Some(a)) = (t.samples.first(), s.audio.as_mut()) else { return };
+    let mut data = vec![0u8; first.size.min(1 << 16) as usize];
+    if src.read_exact_at(first.offset, &mut data).is_err() {
+        return;
+    }
+    a.ac3 = crate::ac3_info(&data).map(|i| crate::Ac3Info { enhanced: s.codec == CodecId::Eac3, ..i });
+    if s.codec == CodecId::Eac3 {
+        if let Some((n, mask)) = crate::ac3info::program_layout(&data) {
+            a.channels = n;
+            a.channel_mask = mask;
+        }
+    } else {
+        a.channel_mask = a.ac3.and_then(|i| crate::ac3_mask(i.acmod, i.lfeon)).filter(|m| m.count_ones() == a.channels as u32);
     }
 }
 
@@ -371,7 +397,7 @@ fn audio_info(t: &iso::Track) -> Option<AudioInfo> {
         Some(_) => bits = None,
         None => {}
     }
-    Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits, channel_mask: None })
+    Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits, channel_mask: None, ac3: None })
 }
 
 fn colour_info(c: &iso::ColorInfo) -> ColourInfo {

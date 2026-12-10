@@ -80,12 +80,7 @@ const FILES: &[(&str, Routes, bool, Status)] = &[
     ("gen/aac_stereo.caf", R20, false, Works),
     ("gen/sync_51_heaac.m4a", R51, false, Works),
     ("gen/sync_51_alac.m4a", R51, false, Works),
-    (
-        "gen/sync_51.ac3",
-        R51,
-        false,
-        Gap("S6: no raw AC-3 demuxer"),
-    ),
+    ("gen/sync_51.ac3", R51, false, Works),
     (
         "gen/sync_51.ec3",
         R51,
@@ -553,5 +548,45 @@ fn wav_layout_and_bwf_time_reference_are_examined() {
         let film = film_with(&path).unwrap();
         let t = film.content[0].examined.as_ref().unwrap().audio[0].time_reference_seconds;
         assert_eq!(t, Some(36_000.0), "10:00:00");
+    }
+}
+
+// ---------------------------------------------------------------- S6: AC-3 layouts and metadata
+
+/// Every AC-3 `acmod` maps each decoded channel to its DCP speaker, and the stream's dialogue
+/// level and Lt/Rt flag reach the examined content.
+#[test]
+fn ac3_layouts_map_to_their_speakers() {
+    // DCP channels: 0 L, 1 R, 2 C, 3 LFE, 4 Ls, 5 Rs.
+    for (name, routes, dialnorm, ltrt) in [
+        ("gen/ac3_mono.ac3", &[2][..], -31, false),
+        ("gen/ac3_ltrt_dialnorm27.ac3", &[0, 1][..], -27, true),
+        ("gen/ac3_21.ac3", &[0, 1, 3][..], -31, false),
+        ("gen/ac3_30.ac3", &[0, 1, 2][..], -31, false),
+        ("gen/ac3_quad.ac3", &[0, 1, 4, 5][..], -31, false),
+        ("gen/ac3_51.ac3", &[0, 1, 2, 3, 4, 5][..], -31, false),
+        ("gen/ac3_51.mp4", &[0, 1, 2, 3, 4, 5][..], -31, false),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("skip {name}: not in the corpus");
+            continue;
+        }
+        let film = film_with(&path).unwrap();
+        let c = &film.content[0];
+        let a = &c.examined.as_ref().unwrap().audio[0];
+        assert_eq!(
+            (a.dialnorm_db, a.matrix_surround, a.dual_mono),
+            (Some(dialnorm), ltrt, false),
+            "{name}"
+        );
+        let m = &c.audio.mapping;
+        assert_eq!(m.inputs(), routes.len(), "{name}");
+        for (input, &out) in routes.iter().enumerate() {
+            let used: Vec<usize> = (0..m.outputs())
+                .filter(|&o| m.get(input, o) != 0.0)
+                .collect();
+            assert_eq!(used, vec![out], "{name}: input {input}");
+        }
     }
 }

@@ -416,6 +416,17 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_channels: u16) {
             .color(t.text_faint),
         );
     }
+    for note in s.notes() {
+        let mut first = note.chars();
+        let note = first
+            .next()
+            .map_or_else(String::new, |c| c.to_uppercase().chain(first).collect());
+        ui.label(RichText::new(note).small().color(if s.dual_mono {
+            t.warning
+        } else {
+            t.text_faint
+        }));
+    }
     if let Some(p) = &s.problem {
         ui.label(
             RichText::new(format!("Can't be decoded: {p}"))

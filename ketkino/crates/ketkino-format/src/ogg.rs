@@ -146,7 +146,7 @@ fn stream_info(index: usize, s: &ogg::Stream) -> Option<(StreamInfo, Vec<i64>)> 
             extradata,
             language: None,
             video: None,
-            audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits, channel_mask: None }),
+            audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: bits, channel_mask: None, ac3: None }),
             start_timecode: None,
         },
         starts,

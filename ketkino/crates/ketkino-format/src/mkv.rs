@@ -134,6 +134,7 @@ fn stream_info(index: usize, t: &mkv::Track, tb: Rational) -> StreamInfo {
         channels: a.channels as u16,
         bits_per_sample: a.bit_depth.map(|b| b as u16),
         channel_mask: None,
+        ac3: None,
     });
     StreamInfo {
         index,

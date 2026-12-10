@@ -125,7 +125,7 @@ impl WavDemuxer {
                 extradata: Vec::new(),
                 language: None,
                 video: None,
-                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits), channel_mask }),
+                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits), channel_mask, ac3: None }),
                 start_timecode: None,
             }],
             metadata,

@@ -6,7 +6,7 @@
 
 use ketkino_codec::{Frame, HwPolicy};
 use ketkino_core::{FileSource, SampleFormat, StreamKind};
-use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio, require_tool, snr_f32le};
+use ketkino_testkit::{Tool, corpus_dir, ffmpeg_rawaudio_with, require_tool, snr_f32le};
 use std::sync::Arc;
 
 /// The bar for lossy formats against ffmpeg's decoder (plan.md Phase 11, S0).
@@ -19,6 +19,10 @@ enum Bar {
     /// SNR against ffmpeg; `edge` sample frames at each end are left out (decoders differ there,
     /// for example MP3's bit reservoir at the start).
     Lossy { edge: usize },
+    /// For quiet real-world AC-3 / E-AC-3 mixes: decoders fill zero-bit mantissas with their own
+    /// random dither, which swamps a signal-relative SNR when the mix is far below full scale. The
+    /// difference must be at least `db` below a full-scale sine instead.
+    Dithered { db: f64 },
 }
 
 /// Where a file stands today.
@@ -77,15 +81,15 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/alac_51.caf", Bar::Exact, Works),
     ("gen/aac_stereo.caf", Bar::Lossy { edge: 0 }, Works),
     // AC-3 (S6)
-    ("gen/ac3_mono.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/ac3_ltrt_dialnorm27.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/ac3_30.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/ac3_21.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/ac3_quad.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/ac3_51.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("gen/ac3_mono.ac3", Bar::Lossy { edge: 0 }, Works),
+    ("gen/ac3_ltrt_dialnorm27.ac3", Bar::Lossy { edge: 0 }, Works),
+    ("gen/ac3_30.ac3", Bar::Lossy { edge: 0 }, Works),
+    ("gen/ac3_21.ac3", Bar::Lossy { edge: 0 }, Works),
+    ("gen/ac3_quad.ac3", Bar::Lossy { edge: 0 }, Works),
+    ("gen/ac3_51.ac3", Bar::Lossy { edge: 0 }, Works),
     ("gen/ac3_51.mp4", Bar::Lossy { edge: 0 }, Works),
-    ("fate/ac3/monsters_inc_5.1_448.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
-    ("gen/sync_51.ac3", Bar::Lossy { edge: 0 }, Gap("S6: no demuxer for a raw AC-3 file")),
+    ("fate/ac3/monsters_inc_5.1_448.ac3", Bar::Dithered { db: 60.0 }, Works),
+    ("gen/sync_51.ac3", Bar::Lossy { edge: 0 }, Works),
     // E-AC-3 (S7)
     ("fate/eac3/the_great_wall_7.1.eac3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
     ("fate/eac3/coupling_aht.ec3", Bar::Lossy { edge: 0 }, Gap("S7: no demuxer for a raw E-AC-3 file")),
@@ -142,10 +146,13 @@ fn check(name: &str, bar: Bar) -> Result<String, String> {
         return Err("no audio decoded".into());
     }
     // Lossless: compare in our output format, so "exact" means exact. Lossy decoders give f32.
-    if matches!(bar, Bar::Lossy { .. }) && format != SampleFormat::F32 {
+    if matches!(bar, Bar::Lossy { .. } | Bar::Dithered { .. }) && format != SampleFormat::F32 {
         return Err(format!("a lossy decoder gave {format:?}, not f32"));
     }
-    let theirs = ffmpeg_rawaudio(&corpus_dir().join(name), ffmpeg_name(format))?;
+    // AC-3 / E-AC-3: ours applies no dynamic range compression (cinema), so neither may ffmpeg.
+    let opts: &[&str] =
+        if [".ac3", ".ec3", ".eac3"].iter().any(|e| name.ends_with(e)) || name.contains("ac3_") || name.contains("eac3_") { &["-drc_scale", "0"] } else { &[] };
+    let theirs = ffmpeg_rawaudio_with(&corpus_dir().join(name), opts, 0, ffmpeg_name(format))?;
     let frame = channels * format.bytes();
     let (n_ours, n_theirs) = (ours.len() / frame, theirs.len() / frame);
     if theirs.len() % frame != 0 {
@@ -173,6 +180,25 @@ fn check(name: &str, bar: Bar) -> Result<String, String> {
                 return Err(format!("SNR {db:.1} dB < {LOSSY_DB} ({lens})"));
             }
             Ok(format!("SNR {db:.1} dB ({lens})"))
+        }
+        Bar::Dithered { db: bar } => {
+            if n_ours.abs_diff(n_theirs) > 2048 {
+                return Err(format!("length differs ({lens})"));
+            }
+            let n = n_ours.min(n_theirs) * frame;
+            let mse = ours[..n]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(theirs[..n].as_chunks::<4>().0)
+                .map(|(a, b)| (f32::from_le_bytes(*a) as f64 - f32::from_le_bytes(*b) as f64).powi(2))
+                .sum::<f64>()
+                / (n / 4) as f64;
+            let db = 10.0 * (0.5 / mse.max(1e-30)).log10();
+            if db < bar {
+                return Err(format!("difference {db:.1} dB below full scale < {bar} ({lens})"));
+            }
+            Ok(format!("difference {db:.1} dB below full scale ({lens})"))
         }
     }
 }
@@ -527,4 +553,36 @@ fn aac_two_hours_no_drift() {
         .collect();
     eprintln!("beep lags against where they were put, every 10 min over 2 h: {offsets:.2?} samples");
     assert!(offsets.iter().all(|&o| (o - offsets[0]).abs() <= 1.0 && o.abs() <= 48.0), "drift: {offsets:?}");
+}
+
+/// S6: AC-3 streams say what they are: the speaker layout of every `acmod` (as FFmpeg names it),
+/// the dialogue level and Lt/Rt matrix surround, in raw files and in MP4.
+#[test]
+fn ac3_streams_describe_themselves() {
+    for (name, channels, mask, dialnorm, ltrt) in [
+        ("gen/ac3_mono.ac3", 1, 0x4, -31, false),
+        ("gen/ac3_ltrt_dialnorm27.ac3", 2, 0x3, -27, true),
+        ("gen/ac3_21.ac3", 3, 0xb, -31, false),
+        ("gen/ac3_30.ac3", 3, 0x7, -31, false),
+        ("gen/ac3_quad.ac3", 4, 0x603, -31, false),
+        ("gen/ac3_51.ac3", 6, 0x60f, -31, false),
+        ("gen/ac3_51.mp4", 6, 0x60f, -31, false),
+        ("gen/eac3_51_384k.ec3", 6, 0x60f, -31, false),
+        ("fate/eac3/the_great_wall_7.1.eac3", 8, 0x63f, -31, false),
+        ("gen/eac3_71.mp4", 8, 0x63f, -31, false),
+    ] {
+        let path = corpus_dir().join(name);
+        if !path.exists() {
+            eprintln!("skip {name}: not in the corpus");
+            continue;
+        }
+        let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+        let a = demux.info().streams[0].audio.clone().unwrap();
+        let info = a.ac3.unwrap_or_else(|| panic!("{name}: no AC-3 info"));
+        eprintln!("{name}: {} ch, mask {:?}, {info:?}", a.channels, a.channel_mask.map(|m| format!("{m:#x}")));
+        assert_eq!((a.channels, a.channel_mask), (channels, Some(mask)), "{name}");
+        if !info.enhanced {
+            assert_eq!((info.dialnorm_db, info.matrix_surround, info.dual_mono), (dialnorm, ltrt, false), "{name}");
+        }
+    }
 }

@@ -16,7 +16,7 @@ pub mod set;
 
 use std::path::{Path, PathBuf};
 
-use kdcp_audio::ChannelMap;
+use kdcp_audio::{ChannelMap, DcpChannel};
 use kdcp_core::{FrameRate, Rational, Uuid};
 use kdcp_dcp::Standard;
 use kdcp_dcp::cpl::ContentKind;
@@ -483,8 +483,20 @@ impl Content {
             && (self.audio.mapping.inputs() != a.channels as usize
                 || self.audio.mapping.outputs() != dcp_channels as usize)
         {
-            self.audio.mapping =
-                ChannelMap::for_layout(a.channels as usize, a.channel_mask, dcp_channels as usize);
+            self.audio.mapping = if a.dual_mono {
+                // Two programs, not two speakers: the first goes to C, like mono.
+                let mut map = ChannelMap::silent(a.channels as usize, dcp_channels as usize);
+                if DcpChannel::Centre.index() < dcp_channels as usize {
+                    map.set(0, DcpChannel::Centre.index(), 1.0);
+                } else {
+                    for o in 0..dcp_channels as usize {
+                        map.set(0, o, 1.0);
+                    }
+                }
+                map
+            } else {
+                ChannelMap::for_layout(a.channels as usize, a.channel_mask, dcp_channels as usize)
+            };
         }
         self.examined = Some(examined);
     }
@@ -590,6 +602,37 @@ pub struct ExaminedAudio {
     /// A BWF file's start as a time of day (seconds since midnight). Shown, not applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_reference_seconds: Option<f64>,
+    /// An AC-3/E-AC-3 stream's dialogue level (dBFS). Shown, not applied: use the gain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialnorm_db: Option<i8>,
+    /// Two channels carrying matrix-encoded surround (Lt/Rt); mapped as L/R.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub matrix_surround: bool,
+    /// Two independent mono programs (AC-3 1+1); only the first is mapped, to C.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dual_mono: bool,
+}
+
+impl ExaminedAudio {
+    /// Notes for the user about how this stream is used: things a file says that we show but
+    /// don't apply, or apply in a way that may surprise.
+    pub fn notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.dual_mono {
+            out.push(
+                "two mono programs (1+1), not stereo: the first is mapped to C; map the \
+                 second yourself if it is wanted"
+                    .to_string(),
+            );
+        }
+        if self.matrix_surround {
+            out.push("matrix-encoded surround (Lt/Rt), mapped as L/R".to_string());
+        }
+        if let Some(d) = self.dialnorm_db {
+            out.push(format!("dialnorm {d} dB (not applied; use the gain)"));
+        }
+        out
+    }
 }
 
 /// The content's Video tab.
@@ -1064,5 +1107,65 @@ mod template_tests {
         );
         assert_eq!(safe_name("../x"), "___x");
         assert_eq!(safe_name("   "), "film");
+    }
+}
+
+#[cfg(test)]
+mod dual_mono_tests {
+    use super::*;
+
+    fn dual_mono() -> Examined {
+        Examined {
+            audio: vec![ExaminedAudio {
+                channels: 2,
+                sample_rate: 48_000,
+                layout: "stereo".into(),
+                lufs: None,
+                peak_dbfs: None,
+                problem: None,
+                channel_mask: None,
+                time_reference_seconds: None,
+                dialnorm_db: Some(-27),
+                matrix_surround: false,
+                dual_mono: true,
+            }],
+            ..Examined::default()
+        }
+    }
+
+    /// AC-3 1+1 is two programs, not stereo: the first goes to C, the second nowhere.
+    #[test]
+    fn dual_mono_maps_the_first_program_to_centre() {
+        let mut c = Content::new("x.ac3");
+        c.set_examined(dual_mono(), 6);
+        let m = &c.audio.mapping;
+        for o in 0..6 {
+            assert_eq!(m.get(0, o), if o == 2 { 1.0 } else { 0.0 });
+            assert_eq!(m.get(1, o), 0.0);
+        }
+        let notes = c.examined.as_ref().unwrap().audio[0].notes();
+        assert!(notes[0].contains("two mono programs"), "{notes:?}");
+        assert!(notes[1].contains("-27 dB"), "{notes:?}");
+        // A stereo DCP has no C: the first program goes to both sides.
+        let mut c = Content::new("x.ac3");
+        c.set_examined(dual_mono(), 2);
+        assert_eq!(
+            (c.audio.mapping.get(0, 0), c.audio.mapping.get(0, 1)),
+            (1.0, 1.0)
+        );
+    }
+
+    /// Projects saved before these fields existed still load, and plain streams don't grow them.
+    #[test]
+    fn ac3_fields_are_optional_in_json() {
+        let mut a = dual_mono().audio.remove(0);
+        a.dialnorm_db = None;
+        a.dual_mono = false;
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(
+            !json.contains("dialnorm") && !json.contains("dual_mono"),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<ExaminedAudio>(&json).unwrap(), a);
     }
 }

@@ -117,9 +117,16 @@ pub fn ffmpeg_rawaudio(file: &Path, sample_fmt: &str) -> Result<Vec<u8>, String>
 
 /// Like [`ffmpeg_rawaudio`] for the `n`th audio stream.
 pub fn ffmpeg_rawaudio_nth(file: &Path, n: usize, sample_fmt: &str) -> Result<Vec<u8>, String> {
+    ffmpeg_rawaudio_with(file, &[], n, sample_fmt)
+}
+
+/// Like [`ffmpeg_rawaudio_nth`], with decoder options before the input (`-drc_scale 0`).
+pub fn ffmpeg_rawaudio_with(file: &Path, input_opts: &[&str], n: usize, sample_fmt: &str) -> Result<Vec<u8>, String> {
     let ffmpeg = Tool::Ffmpeg.find().ok_or("ffmpeg not found")?;
     let out = Command::new(ffmpeg)
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error"])
+        .args(input_opts)
+        .arg("-i")
         .arg(file)
         .args(["-map", &format!("0:a:{n}"), "-vn", "-f", sample_fmt, "-acodec", &format!("pcm_{sample_fmt}"), "-"])
         .output()

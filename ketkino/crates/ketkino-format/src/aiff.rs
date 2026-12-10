@@ -90,7 +90,7 @@ impl AiffDemuxer {
                 extradata: Vec::new(),
                 language: None,
                 video: None,
-                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits), channel_mask: None }),
+                audio: Some(AudioInfo { sample_rate: rate, channels, bits_per_sample: Some(bits), channel_mask: None, ac3: None }),
                 start_timecode: None,
             }],
             metadata: Vec::new(),

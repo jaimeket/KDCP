@@ -217,6 +217,7 @@ fn stream_info(index: usize, t: &mxf::EssenceTrack) -> Option<StreamInfo> {
                 channels: s.channels as u16,
                 bits_per_sample: Some(s.bits as u16),
                 channel_mask: None,
+                ac3: None,
             }),
             start_timecode: None,
         });

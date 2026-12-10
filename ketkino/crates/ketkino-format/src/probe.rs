@@ -18,6 +18,8 @@ pub enum ContainerKind {
     Adts,
     /// Core Audio Format.
     Caf,
+    /// Raw AC-3 or E-AC-3.
+    Ac3,
     /// H.264 or HEVC Annex B elementary stream.
     AnnexB,
     /// A still image (or a numbered sequence of them).
@@ -45,6 +47,7 @@ impl ContainerKind {
             ContainerKind::Mp3 => "mp3",
             ContainerKind::Adts => "adts",
             ContainerKind::Caf => "caf",
+            ContainerKind::Ac3 => "ac3",
             ContainerKind::AnnexB => "annexb",
             ContainerKind::Png => "png",
             ContainerKind::Jpeg => "jpeg",
@@ -124,6 +127,13 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
     }
     if h.starts_with(&[0, 0, 0, 1]) || h.starts_with(&[0, 0, 1]) {
         return AnnexB;
+    }
+    // An AC-3 / E-AC-3 sync frame followed by another one.
+    if let Some(a) = crate::ac3info::sync_frame(h) {
+        let mut next = [0u8; 8];
+        if source.read_at(a.raw.len as u64, &mut next).unwrap_or(0) == 8 && crate::ac3info::sync_frame(&next).is_some() {
+            return Ac3;
+        }
     }
     // An ADTS header (12 sync bits, layer 0) followed by another one.
     if let Some(a) = crate::rawaudio::adts_header(h)

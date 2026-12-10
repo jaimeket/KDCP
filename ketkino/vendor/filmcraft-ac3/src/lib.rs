@@ -622,6 +622,9 @@ pub struct Decoder {
     delay: [[f32; 256]; 6],
     dither: u32,
     seed: u32,
+    /// How much of the stream's dynamic range control (`dynrng`) to apply: 0 none (the
+    /// default), 1 all of it.
+    drc_scale: f32,
 }
 
 impl Default for Decoder {
@@ -639,7 +642,14 @@ pub struct Decoded {
 
 impl Decoder {
     pub fn new() -> Decoder {
-        Decoder { delay: [[0.0; 256]; 6], dither: 0, seed: 0x1234_5678 }
+        Decoder { delay: [[0.0; 256]; 6], dither: 0, seed: 0x1234_5678, drc_scale: 0.0 }
+    }
+
+    /// Applies this fraction of the stream's dynamic range compression (`dynrng`): 0 (the
+    /// default) leaves the mix as it was mastered, as a cinema or a mastering chain wants; 1
+    /// applies all of it, as a TV at night would. The gain is raised to this power.
+    pub fn set_drc_scale(&mut self, scale: f32) {
+        self.drc_scale = scale.clamp(0.0, 1.0);
     }
 
     /// Seed the dither generator (dither is decoder-specific noise; tests compare two seeds).
@@ -744,7 +754,7 @@ impl Decoder {
         }
         for k in 0..if acmod == 0 { 2 } else { 1 } {
             if r.bit() {
-                f.dynrng[k] = dynrng_gain(r.read(8));
+                f.dynrng[k] = dynrng_gain(r.read(8)).powf(self.drc_scale);
             } else if blk == 0 {
                 f.dynrng[k] = 1.0;
             }

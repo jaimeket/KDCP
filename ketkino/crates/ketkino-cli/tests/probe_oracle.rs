@@ -42,8 +42,11 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
     };
     // Stills carry no timing or colour tags: we assume 24 fps and sRGB, ffprobe 25 fps and nothing.
     let still = label.starts_with("images/");
-    // Raw elementary streams have no time base; we assume 1/25, ffmpeg uses 1/1200000.
-    let raw = matches!(theirs.get("time_base").and_then(Value::as_str), Some("1/1200000" | "1/14112000"));
+    // Raw elementary streams have no time base: for video we assume 1/25, ffmpeg uses 1/1200000;
+    // for raw audio (ADTS, AC-3) we count samples, ffmpeg uses 1/90000 or 1/28224000.
+    let their_tb = theirs.get("time_base").and_then(Value::as_str);
+    let audio = ours.get("codec_type").and_then(Value::as_str) == Some("audio");
+    let raw = matches!(their_tb, Some("1/1200000" | "1/14112000")) || (audio && matches!(their_tb, Some("1/90000" | "1/28224000")));
     for &k in EXACT {
         if (raw || still) && k == "time_base" {
             continue;

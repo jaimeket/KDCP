@@ -175,6 +175,11 @@ impl KetkinoSource {
                         .and_then(|(_, v)| v.parse::<u64>().ok())
                         .filter(|_| a.sample_rate > 0)
                         .map(|t| t as f64 / a.sample_rate as f64),
+                    ac3: a.ac3.map(|i| crate::Ac3Details {
+                        dialnorm_db: i.dialnorm_db,
+                        matrix_surround: i.matrix_surround,
+                        dual_mono: i.dual_mono,
+                    }),
                 }
             })
             .collect();

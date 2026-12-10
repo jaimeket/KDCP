@@ -1080,7 +1080,7 @@ Tasks, in order:
       **A CAF demuxer** (Logic, GarageBand and `afconvert` export CAF): big-endian and
       little-endian PCM, ALAC and AAC (priming and length from `pakt`), the speaker mask from
       `chan`. Corpus: `pcm24be_51.caf`, `alac_51.caf` and `aac_stereo.caf` made by `afconvert`.
-- [ ] **S6. AC-3 for cinema:** found in S0: **raw `.ac3` files can't be opened** (no demuxer; AC-3
+- [x] **S6. AC-3 for cinema:** found in S0: **raw `.ac3` files can't be opened** (no demuxer; AC-3
       in MP4/MKV/TS works). Add a raw AC-3/E-AC-3 demuxer (sync word 0x0B77, frame size from the
       header; for E-AC-3, group an independent substream with its dependent ones into one
       packet), shared with S7. Then: DRC off by default (a cinema mix must not be compressed). Show
@@ -1812,3 +1812,20 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   136.7 dB at 480000 samples (priming 2112 and remainder 192 from `pakt`). KDCP end to end:
   ALAC m4a/CAF and BE PCM CAF 159.5 dB, AAC CAF 122.8 dB, 0 offset, 480000 samples. fmt and
   clippy are clean; the Ketkino workspace and the KDCP testkit/media/pipeline tests pass.
+- 2026-12-10 — **Phase 11 S6: AC-3 for cinema.** New raw AC-3/E-AC-3 demuxer
+  (`ContainerKind::Ac3`, in `rawaudio.rs`): two chained sync frames to sniff; E-AC-3 dependent
+  substreams and substreams 1–7 join the independent frame's packet. 7.1 can be an AC-3 core
+  (bsid 6) plus E-AC-3 dependents, so both share one stream key. The new `ac3info.rs` reads
+  `acmod`/`lfeon`, dialnorm, `dsurmod` (Lt/Rt), 1+1 and the dependent `chanmap` into
+  `AudioInfo::ac3` and the speaker mask (FFmpeg's: quad 0x603, 5.1 0x60F, 7.1 0x63F), for raw
+  files and MP4. `filmcraft-ac3` gets `drc_scale`, 0 by default (DRC off). KDCP: `ExaminedAudio`
+  gains `dialnorm_db`, `matrix_surround`, `dual_mono` (optional in JSON) and `notes()`, shown by
+  `kdcp add`, the hints and the Audio tab ("dialnorm −27 dB (not applied; use the gain)", "Lt/Rt
+  … mapped as L/R"). 1+1 maps the first program to C, with a warning. Every `acmod` file maps to
+  its speakers (new test). Gotchas: decoders fill zero-bit mantissas with their own random
+  noise, so a quiet real mix (monsters_inc, −63.5 dB) can't match ffmpeg below the dither. It is
+  judged against full scale (`Bar::Dithered`), and ffmpeg is run with `-drc_scale 0`.
+  AudioToolbox's AC-3 decoder is 32 samples later than ffmpeg's and ours (`KETKINO_AC3=apple`
+  to compare). Results: AC-3 75–85 dB against ffmpeg; KDCP end to end `sync_51.ac3` 75.0 dB, 0
+  offset, 480000 samples. No 1+1 file in the corpus (ffmpeg can't make one): covered by a unit
+  test. fmt and clippy are clean; both workspaces' tests pass.

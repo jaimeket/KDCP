@@ -1,4 +1,5 @@
-//! Raw audio elementary streams: ADTS AAC (`.aac`, ISO/IEC 13818-7 §6.2 / 14496-3 §1.A.2). Frames
+//! Raw audio elementary streams: ADTS AAC (`.aac`, ISO/IEC 13818-7 §6.2 / 14496-3 §1.A.2) and
+//! AC-3 / E-AC-3 (`.ac3`, `.ec3`, ETSI TS 102 366). Frames
 //! are found by chaining valid headers, as for MP3; each frame (header included) is one packet.
 
 use crate::{AudioInfo, ContainerKind, Demuxer, MediaInfo, SeekMode, StreamInfo};
@@ -51,10 +52,17 @@ pub struct RawAudioDemuxer {
 
 impl RawAudioDemuxer {
     pub fn open_adts(src: Arc<dyn ByteSource>) -> Result<Self> {
-        Self::open(src, ContainerKind::Adts, CodecId::Aac, adts_header)
+        Self::open(src, ContainerKind::Adts, |h| adts_header(h).map(|r| (r, false)))
     }
 
-    fn open(src: Arc<dyn ByteSource>, kind: ContainerKind, codec: CodecId, parse: fn(&[u8]) -> Option<RawHeader>) -> Result<Self> {
+    /// Raw AC-3 or E-AC-3 (`.ac3`, `.ec3`, `.eac3`): each packet is a whole program, an
+    /// independent substream with its dependent substreams (so 7.1 decodes as one block).
+    pub fn open_ac3(src: Arc<dyn ByteSource>) -> Result<Self> {
+        Self::open(src, ContainerKind::Ac3, |h| crate::ac3info::sync_frame(h).map(|f| (f.raw, f.continues)))
+    }
+
+    /// `parse` reads a frame header and says whether the frame continues the packet before it.
+    fn open(src: Arc<dyn ByteSource>, kind: ContainerKind, parse: fn(&[u8]) -> Option<(RawHeader, bool)>) -> Result<Self> {
         let len = src.len();
         let mut start = 0u64;
         let mut id3 = [0u8; 10];
@@ -64,19 +72,30 @@ impl RawAudioDemuxer {
         }
         let mut data = vec![0u8; len.saturating_sub(start).min(1 << 31) as usize];
         src.read_exact_at(start, &mut data)?;
-        let (mut frames, mut at, mut samples_done) = (Vec::new(), 0usize, 0u64);
+        let (mut frames, mut at, mut samples_done) = (Vec::<(u64, u32, u64)>::new(), 0usize, 0u64);
         let mut first: Option<RawHeader> = None;
         let mut last_end: Option<usize> = None;
         while at + 7 <= data.len() {
-            let Some(h) = parse(&data[at..]) else {
+            let Some((h, continues)) = parse(&data[at..]) else {
                 at += 1;
                 continue;
             };
             let end = at + h.len;
             // The next frame must start right after this one (or the file must end there).
-            let chained = end + 7 > data.len() || parse(&data[end..]).is_some_and(|n| n.key == h.key);
+            let chained = end + 7 > data.len() || parse(&data[end..]).is_some_and(|n: (RawHeader, bool)| n.0.key == h.key);
             if !chained || end > data.len() || first.is_some_and(|f| f.key != h.key) {
                 at += 1;
+                continue;
+            }
+            if continues {
+                // Part of the packet before it (an E-AC-3 dependent substream), when right after it.
+                if let Some(last) = frames.last_mut()
+                    && last_end == Some(at)
+                {
+                    last.1 += h.len as u32;
+                    last_end = Some(end);
+                }
+                at = end;
                 continue;
             }
             // Damaged bytes between two frames stand for the frames they destroyed.
@@ -92,6 +111,27 @@ impl RawAudioDemuxer {
             at = end;
         }
         let first = first.ok_or_else(|| Error::invalid(format!("no {} frames found", kind.name())))?;
+        let (mut channels, mut channel_mask, mut ac3, mut codec) = (first.channels, None, None, CodecId::Aac);
+        if kind == ContainerKind::Ac3 {
+            let (off, size, _) = frames[0];
+            let packet = &data[(off - start) as usize..(off - start) as usize + size as usize];
+            ac3 = crate::ac3info::ac3_info(packet);
+            // E-AC-3 when the program is, or when dependent substreams extend an AC-3 core (7.1).
+            let core = crate::ac3info::sync_frame(packet).map_or(0, |f| f.raw.len);
+            let enhanced = ac3.is_some_and(|a| a.enhanced) || packet.len() > core;
+            if let Some(a) = ac3.as_mut() {
+                a.enhanced = enhanced;
+            }
+            codec = if enhanced { CodecId::Eac3 } else { CodecId::Ac3 };
+            if enhanced {
+                if let Some((n, mask)) = crate::ac3info::program_layout(packet) {
+                    channels = n;
+                    channel_mask = mask;
+                }
+            } else {
+                channel_mask = ac3.and_then(|a| crate::ac3_mask(a.acmod, a.lfeon));
+            }
+        }
         let tb = Rational::new(1, first.sample_rate as i64);
         let duration = Some(Timestamp::new(samples_done as i64, tb));
         let info = MediaInfo {
@@ -108,7 +148,7 @@ impl RawAudioDemuxer {
                 extradata: Vec::new(),
                 language: None,
                 video: None,
-                audio: Some(AudioInfo { sample_rate: first.sample_rate, channels: first.channels, bits_per_sample: None, channel_mask: None }),
+                audio: Some(AudioInfo { sample_rate: first.sample_rate, channels, bits_per_sample: None, channel_mask, ac3 }),
                 start_timecode: None,
             }],
             metadata: Vec::new(),

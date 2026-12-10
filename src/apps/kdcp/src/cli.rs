@@ -51,6 +51,9 @@ pub fn add(project: &Path, media: &[PathBuf]) -> anyhow::Result<()> {
         let c = &film.content[n];
         println!("added {}", describe(c, &film));
         for (i, a) in c.examined.iter().flat_map(|e| e.audio.iter()).enumerate() {
+            for note in a.notes() {
+                println!("  note: audio stream {}: {note}", i + 1);
+            }
             if let Some(p) = &a.problem {
                 println!(
                     "  warning: audio stream {} can't be decoded: {p}{}",

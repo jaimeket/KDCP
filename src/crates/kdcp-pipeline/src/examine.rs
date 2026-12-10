@@ -171,6 +171,9 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
                 problem: None,
                 channel_mask: a.channel_mask,
                 time_reference_seconds: a.time_reference_seconds,
+                dialnorm_db: a.ac3.map(|i| i.dialnorm_db),
+                matrix_surround: a.ac3.is_some_and(|i| i.matrix_surround),
+                dual_mono: a.ac3.is_some_and(|i| i.dual_mono),
             })
             .collect(),
         j2k: false,

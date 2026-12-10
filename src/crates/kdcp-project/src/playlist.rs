@@ -318,6 +318,9 @@ mod tests {
                     problem: None,
                     channel_mask: None,
                     time_reference_seconds: None,
+                    dialnorm_db: None,
+                    matrix_surround: false,
+                    dual_mono: false,
                 }],
                 ..Examined::default()
             },

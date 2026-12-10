@@ -20,6 +20,8 @@ pub(crate) fn applies(stream: &StreamInfo) -> bool {
     match stream.codec {
         CodecId::Aac => !(cfg!(debug_assertions) && std::env::var("KETKINO_NATIVE_AUDIO").is_ok_and(|v| v.trim() == "0")),
         CodecId::Alac => true,
+        // Our AC-3 decoder is the default; AudioToolbox's is the cross-check (`KETKINO_AC3=apple`).
+        CodecId::Ac3 => std::env::var("KETKINO_AC3").is_ok_and(|v| v.trim() == "apple"),
         _ => false,
     }
 }
@@ -122,6 +124,7 @@ impl AtDecoder {
         let (rate, channels) = s.audio.as_ref().map_or((0, 0), |a| (a.sample_rate, a.channels as u32));
         let format = match s.codec {
             CodecId::Alac => AtFormat::Alac,
+            CodecId::Ac3 => AtFormat::Ac3,
             _ => AtFormat::Aac,
         };
         Ok(AtDecoder {
@@ -195,6 +198,7 @@ impl Decoder for AtDecoder {
     fn name(&self) -> &'static str {
         match self.format {
             AtFormat::Alac => "AudioToolbox ALAC",
+            AtFormat::Ac3 => "AudioToolbox AC-3",
             _ => "AudioToolbox AAC",
         }
     }
