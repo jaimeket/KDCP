@@ -902,7 +902,15 @@ fn parse_meta(p: &[u8], md: &mut Metadata) {
     let Some(ilst) = find(body, b"ilst") else { return };
     for item in boxes(ilst).map_while(|b| b.ok()) {
         let idx = item.kind.as_u32() as usize;
-        let key = if !keys.is_empty() && idx >= 1 && idx <= keys.len() { keys[idx - 1].clone() } else { item.kind.to_string_lossy() };
+        let mut key = if !keys.is_empty() && idx >= 1 && idx <= keys.len() { keys[idx - 1].clone() } else { item.kind.to_string_lossy() };
+        // iTunes freeform items (`----`): the key is the `name` box (a full box: 4 bytes of
+        // version and flags, then the text), as in `iTunSMPB`.
+        if item.kind == b"----"
+            && let Some(n) = find(item.payload, b"name")
+            && n.len() > 4
+        {
+            key = String::from_utf8_lossy(&n[4..]).into_owned();
+        }
         if let Some(d) = find(item.payload, b"data")
             && d.len() >= 8
         {

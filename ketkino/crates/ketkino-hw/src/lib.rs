@@ -4,6 +4,7 @@
 //! software.
 
 mod annexb;
+pub mod audio;
 #[cfg(unix)]
 mod interrupt;
 #[cfg(all(target_os = "macos", feature = "wgpu"))]

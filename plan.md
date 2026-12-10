@@ -1062,22 +1062,18 @@ Tasks, in order:
       holds back two packets instead of one so nanomp3 can do the same. Exact length, 129.7 dB
       against `mpg123`. MPEG-2/2.5 and mono already worked; a 22.05 kHz MP3 makes a correct
       48 kHz DCP (81.3 dB, 0 samples offset).
-- [ ] **S4. AAC through AudioToolbox.** Add a `ketkino-hw::audio` module (AudioConverter FFI;
-      `ketkino-hw` is the only crate allowed `unsafe`, and every block gets a `// SAFETY:` note).
-      Packets in with their `AudioStreamPacketDescription`, the ASC/`esds` as the magic cookie,
-      planar f32 out with the channel layout. The registry picks it first for `CodecId::Aac` on
-      macOS; `KETKINO_HW=0` does not fall back to our AAC code in release builds (an error
-      instead). It must handle LC, HE-AAC v1/v2 (the output rate is the SBR rate, for example 48
-      kHz from a 24 kHz core), 5.1/7.1 and PCE layouts, and the decoder delay (priming) for
-      gapless decoding from the MP4 edit list and `iTunSMPB`. Seeks pre-roll like MP3. The AAC
-      *encoder* in `kdcp-export` and `ketkino` moves to AudioToolbox the same way (LC, VBR
-      quality and bit rate, priming written into the edit list). Found in S0: **HE-AAC goes
-      wrong silently today**: our LC decoder plays the 24 kHz core (HE v2: mono), and the DCP's
-      sound is 962 samples early and 4000 too long with 3 dB SNR, with no error. **7.1 AAC fails**
-      ("no channels"). **Raw ADTS `.aac` files aren't demuxed.** Until AudioToolbox lands, S1
-      must refuse HE-AAC. Acceptance: the S0 SNR on
-      `afconvert` and ffmpeg-made files, a 2-hour no-drift test, and export files that play in
-      QuickTime with no click at the start.
+- [x] **S4. AAC through AudioToolbox** (done 2026-12-10, see §14). `ketkino-hw::audio` wraps
+      AudioConverter (the one `unsafe` crate, `// SAFETY:` on every block). AAC on macOS always
+      decodes there: it is the platform's decoder, not "hardware", so `KETKINO_HW=0` doesn't
+      apply. **Change from the plan:** there is no error when it can't open. Our AAC stays
+      reachable only in debug builds (`KETKINO_NATIVE_AUDIO=0`) and on other systems. LC, HE-AAC
+      v1/v2 at the SBR rate (explicit, backward-compatible and implicit signalling), 5.1/7.1 (the
+      converter's layout is reordered to the WAVE speaker order), ADTS (new raw demuxer). Gapless
+      from the edit list and from **`iTunSMPB`**, which Apple's own tools write instead of an
+      edit list. Seeks pre-roll two packets (HE-AAC's SBR needs the second). Damaged packets
+      that AudioToolbox silently skips are reported, so sync holds. Export AAC is encoded by
+      AudioToolbox (priming 2112 in the edit list; afconvert decodes it starting from 0, no
+      click). Not done: writing `iTunSMPB` (see §14).
 - [ ] **S5. ALAC through AudioToolbox** (the same module; the `alac` cookie is the magic cookie).
       Bit-exact against ffmpeg. Also a CAF demuxer if the corpus shows Logic/Pro Tools exports
       need it (decide in S0).
@@ -1788,3 +1784,20 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   0 samples offset. Probe oracle: free format, the cover JPEG and the cover stream are known
   differences with reasons. fmt, clippy clean; Ketkino format/codec/cli/xtask and KDCP testkit
   media/sound tests pass.
+- 2026-12-10 — **Phase 11 S4: AAC through AudioToolbox.** `ketkino-hw::audio`
+  (`AtAudioDecoder`, `AtAacEncoder`), `ketkino-codec::at_audio` (first for AAC on macOS),
+  `AacEncoder` on AudioToolbox, raw ADTS demuxer, MP4 audio seek pre-roll, HE-AAC probed at the
+  SBR rate, `iTunSMPB` read. Against ffmpeg: AAC-LC 74.3 (5.1) / 88.2 (44.1k) / 83.1 (sync 5.1)
+  dB, 7.1 74.8 dB (it used to fail), HE-AAC v1 127.5, v2 128.1, 5.1 127.5, sync 5.1 130.5,
+  ADTS 84.1, implicit HE ADTS 104.0, afconvert LC 136.7 / HE 129.5 dB, all at exact lengths.
+  After a seek: 80–106 dB against a straight decode. Two hours (encode → MP4 → decode): exact
+  length, 0 samples of lag at all 13 beeps. Encoder round trips (stereo alignment, 5.1
+  placement) pass with Apple's encoder. KDCP end to end: HE-AAC 85.3 dB, 0 offset;
+  afconvert LC 122.8 / HE 88.4 dB, 480000 samples. `sync_51_heaac.m4a` makes 484000 samples:
+  ffmpeg's `aac_at` muxing writes an edit list 5312 samples past the source, and ffmpeg decodes
+  the same. The S1 "undecodable" tests now use IMA ADPCM, since HE-AAC decodes. Found on the way:
+  AudioToolbox returns no audio, and no error, for some damaged packets, which shifted every
+  later timestamp; these are now concealed and counted. Not done: writing `iTunSMPB`. QuickTime,
+  AVFoundation and ffmpeg honour our edit list; Apple's AudioFile API takes only the priming from
+  it and keeps the last packet's padding. fmt and clippy are clean; the Ketkino workspace tests
+  and the KDCP testkit/media/pipeline/export/audio/project tests pass.

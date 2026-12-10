@@ -41,7 +41,8 @@ fn map_err(e: iso::Error) -> Error {
 
 impl Mp4Demuxer {
     pub fn open(src: Arc<dyn ByteSource>) -> Result<Self> {
-        let file = iso::open(Src(src.clone())).map_err(map_err)?;
+        let mut file = iso::open(Src(src.clone())).map_err(map_err)?;
+        apply_itunsmpb(&mut file);
         let streams = file.tracks.iter().enumerate().map(|(i, t)| stream_info(i, t, file.timescale)).collect::<Vec<_>>();
         let movie_tb = Rational::new(1, file.timescale as i64);
         let info = MediaInfo {
@@ -114,7 +115,7 @@ impl Demuxer for Mp4Demuxer {
         let tb = Rational::new(1, track.timescale.max(1) as i64);
         let target = t.rescale(tb);
         let hit = track.sample_at_presentation_time(target.value).unwrap_or(0);
-        let start = track.sync_sample_before(hit);
+        let start = track.sync_sample_before(hit).saturating_sub(pre_roll(track));
         let start_time = track.samples.get(start).map(|s| Timestamp::new(s.dts + track.edit_offset, tb));
         self.cursor[stream] = start;
         // Other tracks restart at the same moment, at their own random-access points.
@@ -125,9 +126,23 @@ impl Demuxer for Mp4Demuxer {
             }
             let otb = Rational::new(1, other.timescale.max(1) as i64);
             let k = other.sample_at_presentation_time(from.rescale(otb).value).unwrap_or(0);
-            self.cursor[i] = other.sync_sample_before(k);
+            self.cursor[i] = other.sync_sample_before(k).saturating_sub(pre_roll(other));
         }
         Ok(target)
+    }
+}
+
+/// Packets an audio decoder needs before the seek target to produce it correctly: transform codecs
+/// overlap each frame with the previous one (MP3 also borrows from earlier frames' bit
+/// reservoir, HE-AAC's SBR state takes a frame more, Opus asks for 80 ms). Their output is before the target and the caller drops it.
+fn pre_roll(t: &iso::Track) -> usize {
+    use iso::CodecConfig as C;
+    match t.codec() {
+        Some(C::Ac3 { .. } | C::Eac3 { .. }) => 1,
+        // HE-AAC's SBR needs a second frame to settle (measured: 20 dB after one, 96 after two).
+        Some(C::Aac(_) | C::Mp3) => 2,
+        Some(C::Opus(_)) => 4,
+        _ => 0,
     }
 }
 
@@ -166,6 +181,37 @@ fn stream_info(index: usize, t: &iso::Track, movie_timescale: u32) -> StreamInfo
         video,
         audio,
         start_timecode,
+    }
+}
+
+/// iTunes gapless info (`iTunSMPB`: " 00000000 PRIMING PADDING TOTAL ..." in hex), as Apple's
+/// encoders write it in place of an edit list: for an AAC track with no edit list, the priming
+/// is cut from the start (as an edit would) and the track lasts the original sample count.
+fn parse_itunsmpb(v: &str) -> Option<(u64, u64)> {
+    let f: Vec<u64> = v.split_whitespace().take(4).map(|x| u64::from_str_radix(x, 16)).collect::<std::result::Result<_, _>>().ok()?;
+    (f.len() == 4 && f[3] > 0).then(|| (f[1], f[3]))
+}
+
+fn apply_itunsmpb(file: &mut iso::Mp4File) {
+    let Some((priming, total)) = file.metadata.get("iTunSMPB").and_then(parse_itunsmpb) else { return };
+    let movie_ts = file.timescale.max(1) as u64;
+    let audio: Vec<usize> = file.tracks.iter().enumerate().filter(|(_, t)| matches!(t.codec(), Some(iso::CodecConfig::Aac(_)))).map(|(i, _)| i).collect();
+    if audio.len() != 1 {
+        return; // the tag describes one stream
+    }
+    let t = &mut file.tracks[audio[0]];
+    if !t.edits.is_empty() || t.timescale == 0 {
+        return; // an edit list says it already
+    }
+    // The tag counts samples at the output rate; the track's timescale is usually that rate
+    // (for HE-AAC, possibly the core's).
+    let rate = t.audio().map_or(t.timescale as u64, |a| a.sample_rate as u64).max(1);
+    let scale = |n: u64| n * t.timescale as u64 / rate;
+    t.edit_offset = -(scale(priming) as i64);
+    let shown = total * movie_ts / rate;
+    t.edits.push(iso::Edit { segment_duration: shown, media_time: scale(priming) as i64, media_rate: 0x0001_0000 });
+    if file.tracks.len() == 1 {
+        file.duration = shown; // the movie is that one track, as presented
     }
 }
 
@@ -251,6 +297,47 @@ fn video_info(t: &iso::Track) -> Option<VideoInfo> {
     Some(VideoInfo { width: v.width as u32, height: v.height as u32, sar, avg_frame_rate, colour, interlaced_tff, rotation: t.display_rotation().unwrap_or(0) })
 }
 
+/// The SBR (output) rate of an HE-AAC AudioSpecificConfig, and whether PS is signalled, or `None`
+/// for plain AAC. Both explicit forms count (ISO/IEC 14496-3 §1.6.2.1, §1.6.6): hierarchical
+/// (object type 5 or 29 first), and backward compatible (an AAC-LC config followed by sync
+/// extension 0x2B7, object type 5 with `sbrPresentFlag`, then maybe 0x548 with `psPresentFlag`).
+fn sbr_rate(asc: &[u8]) -> Option<(u32, bool)> {
+    const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+    let bits = |pos: &mut usize, n: usize| -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = *asc.get(*pos / 8)?;
+            v = (v << 1) | u32::from((byte >> (7 - *pos % 8)) & 1);
+            *pos += 1;
+        }
+        Some(v)
+    };
+    let rate = |pos: &mut usize| -> Option<u32> {
+        match bits(pos, 4)? {
+            15 => bits(pos, 24),
+            i => RATES.get(i as usize).copied(),
+        }
+    };
+    let mut pos = 0usize;
+    let aot = bits(&mut pos, 5)?;
+    rate(&mut pos)?;
+    let channel_config = bits(&mut pos, 4)?;
+    if aot == 5 || aot == 29 {
+        return Some((rate(&mut pos)?, aot == 29));
+    }
+    if aot != 2 || channel_config == 0 {
+        return None; // a program config element would have to be parsed to find the extension
+    }
+    pos += 3; // GASpecificConfig: frameLengthFlag, dependsOnCoreCoder (0), extensionFlag (0)
+    if bits(&mut pos, 11)? != 0x2B7 || bits(&mut pos, 5)? != 5 || bits(&mut pos, 1)? != 1 {
+        return None;
+    }
+    let r = rate(&mut pos)?;
+    let mut p2 = pos;
+    let ps = bits(&mut p2, 11) == Some(0x548) && bits(&mut p2, 1) == Some(1);
+    Some((r, ps))
+}
+
 fn audio_info(t: &iso::Track) -> Option<AudioInfo> {
     let a = t.audio()?;
     let (mut rate, mut channels, mut bits) = (a.sample_rate as u32, a.channels as u16, Some(a.sample_size).filter(|&b| b > 0));
@@ -261,6 +348,13 @@ fn audio_info(t: &iso::Track) -> Option<AudioInfo> {
             }
             if c.channels() > 0 {
                 channels = c.channels() as u16;
+            }
+            // Explicit HE-AAC: the output is at the SBR rate, and PS makes a mono core stereo.
+            if let Some((r, ps)) = sbr_rate(&c.asc) {
+                rate = r;
+                if ps && channels == 1 {
+                    channels = 2;
+                }
             }
             bits = None;
         }
@@ -285,5 +379,23 @@ fn colour_info(c: &iso::ColorInfo) -> ColourInfo {
         iso::ColorInfo::Nclx { primaries, transfer, matrix, full_range } => ColourInfo::from_h273(*primaries, *transfer, *matrix, Some(*full_range)),
         iso::ColorInfo::Nclc { primaries, transfer, matrix } => ColourInfo::from_h273(*primaries, *transfer, *matrix, None),
         iso::ColorInfo::Icc { .. } => ColourInfo::default(),
+    }
+}
+
+#[cfg(test)]
+mod he_tests {
+    #[test]
+    fn explicit_he_aac_reports_the_sbr_rate() {
+        assert_eq!(super::sbr_rate(&[0x2b, 0x11, 0x88, 0x00]), Some((48000, false)));
+        // Backward compatible, as AudioToolbox writes it: LC 24 kHz stereo, then 0x2B7, SBR at 48 kHz.
+        assert_eq!(super::sbr_rate(&[0x13, 0x10, 0x56, 0xe5, 0x98]), Some((48000, false)));
+        assert_eq!(super::sbr_rate(&[0x11, 0x90]), None);
+    }
+
+    #[test]
+    fn itunsmpb_gives_priming_and_length() {
+        let v = " 00000000 00000840 000001E0 0000000000075300 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000";
+        assert_eq!(super::parse_itunsmpb(v), Some((2112, 480000)));
+        assert_eq!(super::parse_itunsmpb("junk"), None);
     }
 }

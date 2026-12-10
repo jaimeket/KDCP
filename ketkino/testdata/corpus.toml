@@ -472,6 +472,20 @@ kind = "generate"
 tool = "lame"
 args = ["--quiet", "--freeformat", "-b", "448", "{corpus}/gen/sync_stereo_44k.wav"]
 
+# Apple's own encoder, as Logic, Music and `afconvert` write AAC: gapless info in `iTunSMPB`
+# and no edit list (KDCP plan.md Phase 11, S4).
+[[file]]
+name = "gen/aac_afconvert.m4a"
+kind = "generate"
+tool = "afconvert"
+args = ["-f", "m4af", "-d", "aac", "-b", "192000", "{corpus}/gen/sync_stereo.wav"]
+
+[[file]]
+name = "gen/heaac_afconvert.m4a"
+kind = "generate"
+tool = "afconvert"
+args = ["-f", "m4af", "-d", "aach", "-b", "64000", "{corpus}/gen/sync_stereo.wav"]
+
 # --- Damaged files ---
 [[file]]
 name = "nasty/h264_truncated.mp4"

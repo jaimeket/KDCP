@@ -95,8 +95,13 @@ fn compare(ours: &Value, theirs: &Value, label: &str, diffs: &mut Vec<String>) {
 /// them (plan.md). Their differences are listed as pending, not failures. Remove an entry when
 /// its task lands.
 const KNOWN_DIFFS: &[(&str, &str)] = &[
-    ("gen/heaac_", "S4: HE-AAC is probed at its AAC-LC core rate (and v2 as mono) until AudioToolbox"),
-    ("gen/sync_51_heaac.m4a", "S4: HE-AAC is probed at its AAC-LC core rate until AudioToolbox"),
+    ("gen/aac_adts.aac", "by design: ffprobe gives raw ADTS a 1/28224000 time base; ours counts samples"),
+    (
+        "gen/heaac_v1_adts.aac",
+        "by design: implicit HE-AAC in ADTS only shows when decoding; probe gives the 24 kHz core (the decoder puts out 48 kHz), and ffprobe's raw time base is 1/28224000",
+    ),
+    ("gen/aac_afconvert.m4a", "by design: the duration is the gapless length from iTunSMPB (10 s); ffprobe shows the raw media and trims only when decoding"),
+    ("gen/heaac_afconvert.m4a", "by design: the duration is the gapless length from iTunSMPB (10 s); ffprobe shows the raw media and trims only when decoding"),
     ("gen/eac3_71.ts", "S7: E-AC-3 in TS isn't mapped to CodecId::Eac3 with its 7.1 layout yet"),
     ("gen/mp3_free_format.mp3", "ffprobe can't read free-format MP3 (0 Hz, 0 channels); checked against mpg123 instead"),
     ("gen/cover.jpg", "a helper picture for mp3_id3_cover.mp3; still-image defaults (24 fps, sRGB) differ by design"),

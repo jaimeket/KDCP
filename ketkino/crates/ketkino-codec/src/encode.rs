@@ -505,8 +505,15 @@ impl Encoder for DnxEncoder {
 
 // ----------------------------------------------------------------------- AAC
 
+/// Where the AAC comes from: AudioToolbox on macOS (Apple's encoder, as for decoding), our own
+/// encoder elsewhere.
+enum AacBackend {
+    Ours(Box<filmcraft_aac::Encoder>),
+    Apple(ketkino_hw::audio::AtAacEncoder),
+}
+
 pub struct AacEncoder {
-    enc: filmcraft_aac::Encoder,
+    enc: AacBackend,
     spec: AudioSpec,
     /// Samples (per channel) sent in, to say how long the audible part is.
     total_in: u64,
@@ -514,25 +521,51 @@ pub struct AacEncoder {
     out: VecDeque<Packet>,
 }
 
+/// Whether AAC is encoded by AudioToolbox: on macOS, unless `KETKINO_NATIVE_AUDIO=0` in a debug
+/// build (to compare with our own encoder).
+fn apple_aac() -> bool {
+    cfg!(target_os = "macos") && !(cfg!(debug_assertions) && std::env::var("KETKINO_NATIVE_AUDIO").is_ok_and(|v| v.trim() == "0"))
+}
+
 impl AacEncoder {
     pub fn new(a: &AudioSpec, s: &EncoderSettings) -> Result<Self> {
         use filmcraft_aac as fc;
         let ch = a.channels as usize;
-        let cfg = match s.rate {
-            RateControl::Quality(q) => fc::EncoderConfig::vbr(a.sample_rate, ch, q.clamp(1.0, 5.0)),
-            RateControl::Cbr { kbps } | RateControl::Vbr { target_kbps: kbps, .. } => fc::EncoderConfig::cbr(a.sample_rate, ch, kbps * 1000),
-            RateControl::Default => fc::EncoderConfig::cbr(a.sample_rate, ch, 64_000 * ch.clamp(1, 8) as u32 / if ch > 2 { 2 } else { 1 }),
+        let default_bps = 64_000 * ch.clamp(1, 8) as u32 / if ch > 2 { 2 } else { 1 };
+        let enc = if apple_aac() {
+            use ketkino_hw::audio::{AtAacEncodeConfig, AtAacEncoder, AtRate};
+            let rate = match s.rate {
+                // Our quality scale is 1–5 (as `fc::EncoderConfig::vbr`); Apple's is 0–127.
+                RateControl::Quality(q) => AtRate::Quality(((q.clamp(1.0, 5.0) - 1.0) / 4.0 * 127.0).round() as u32),
+                RateControl::Cbr { kbps } => AtRate::Constant(kbps * 1000),
+                RateControl::Vbr { target_kbps, .. } => AtRate::Average(target_kbps * 1000),
+                RateControl::Default => AtRate::Average(default_bps),
+            };
+            AacBackend::Apple(AtAacEncoder::new(&AtAacEncodeConfig { sample_rate: a.sample_rate, channels: a.channels as u32, rate })?)
+        } else {
+            let cfg = match s.rate {
+                RateControl::Quality(q) => fc::EncoderConfig::vbr(a.sample_rate, ch, q.clamp(1.0, 5.0)),
+                RateControl::Cbr { kbps } | RateControl::Vbr { target_kbps: kbps, .. } => fc::EncoderConfig::cbr(a.sample_rate, ch, kbps * 1000),
+                RateControl::Default => fc::EncoderConfig::cbr(a.sample_rate, ch, default_bps),
+            };
+            AacBackend::Ours(Box::new(fc::Encoder::new(cfg).map_err(|e| Error::Invalid(format!("AAC encoder: {e}")))?))
         };
-        let enc = fc::Encoder::new(cfg).map_err(|e| Error::Invalid(format!("AAC encoder: {e}")))?;
         Ok(AacEncoder { enc, spec: a.clone(), total_in: 0, next_au: 0, out: VecDeque::new() })
+    }
+
+    fn priming(&self) -> i64 {
+        match &self.enc {
+            AacBackend::Ours(e) => e.priming_samples() as i64,
+            AacBackend::Apple(e) => e.priming() as i64,
+        }
     }
 
     fn queue(&mut self, aus: Vec<Vec<u8>>) {
         let tb = Rational::new(1, self.spec.sample_rate as i64);
-        let priming = self.enc.priming_samples() as i64;
+        let priming = self.priming();
         for au in aus {
             let mut p = Packet::new(0, au);
-            // The first access unit is the priming: it starts before the audible time zero.
+            // The first access units are the priming: they start before the audible time zero.
             p.pts = Some(Timestamp::new(self.next_au * 1024 - priming, tb));
             p.dts = p.pts;
             p.duration = Some(Timestamp::new(1024, tb));
@@ -546,6 +579,10 @@ impl AacEncoder {
 impl Encoder for AacEncoder {
     fn params(&self) -> StreamParams {
         let tb = Rational::new(1, self.spec.sample_rate as i64);
+        let extradata = match &self.enc {
+            AacBackend::Ours(e) => e.audio_specific_config(),
+            AacBackend::Apple(e) => e.audio_specific_config(),
+        };
         let info = StreamInfo {
             index: 0,
             kind: StreamKind::Audio,
@@ -554,13 +591,13 @@ impl Encoder for AacEncoder {
             time_base: tb,
             duration: Some(Timestamp::new(self.total_in as i64, tb)),
             packets: None,
-            extradata: self.enc.audio_specific_config(),
+            extradata,
             language: None,
             video: None,
             audio: Some(AudioInfo { sample_rate: self.spec.sample_rate, channels: self.spec.channels, bits_per_sample: None, channel_mask: None }),
             start_timecode: None,
         };
-        StreamParams { info, start_offset: self.enc.priming_samples() as i64 }
+        StreamParams { info, start_offset: self.priming() }
     }
 
     fn input(&self) -> InputFormat {
@@ -570,25 +607,33 @@ impl Encoder for AacEncoder {
     fn send(&mut self, frame: Option<&Frame>) -> Result<()> {
         match frame {
             None => {
-                let aus = self.enc.flush();
+                let aus = match &mut self.enc {
+                    AacBackend::Ours(e) => e.flush(),
+                    AacBackend::Apple(e) => e.finish()?,
+                };
                 self.queue(aus);
             }
             Some(Frame::Audio(a)) => {
                 if a.format != SampleFormat::F32 || a.layout.channels() != self.spec.channels || a.sample_rate != self.spec.sample_rate {
                     return Err(Error::invalid("the AAC encoder takes f32 audio at the stream's rate and channel count"));
                 }
-                let ch = a.layout.channels() as usize;
-                let planes: Vec<Vec<f32>> =
-                    (0..ch).map(|c| a.data.as_chunks::<4>().0.iter().skip(c).step_by(ch).map(|b| f32::from_le_bytes(*b)).collect()).collect();
-                // To AAC's channel order: input channel `i` goes where `aac_order` takes it from.
-                let order = aac_order(ch);
-                let mut aac: Vec<Vec<f32>> = vec![Vec::new(); ch];
-                for (i, &src) in order.iter().enumerate() {
-                    aac[src] = planes[i].clone();
-                }
-                let refs: Vec<&[f32]> = aac.iter().map(Vec::as_slice).collect();
                 self.total_in += a.samples as u64;
-                let aus = self.enc.encode(&refs);
+                let ch = a.layout.channels() as usize;
+                let samples: Vec<f32> = a.data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+                let aus = match &mut self.enc {
+                    // AudioToolbox takes Ketkino's order (the input layout says which is which).
+                    AacBackend::Apple(e) => e.encode(&samples)?,
+                    AacBackend::Ours(e) => {
+                        // To AAC's channel order: input channel `i` goes where `aac_order` takes it from.
+                        let order = aac_order(ch);
+                        let mut aac: Vec<Vec<f32>> = vec![Vec::new(); ch];
+                        for (i, &src) in order.iter().enumerate() {
+                            aac[src] = samples.iter().skip(i).step_by(ch).copied().collect();
+                        }
+                        let refs: Vec<&[f32]> = aac.iter().map(Vec::as_slice).collect();
+                        e.encode(&refs)
+                    }
+                };
                 self.queue(aus);
             }
             Some(Frame::Video(_)) => return Err(Error::invalid("video frame sent to an audio encoder")),

@@ -14,6 +14,8 @@ pub enum ContainerKind {
     Ogg,
     Flac,
     Mp3,
+    /// Raw ADTS AAC.
+    Adts,
     /// H.264 or HEVC Annex B elementary stream.
     AnnexB,
     /// A still image (or a numbered sequence of them).
@@ -39,6 +41,7 @@ impl ContainerKind {
             ContainerKind::Ogg => "ogg",
             ContainerKind::Flac => "flac",
             ContainerKind::Mp3 => "mp3",
+            ContainerKind::Adts => "adts",
             ContainerKind::AnnexB => "annexb",
             ContainerKind::Png => "png",
             ContainerKind::Jpeg => "jpeg",
@@ -98,6 +101,13 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
         return Flac;
     }
     if h.starts_with(b"ID3") {
+        // ID3v2 is mostly on MP3, sometimes on ADTS: look past the tag.
+        let size = h.get(6..10).map_or(0, |b| b.iter().fold(0u64, |a, &b| (a << 7) | (b & 0x7F) as u64));
+        let mut sync = [0u8; 7];
+        let at = 10 + size + if h.get(5).is_some_and(|f| f & 0x10 != 0) { 10 } else { 0 };
+        if source.read_at(at, &mut sync).unwrap_or(0) == 7 && crate::rawaudio::adts_header(&sync).is_some() {
+            return Adts;
+        }
         return Mp3;
     }
     if h.starts_with(&[0x00, 0x00, 0x01, 0xBA]) {
@@ -108,6 +118,12 @@ fn sniff_bytes(h: &[u8], source: &dyn ByteSource) -> ContainerKind {
     }
     if h.starts_with(&[0, 0, 0, 1]) || h.starts_with(&[0, 0, 1]) {
         return AnnexB;
+    }
+    // An ADTS header (12 sync bits, layer 0) followed by another one.
+    if let Some(a) = crate::rawaudio::adts_header(h)
+        && h.get(a.len..).and_then(crate::rawaudio::adts_header).is_some_and(|b| b.key == a.key)
+    {
+        return Adts;
     }
     // An MP3 frame header: 11 sync bits, valid version and layer.
     if h.len() >= 4 && h[0] == 0xFF && h[1] & 0xE0 == 0xE0 && h[1] & 0x18 != 0x08 && h[1] & 0x06 != 0 {

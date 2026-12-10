@@ -57,15 +57,17 @@ const FILES: &[(&str, Bar, Status)] = &[
     ("gen/sync_stereo_22k.mp3", Bar::Lossy { edge: 2 * 576 }, Works),
     // AAC (S4)
     ("gen/aac_51.m4a", Bar::Lossy { edge: 0 }, Works),
-    ("gen/aac_71.m4a", Bar::Lossy { edge: 0 }, Gap("S4: 7.1 AAC: 'invalid configuration: no channels'")),
+    ("gen/aac_71.m4a", Bar::Lossy { edge: 0 }, Works),
     ("gen/aac_44k.m4a", Bar::Lossy { edge: 0 }, Works),
-    ("gen/aac_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
+    ("gen/aac_adts.aac", Bar::Lossy { edge: 0 }, Works),
     ("gen/sync_51_aac.m4a", Bar::Lossy { edge: 0 }, Works),
-    ("gen/heaac_v1_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
-    ("gen/heaac_v2_stereo.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC v2 refused (Unsupported) until AudioToolbox")),
-    ("gen/heaac_v1_51.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
-    ("gen/heaac_v1_adts.aac", Bar::Lossy { edge: 0 }, Gap("S4: no demuxer for a raw ADTS file")),
-    ("gen/sync_51_heaac.m4a", Bar::Lossy { edge: 0 }, Gap("S4: HE-AAC refused (Unsupported) until AudioToolbox")),
+    ("gen/heaac_v1_stereo.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/heaac_v2_stereo.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/heaac_v1_51.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/heaac_v1_adts.aac", Bar::Lossy { edge: 0 }, Works),
+    ("gen/sync_51_heaac.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/aac_afconvert.m4a", Bar::Lossy { edge: 0 }, Works),
+    ("gen/heaac_afconvert.m4a", Bar::Lossy { edge: 0 }, Works),
     // ALAC (S5)
     ("gen/alac_stereo16.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
     ("gen/alac_51_24.m4a", Bar::Exact, Gap("S5: no ALAC decoder")),
@@ -409,4 +411,117 @@ fn free_format_mp3_matches_mpg123() {
     let db = snr_f32le(&ours[edge * frame..(n - edge) * frame], &out.stdout[edge * frame..(n - edge) * frame]);
     eprintln!("{name}: SNR {db:.1} dB vs mpg123");
     assert!(db >= LOSSY_DB, "SNR {db:.1} dB");
+}
+
+/// Every audio frame of the first audio stream after `seek` (or from the start): its first sample's
+/// index (from its time) and its interleaved `f32` samples (bytes).
+fn f32_frames(name: &str, seek: Option<f64>) -> (Vec<(i64, Vec<u8>)>, usize) {
+    let path = corpus_dir().join(name);
+    let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+    let a = demux.info().streams.iter().position(|s| s.kind == StreamKind::Audio).unwrap();
+    let mut r = ketkino_codec::StreamReader::with_policy(demux, a, HwPolicy::Auto).unwrap();
+    if let Some(t) = seek {
+        r.seek(ketkino_core::Timestamp::new((t * 1000.0) as i64, ketkino_core::Rational::new(1, 1000))).unwrap();
+    }
+    let (mut out, mut channels) = (Vec::new(), 0);
+    while let Some(f) = r.next_frame().unwrap() {
+        let Frame::Audio(a) = f else { continue };
+        assert_eq!(a.format, SampleFormat::F32);
+        channels = a.layout.channels() as usize;
+        let at = (a.pts.unwrap().seconds() * a.sample_rate as f64).round() as i64;
+        out.push((at, a.data));
+    }
+    (out, channels)
+}
+
+#[test]
+fn aac_seeks_pre_roll() {
+    for name in ["gen/aac_44k.m4a", "gen/heaac_v1_stereo.m4a", "gen/sync_51_aac.m4a", "gen/aac_adts.aac", "gen/heaac_v1_adts.aac"] {
+        if !corpus_dir().join(name).exists() {
+            eprintln!("skip {name}: not in the corpus");
+            continue;
+        }
+        let (all, ch) = f32_frames(name, None);
+        let whole: Vec<u8> = all.iter().flat_map(|f| f.1.iter().copied()).collect();
+        let first = all[0].0;
+        let (after, _) = f32_frames(name, Some(1.0));
+        let (at, ref samples) = after[0];
+        let from = ((at - first) as usize) * ch * 4;
+        let reference = &whole[from..from + samples.len()];
+        let db = snr_f32le(reference, samples);
+        eprintln!("{name}: after a seek to 1 s, the frame at sample {at}: {db:.1} dB against a straight decode");
+        assert!(db >= LOSSY_DB, "{name}: {db:.1} dB after a seek");
+    }
+}
+
+/// S4: two hours of AAC through our encoder (AudioToolbox on macOS), MP4 and decoder keep their
+/// length and their sync to the sample: a 1 kHz beep every 10 minutes is found at the same offset
+/// from where it was put each time. Slow (about a minute): run with `--ignored`.
+#[test]
+#[ignore = "slow: two hours of audio"]
+fn aac_two_hours_no_drift() {
+    use ketkino_codec::{AudioSpec, EncoderSettings, RateControl, StreamSpec, open_encoder};
+    use ketkino_core::{AudioFrame, ChannelLayout, CodecId, Rational, Timestamp};
+    const RATE: usize = 48_000;
+    const SECONDS: usize = 7200;
+    let beeps: Vec<usize> = (0..12).map(|k| (k * 600 + 1) * RATE).chain([7199 * RATE]).collect();
+    let sample = |n: usize| -> f32 {
+        let t = n as f32 / RATE as f32;
+        let beep = beeps.iter().any(|&b| n >= b && n < b + RATE / 100);
+        if beep { 0.8 * (2.0 * std::f32::consts::PI * 1000.0 * t).sin() } else { 0.0 }
+    };
+    let path = std::env::temp_dir().join(format!("ketkino-2h-{}.m4a", std::process::id()));
+    let spec = StreamSpec::Audio(AudioSpec { sample_rate: RATE as u32, channels: 1 });
+    let mut enc = open_encoder(&CodecId::Aac, &spec, &EncoderSettings { rate: RateControl::Cbr { kbps: 64 }, ..Default::default() }).unwrap();
+    let mut mux = ketkino_format::create_muxer(&path, ketkino_format::ContainerKind::Mp4, Default::default()).unwrap();
+    let mut packets = Vec::new();
+    for second in 0..SECONDS {
+        let data: Vec<u8> = (second * RATE..(second + 1) * RATE).flat_map(|n| sample(n).to_le_bytes()).collect();
+        let f = AudioFrame {
+            format: SampleFormat::F32,
+            layout: ChannelLayout::Mono,
+            sample_rate: RATE as u32,
+            samples: RATE,
+            pts: Some(Timestamp::new((second * RATE) as i64, Rational::new(1, RATE as i64))),
+            data,
+        };
+        enc.send(Some(&Frame::Audio(f))).unwrap();
+        while let Some(p) = enc.receive().unwrap() {
+            packets.push(p);
+        }
+    }
+    enc.send(None).unwrap();
+    while let Some(p) = enc.receive().unwrap() {
+        packets.push(p);
+    }
+    let params = enc.params();
+    let s = mux.add_stream(&params).unwrap();
+    for mut p in packets {
+        p.stream = s;
+        mux.write_packet(&p).unwrap();
+    }
+    mux.set_duration(s, params.info.duration.unwrap()).unwrap();
+    mux.finish().unwrap();
+
+    let demux = ketkino_format::open(Arc::new(FileSource::open(&path).unwrap())).unwrap();
+    let mut r = ketkino_codec::StreamReader::with_policy(demux, 0, HwPolicy::Auto).unwrap();
+    let mut decoded: Vec<f32> = Vec::with_capacity(SECONDS * RATE);
+    while let Some(f) = r.next_frame().unwrap() {
+        let Frame::Audio(a) = f else { continue };
+        decoded.extend(a.data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(decoded.len(), SECONDS * RATE, "length");
+    // Each beep's place: the lag (within 2 ms) at which the decoded sound best matches the beep
+    // as it was put.
+    let offsets: Vec<f64> = beeps
+        .iter()
+        .map(|&b| {
+            let beep: Vec<f32> = (b..b + RATE / 100).map(sample).collect();
+            let corr = |lag: i64| -> f64 { beep.iter().enumerate().map(|(i, &x)| x as f64 * decoded[(b as i64 + lag) as usize + i] as f64).sum() };
+            (-96..=96i64).max_by(|&a, &c| corr(a).total_cmp(&corr(c))).unwrap() as f64
+        })
+        .collect();
+    eprintln!("beep lags against where they were put, every 10 min over 2 h: {offsets:.2?} samples");
+    assert!(offsets.iter().all(|&o| (o - offsets[0]).abs() <= 1.0 && o.abs() <= 48.0), "drift: {offsets:?}");
 }

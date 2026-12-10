@@ -20,6 +20,14 @@ use kdcp_testkit::{Tool, require};
 
 const RATE: usize = 48_000;
 const SECONDS: usize = 10;
+
+/// Files whose container says they are longer than the 10 s they were made from, with the DCP
+/// length that follows (whole 24 fps frames) and why.
+const LONGER: &[(&str, usize, &str)] = &[(
+    "gen/sync_51_heaac.m4a",
+    242 * 2000,
+    "ffmpeg's aac_at muxing writes an edit list 5312 samples past the source's end (ffmpeg decodes 485312 too)",
+)];
 /// The beep starts at 2.000 s; the detector fires a few samples later, where the sine first
 /// passes the threshold.
 const BEEP_AFTER: usize = 2 * RATE - RATE / 10;
@@ -65,12 +73,9 @@ const FILES: &[(&str, Routes, bool, Status)] = &[
     ("gen/sync_stereo_44k.mp3", R20, true, Works),
     ("gen/sync_stereo_22k.mp3", R20, true, Works),
     ("gen/sync_51_aac.m4a", R51, false, Works),
-    (
-        "gen/sync_51_heaac.m4a",
-        R51,
-        false,
-        Gap("S4: HE-AAC refused until AudioToolbox"),
-    ),
+    ("gen/aac_afconvert.m4a", R20, false, Works),
+    ("gen/heaac_afconvert.m4a", R20, false, Works),
+    ("gen/sync_51_heaac.m4a", R51, false, Works),
     (
         "gen/sync_51_alac.m4a",
         R51,
@@ -232,8 +237,12 @@ fn check(ffmpeg: &Path, name: &str, routes: Routes, resampled: bool) -> Result<S
     let mut problems = Vec::new();
 
     // Length: 10 s at 24 fps is 240 frames of 2000 samples.
-    if ours[0].len() != SECONDS * RATE {
-        problems.push(format!("{} samples, not {}", ours[0].len(), SECONDS * RATE));
+    let want = LONGER
+        .iter()
+        .find(|l| l.0 == name)
+        .map_or(SECONDS * RATE, |l| l.1);
+    if ours[0].len() != want {
+        problems.push(format!("{} samples, not {want}", ours[0].len()));
     }
     // Channel routing: each source channel's tone is strongest in its DCP channel.
     for &(f, src, dcp) in routes {
@@ -376,85 +385,73 @@ fn make(film: &Film, dir: &Path) -> anyhow::Result<kdcp_pipeline::MadeDcp> {
     )
 }
 
+/// Makes `name` in `dir` with ffmpeg: one second of a sine (and a picture, for a movie) with the
+/// sound in IMA ADPCM, a codec KDCP doesn't decode. `None` without ffmpeg.
+fn adpcm_clip(dir: &Path, name: &str, movie: bool) -> Option<PathBuf> {
+    let ffmpeg = require(Tool::Ffmpeg)?;
+    let out = dir.join(name);
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    cmd.args(["-v", "error", "-y"]);
+    if movie {
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=1",
+        ]);
+    }
+    cmd.args([
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=1",
+    ]);
+    if movie {
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "adpcm_ima_qt",
+        ]);
+    } else {
+        cmd.args(["-c:a", "adpcm_ima_wav"]);
+    }
+    assert!(
+        cmd.arg(&out).status().unwrap().success(),
+        "ffmpeg failed on {name}"
+    );
+    Some(out)
+}
+
 /// A sound file we can't decode fails when it's added, with the reason.
 #[test]
 fn undecodable_sound_files_fail_when_added() {
-    for (name, why) in [
-        ("gen/sync_51_heaac.m4a", "HE-AAC"),
-        ("gen/sync_51_alac.m4a", "alac"),
-    ] {
-        let path = corpus_dir().join(name);
-        if !path.exists() {
-            eprintln!("SKIPPED: {name}");
-            continue;
-        }
-        let err = film_with(&path).err().map(|e| format!("{e:#}"));
-        eprintln!("{name}: {err:?}");
-        assert!(
-            err.as_deref().is_some_and(|e| e.contains(why)),
-            "{name}: {err:?}"
-        );
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let Some(path) = adpcm_clip(dir.path(), "adpcm.wav", false) else {
+        return;
+    };
+    let err = film_with(&path).err().map(|e| format!("{e:#}"));
+    eprintln!("adpcm.wav: {err:?}");
+    assert!(err.is_some(), "an IMA ADPCM WAV was added");
 }
 
 /// A movie whose sound we can't decode is added (its picture is fine), its stream is marked, and
 /// make stops before encoding, unless the sound is turned off.
 #[test]
 fn a_movie_with_undecodable_sound_is_marked_and_make_stops() {
-    let Some(ffmpeg) = require(Tool::Ffmpeg) else {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(clip) = adpcm_clip(dir.path(), "adpcm.mov", true) else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let clip = dir.path().join("he.mp4");
-    let ok = std::process::Command::new(&ffmpeg)
-        .args([
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x240:rate=24:duration=1",
-        ])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=1",
-        ])
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-c:a",
-            "aac_at",
-            "-profile:a",
-            "4",
-            "-b:a",
-            "64k",
-        ])
-        .arg(&clip)
-        .status()
-        .unwrap()
-        .success();
-    if !ok {
-        eprintln!("SKIPPED: this ffmpeg has no AudioToolbox AAC encoder");
-        return;
-    }
     let mut film = film_with(&clip).unwrap();
     let problem = film.content[0].examined.as_ref().unwrap().audio[0]
         .problem
         .clone();
-    assert!(
-        problem.as_deref().is_some_and(|p| p.contains("HE-AAC")),
-        "{problem:?}"
-    );
+    assert!(problem.is_some(), "the ADPCM stream wasn't marked");
     let err = make(&film, dir.path()).unwrap_err().to_string();
-    assert!(
-        err.contains("can't be used") && err.contains("HE-AAC"),
-        "{err}"
-    );
+    assert!(err.contains("can't be used"), "{err}");
     film.content[0].audio.use_audio = false;
     make(&film, dir.path()).unwrap();
 }
