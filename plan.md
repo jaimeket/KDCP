@@ -19,8 +19,9 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 1. **Working directory is `./src`** (`/Users/jaimerodriguez/Developer/KDCP/src`). All code,
    `Cargo.toml`, tests and assets live under `src/`. Run every `cargo` command from `src/`.
    `plan.md`, `indea.md` and `image/` (the original brand files) stay at the repo root.
-2. Phases 0–8 are closed (1.0, plus the bitrate-control work of 2026-10-16/17). New work comes from Phase 11 (current focus, ordered), then Phase 9 or Phase 10 in §8;
-   Phase 10 is not ordered, so agree the next item with the user.
+2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
+   inputs). New work comes from Phase 12 (current focus, ordered), then Phase 9 or Phase 10 in
+   §8; Phase 10 is not ordered, so agree the next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
    broken.
@@ -906,9 +907,7 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 - [ ] **Presets row** (250 / 150 / 100 / 50) in the Editor and Batch; a `dcpverify` oracle test
       (opt-in) on a noise clip at the default bandwidth.
 
-**Editing existing DCPs** (`kdcp edit` does metadata today)
-- [~] Re-encode: bitrate change, 2K↔4K (the rate control it needs exists now; the decode → re-encode job in `kdcp edit` does not).
-- [~] Encrypt/decrypt with a KDM, trim or join reels, add or replace subtitles.
+**Editing existing DCPs:** moved to **Phase 12** (the current focus) on 2026-12-10.
 
 **Player**
 - [~] Display: the XYZ → RGB monitor conversion on a wgpu shader (CPU today, about 8 ms per 2K
@@ -974,7 +973,7 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 - Where we are ahead (keep it that way): KDM and DKDM creation, batch queue and watch
   folders, QC reports, MP4/ProRes export, native arm64 without a demo watermark, open source.
 
-### Phase 11 — Sound inputs: every common format (created 2026-12-09; **current focus**)
+### Phase 11 — Sound inputs: every common format (created 2026-12-09; closed 2026-12-10)
 Every common sound source must work in a DCP: MP3, MP4/M4A, WAV, AAC and Dolby AC-3/E-AC-3. The
 user chose this over more encoder speed on 2026-12-09. Tier-1 context-modelling is the only
 encoder idea left, and its payoff is uncertain (GPUa.md round 3), so it waits (Phase 10). Decoding
@@ -1107,6 +1106,119 @@ Tasks, in order:
       their ST 428-12 channel. Listening to 5.1 and 7.1 in the Player is in §10, still to do
       by hand. K7's sound formats are ticked in `ketkino.md`.
 
+### Phase 12 — Editing existing DCPs (created 2026-12-10; **current focus**)
+Change a finished DCP without its source: re-encode it at another bit rate or resolution,
+decrypt or encrypt it, trim it, split or join its reels, and add, replace or remove its
+subtitles. The output is always a new DCP. The user chose this on 2026-12-10, after Phase 11
+closed. It is easyDCP Creator+'s main lead over us after KDMs: its "DCP edit" re-encodes, trims,
+re-wraps and re-keys.
+
+**What exists** (audited 2026-12-10):
+- `kdcp edit` (`kdcp_pipeline::edit`) writes a new composition over the same track files
+  (hard-linked), with a changed title, kind, ratings or markers, re-hashed and re-signed. It is
+  CLI only.
+- `kdcp merge` joins compositions, reel by reel, over the same files. Nothing is decoded, so
+  encrypted DCPs merge without KDMs.
+- A DCP picture MXF can be **content** (`j2k_source`): each frame is copied when it passes the
+  DCI checks, otherwise decoded (XYZ → P3 RGB) and encoded again. Encrypted and 3D track files
+  are refused.
+- `kdcp_mxf::reader` decrypts a frame with a 16-byte key; `kdcp-kdm` opens a KDM with our
+  certificate; `kdcp export --kdm` already plays an encrypted DCP into MP4.
+- The pipeline writes encrypted track files with new keys and makes DKDMs and KDMs.
+- `kdcp-subs` reads SRT, ASS and DCP XML, and writes ST 428-7 XML and timed-text MXF.
+
+**Decisions** (record changes in §13):
+- **The edit's base is one composition** (a CPL, and its OV for a VF). The output is a new
+  folder with new CPL and PKL ids. A track file the edit doesn't change is hard-linked
+  (copied across volumes) and keeps its asset id. A track file that changes gets a new asset
+  id: the bytes differ, so it is a new asset.
+- **Nothing is decoded that doesn't have to be.** Trim, split and join copy frames into new
+  MXFs: J2K codestreams and PCM blocks are not decoded. Only E5 decodes and encodes pictures,
+  and sound is never re-encoded.
+- **Trims and splits rewrite the track files.** A reel never points into the middle of a file
+  that another reel also uses, even though the CPL allows it with EntryPoint, because some
+  servers don't accept it. A head or tail trim with nothing else changed only needs a new
+  EntryPoint and Duration: E3 does that and offers the rewrite as an option.
+- **Keys:**
+  - Decrypting needs a KDM for our certificate (or a DKDM), valid now, for this CPL.
+  - Encrypting makes new keys and a DKDM for our certificate, as `kdcp make` does.
+  - Editing an encrypted DCP without a KDM is allowed only where nothing is decoded or
+    rewritten: metadata, merge, CPL-only trims. Anything else asks for the KDM and keeps the
+    output encrypted with new keys, unless decryption was asked for.
+- **Re-encode stays in XYZ.** 2K↔4K and bit-rate changes decode to XYZ 12-bit, resize in XYZ
+  and encode again, with no XYZ → RGB → XYZ round trip. The P3 conversion in `j2k_source`
+  stays for content that is not a DCP.
+- **Upscaling 2K → 4K** is allowed with a warning ("no detail is added"). Downscaling 4K → 2K is
+  the expected case.
+- Clean-room, as always: easyDCP, DCP-o-matic and libdcp are behavioural references only.
+- **Ketkino:** no work there is expected. If any turns up (for example XYZ resize kernels it
+  could share), it goes into `ketkinoChanges.md` per §0.9.
+
+**Tasks**
+- [ ] **E0. Fixtures and acceptance.** Build a test set with testkit: plain and encrypted
+      SMPTE DCPs, 2K and 4K, 1, 2 and 3 reels, 5.1 and 7.1 sound, subtitles in SMPTE and
+      Interop, a 3D DCP, a VF over an OV, and a DKDM/KDM for each encrypted one. Write the
+      acceptance helper every later task uses: our verifier, ClairMeta and dcpverify clean;
+      `kdcp verify` with the KDM; frame-exact checks, where untouched frames are byte-identical
+      to the source; sound sample-exact. Survey what `kdcp edit` and `kdcp merge` refuse today.
+- [ ] **E1. Decrypt.** `kdcp edit <dcp> -o <out> --kdm k.xml --decrypt`. Check the KDM's CPL id
+      and validity window and that every key id is present (name any that are missing). Write
+      plain track files frame by frame, without decoding; HMACs and MICs are checked on read and
+      dropped from the output. The output passes every verifier, its frames match the source's
+      decrypted bytes, and the CPL loses its KeyIds.
+- [ ] **E2. Encrypt and re-key.** `--encrypt` on a plain DCP. `--rekey` (new keys) on an
+      encrypted one with its KDM. Both make new keys and a DKDM for our certificate; the KDM
+      mode accepts the result. Round trip: plain → encrypt → decrypt is byte-identical to the
+      source frames. The output opens in our Player with a KDM and, opt-in (`--ignored`), in
+      DCP-o-matic Player.
+- [ ] **E3. Trim.** `--trim-start <tc|frames>` and `--trim-end`, on the composition timeline,
+      across reels: a reel trimmed to nothing is dropped, and a reel shorter than 1 s is refused
+      with the reason. CPL-only by default when nothing else changes; `--rewrite` writes new
+      track files. Markers move with the trim: FFOC/LFOC and FFEC/FFMC are recomputed, and a
+      marker cut off by the trim is dropped with a note. Subtitles are cut and re-timed. Works
+      on encrypted DCPs without a KDM in the CPL-only form.
+- [ ] **E4. Reels: split and join.** `--split-at <tc>…` and `--join <a>-<b>`, plus `--reels
+      by-length=20m`. Frames are copied into new MXFs for picture, sound and subtitles
+      (subtitle events split or merged at the boundary, with their times rebased). Sound is
+      split on the frame boundary, sample-exact, with no click: it is the same samples, only
+      re-wrapped. Needs the KDM when the DCP is encrypted, and writes new keys.
+- [ ] **E5. Re-encode the picture.** `--bandwidth <Mbit/s>`, `--quality standard|high|maximum`,
+      and `--resolution 2k|4k`. Decode J2K → XYZ 12-bit → resize (the container sizes map Flat
+      1998↔3996, Scope 2048×858↔4096×1716, Full 2048↔4096) → encode with our rate control. The
+      frame cache is keyed on the source frame hash and the settings, so a cancelled job
+      resumes. Sound and subtitles are hard-linked, or copied frame by frame when reels change.
+      Acceptance:
+      - same resolution at the source bit rate: PSNR ≥ 45 dB in XYZ against the source decode;
+      - 4K → 2K: within 0.5 dB of making the 2K from the original source, where the fixtures
+        have one;
+      - the new bit rate is within the rate control's usual margin;
+      - every verifier is clean;
+      - speed is noted against `kdcp make` from the source (the decode is extra).
+- [ ] **E6. Subtitles.** `--add-subs file.srt|.ass|.xml --lang es`, `--replace-subs`,
+      `--remove-subs <lang|track>`. Split by reel and written as ST 428-7 MXF (SMPTE) or XML
+      (Interop), with fonts. Encrypted when the DCP is, which needs its KDM for the content key
+      id, or new keys. The ISDCF name's subtitle field and the CPL metadata are updated. Burned-in
+      subtitles are not offered here: they need E5 plus the burn-in pass, which is a later item.
+- [ ] **E7. 3D, VF and Interop.** All of E1–E6 on a stereo DCP (both eyes, frame-exact) and on an
+      Interop DCP. On a VF: edit the VF's own tracks and keep the OV references, or flatten to
+      an OV with `--flatten`, given the OV's folder. Merge (`kdcp merge`) keeps working on
+      every result.
+- [ ] **E8. Editor and Batch.** "Open DCP to edit…" in the Editor, as a new project kind
+      (`Film::base_dcp`):
+      - the reels on the timeline, with trim handles and split/join;
+      - the tracks (picture, sound, subtitle languages) with add, replace and remove;
+      - the encryption state and the KDM chooser (reusing the KDM mode's import);
+      - the re-encode settings (DCP tab: bandwidth, quality, resolution).
+
+      An edit runs as an engine job with progress, cancel and resume, and can be queued in
+      Batch. `kdcp edit` takes all the flags from E1–E7, and `kdcp info` shows what an edit
+      project will change. kittest smoke tests for the panel.
+- [ ] **E9. Close:** fmt, clippy `-D warnings` and `cargo test --workspace`. One output per
+      operation (and per combination of re-encode + trim + subtitles + encrypt) through
+      ClairMeta, dcpverify and `kdcp verify`. Manual QA (§10): play an edited encrypted DCP in
+      our Player and in DCP-o-matic Player. Then a §14 entry with the numbers (PSNR, speed,
+      sizes).
+
 ---
 
 ## 9. Testing strategy
@@ -1140,6 +1252,9 @@ Tasks, in order:
       credits. The header logo is
       yellow on the dark background. No blue accents are left over from FilmCraft.
 - [x] Cancel and resume a Make DCP: the cache is reused.
+- [ ] Edited DCPs (Phase 12): an encrypted DCP trimmed, re-reeled, re-subtitled and
+      re-encoded to 2K plays in our Player and in DCP-o-matic Player with a new KDM; reel joins
+      are seamless, with no picture or sound glitch.
 - [ ] Sound inputs (Phase 11): in the Player, listen to a 5.1 and a 7.1 DCP made from AC-3,
       E-AC-3 (`eac3_71.mp4`) and AAC 7.1. Every speaker in its place, the 7.1 back pair heard
       (folded into the surrounds on a 5.1 device, in the stereo downmix on headphones), no
@@ -1223,6 +1338,8 @@ Tasks, in order:
 | 2026-12-09 | AAC decode and encode through AudioToolbox on macOS; ALAC and E-AC-3 too; our own codecs off the shipped macOS path, innovation (NEON, own decoders) later and only if measured to pay | User decision: "native and safe first, then innovate". AudioToolbox holds the AAC and Dolby licences and already decodes every format we need |
 | 2026-12-09 | Dolby: AC-3 and E-AC-3 decoding in scope (patents expired 2017 / apparently 2026-01-30); TrueHD and Atmos (incl. JOC objects) on hold; never use the Dolby name or logo | User: "if Dolby needs a licence, hold it". Decoding the old formats needs none; the trademark and Atmos do |
 | 2026-10-16 | Compete with easyDCP Creator+: visual weightings, higher-bitrate/lossless and a speed target added to Phase 8; feature gaps listed in Phase 10 | User decision after inspecting easyDCP (Kakadu on CPU, CUDA GPU on Windows only) |
+
+| 2026-12-10 | New Phase 12, editing existing DCPs (re-encode, decrypt/encrypt, trim, reels, subtitles, Editor UI), is the current focus; Phase 11 closed | User decision after Phase 11; the Phase 10 "Editing existing DCPs" items move there |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -1917,3 +2034,7 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - E-AC-3: 77.9 dB (one beep −1 sample: threshold jitter).
 
   Listening in the Player is left for the §10 checklist.
+- 2026-12-10 — **Plan: Phase 12, editing existing DCPs, is the current focus** (user's choice
+  from Phase 10). Phase 11 is closed (the listening QA stays in §10). Tasks E0–E9: fixtures,
+  decrypt, encrypt/re-key, trim, reel split/join, picture re-encode (2K↔4K, bit rate, in XYZ),
+  subtitles, 3D/VF/Interop, the Editor/Batch UI, and close. Nothing built yet.
