@@ -89,6 +89,10 @@ The plan is in [plan.md](../../plan/plan.md) §8.
 Of what Creator+ has, KDCP then still lacks DTS:X aux data, CCAP, frame rates up to 120 fps
 and entropy coding on the GPU.
 
+**DaVinci Resolve plugin**
+- Make a DCP straight from Resolve's Deliver page, with no intermediate file. A prototype comes first,
+  to confirm what Resolve allows; it may need Resolve Studio.
+
 **Other platforms**
 - A universal (Intel + Apple Silicon) `KDCP.app`.
 - Windows and Linux builds, and CI for each.

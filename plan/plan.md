@@ -9,7 +9,7 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.1.0, being prepared (2026-12-31); 1.0.0 was declared on 2026-10-13.** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
+**Status: version 1.1.0, released on 2026-12-31; 1.0.0 was declared on 2026-10-13.** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
 inputs) on 2026-12-10, Phases 12 (editing existing DCPs) and 13 (parity with easyDCP) on 2026-12-31.
 Phase 15 (immersive audio) is built, and open until a real track has been tried. Open work, in order:
 Phase 14 (Metal acceleration test) closed the same day: the GPU front end is on by default. Next: Phase 10 and Phase 9 (other platforms), §8.
@@ -23,7 +23,8 @@ Phase 14 (Metal acceleration test) closed the same day: the GPU front end is on 
    `README.md` and `image/` (the original brand files) stay at the repo root. The plans live in
    `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
    `ketkino.md` (Ketkino's plan).
-2. Phases 0–8 and 11–14 are closed. Phase 15 (immersive audio) waits for a real track (I6).
+2. Phases 0–8 and 11–14 are closed. Phase 15 (immersive audio) waits for a real track (I6). Phase 16 (DaVinci
+   Resolve plugin) is planned for a future version.
    New work comes from Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
    next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
@@ -1491,6 +1492,42 @@ constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
       - a DCP from a real IAB track file (everything so far uses synthetic, silent frames);
       - that DCP on a cinema server with an immersive sound processor, before anyone sells it.
 
+### Phase 16 — DaVinci Resolve plugin (created 2026-12-31 at the user's request; for a future version, not started)
+Make a DCP straight from Resolve's Deliver page, with no intermediate file. easyDCP does it as a built-in part
+of Resolve (`libfraunhoferdcp.dylib` in the app bundle, seen in 20.0.1), which isn't open to others. Our way in is
+Resolve's **IO Encode Plugin SDK**.
+
+**Design**
+- **It lives in this repository,** so the plugin and the engine always have the same version, tests and release.
+  Move it out only if someone else maintains it, or it needs another licence or release schedule.
+- **Connector** (`src/plugins/resolve/`, C++): a `.dvcp.bundle` that adds KDCP and its settings to the Deliver page,
+  and passes on frames and sound.
+- **Live input** (a new crate in `src/crates/`): receives them and makes the DCP through the usual pipeline.
+- **KDCP runs as its own process, never inside Resolve.** Its memory guard may close the program (Phase 14), which
+  would take Resolve down with it.
+- **The SDK's files stay out of git:** no licence was found in the headers searched. The build uses the copy that Resolve installs
+  (`/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/CodecPlugin`).
+
+**Known from the SDK's files, not tried yet:** 8- and 16-bit RGB (interleaved or planar) and YUV; a plugin can add its
+own container; colour primaries, transfer and range are passed as properties; plugins go in Resolve's `IOPlugins` folder.
+
+**Tasks**
+- [ ] **R0. Prototype, before anything else:** appears in the Deliver page, receives frames, and reports their format,
+      bit depth, colour, range and order. It must answer:
+      - does it need Resolve Studio? (forum posts and MainConcept's page say so; not confirmed for current versions);
+      - how can the output be a DCP folder, when Resolve expects one file?
+      - which colours arrive, and are the tags right?
+- [ ] **R1. Live input** and the link between the two processes: cancelling, errors shown in Resolve, a slow encoder
+      holding Resolve back, and memory limits.
+- [ ] **R2. Deliver page settings:** container, 2K/4K, quality, bandwidth, content kind and title.
+- [ ] **R3. Sound:** channel mapping from Resolve's tracks, up to 7.1.
+- [ ] **R4. Checks:** the same timeline through the plugin and through ProRes gives the same picture; the usual
+      verifiers; speed against Resolve's own easyDCP.
+- [ ] **R5. Install and remove** from the KDCP app, and the documentation.
+
+**If the plugin route fails** (no Studio, or R0 finds a blocker): a Resolve script that renders ProRes and hands it to
+KDCP. Blackmagic's scripting guide is also written for Studio.
+
 ---
 
 ## 9. Testing strategy
@@ -1651,6 +1688,7 @@ constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
 | 2026-12-31 | KDCP ends itself only if swap is still growing 10 s after the alarm, and the Editor first copies unsaved changes to `Recovered` in the project folder | Stuck work that isn't growing is no danger, and ending the app loses changes |
 | 2026-12-31 | After a seek to a picture that isn't an IDR, software helps VideoToolbox again (it reverses part of Ketkino 104c330) | Without it some seeks gave the wrong pictures. It costs time: about 0.5 s per random seek in a 4K open-GOP file |
 | 2026-12-31 | The next release is **1.1.0**, not a new 1.0 | User decision. 1.0.0 was tagged on 2026-10-13, and two different apps must not share a number |
+| 2026-12-31 | New Phase 16, a DaVinci Resolve plugin, for a future version; it lives in this repository and runs KDCP as a separate process | User asked for it after easyDCP's integration in Resolve. One repository keeps plugin and engine on the same version |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -2520,3 +2558,5 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   `comparison.md`, `development.md` with the roadmap) and `CHANGELOG.md`. Benchmark charts, light and dark, come from
   `src/scripts/benchmark_charts.py`. Corrected: native Apple Silicon is no longer listed as an advantage over easyDCP
   and DCP-o-matic (both are native too), and the test suite, not every make, runs the outside verifiers.
+- 2026-12-31 — **Phase 16 planned: DaVinci Resolve plugin**, for a future version. Only the SDK's documentation and headers
+  were read; nothing is built. First step: the R0 prototype. Open question: does the user have Resolve Studio?
