@@ -3178,6 +3178,7 @@ dependencies = [
 name = "ketkino-format"
 version = "0.1.0"
 dependencies = [
+ "filmcraft-aac",
  "filmcraft-ac3",
  "filmcraft-bitstream",
  "filmcraft-h264",

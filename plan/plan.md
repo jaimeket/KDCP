@@ -2430,7 +2430,7 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     44 GB, macOS ran out of compressor segments (42 swap files), and `watchdogd` starved. The CPU
     front end reads the same frames, so it would have done the same.
   - **It also made wrong pictures:** that seek gave frames 4003, 4021, 4039 for 4000, 4001, 4002.
-  - **Fixed in Ketkino** (branch `fix/stuck-after-rejected-pictures`, to be merged before the pin moves): a failed picture blocks nothing, at most 32 pictures are held
+  - **Fixed in Ketkino** (merged into its `main`; the pin is now `12ae396`, which also brings Kicoder's 11 newer sound commits): a failed picture blocks nothing, at most 32 pictures are held
     back, and software fills in after an unclean seek. New test
     `seeking_into_an_open_gop_file_loses_no_pictures` fails on the old code.
   - **Safeguard in KDCP:** `kdcp-pipeline/src/memory.rs` (§13).
