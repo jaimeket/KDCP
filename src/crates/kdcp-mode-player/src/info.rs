@@ -51,6 +51,13 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, comp: &Composition, info: &CplInfo) {
             "none".into()
         },
     );
+    if comp.cpl.reels.iter().any(|r| r.immersive.is_some()) {
+        line(
+            ui,
+            "Immersive audio",
+            "yes (IAB); the Player plays the main sound".into(),
+        );
+    }
     let starts = comp.reel_starts();
     line(
         ui,
@@ -87,9 +94,8 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, comp: &Composition, info: &CplInfo) {
     }
     if info.encrypted {
         kdcp_ui::widgets::section(ui, t, "Keys");
-        let missing = comp.missing_keys();
         for (kind, id) in &info.key_ids {
-            let have = !missing.contains(id);
+            let have = comp.has_key(*id);
             ui.label(
                 RichText::new(format!("{} {kind} {id}", if have { "✓" } else { "✗" }))
                     .small()

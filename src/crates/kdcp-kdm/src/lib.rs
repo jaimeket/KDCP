@@ -9,7 +9,7 @@
 //!  16  structure id            f1dc1244 60169a0e 85bc3006 42f866ab
 //!  20  signer thumbprint       SHA-1 of the KDM signer certificate's TBS
 //!  16  CPL id
-//!   4  key type                "MDIK" picture, "MDAK" sound, "MDSK" subtitles, …
+//!   4  key type                "MDIK" picture, "MDAK" sound, "MDSK" subtitles, "MDEK" immersive audio
 //!  16  key id
 //!  25  not valid before        "2026-10-09T12:00:00+00:00"
 //!  25  not valid after
@@ -33,6 +33,10 @@ pub const KDM_NS: &str = "http://www.smpte-ra.org/schemas/430-1/2006/KDM";
 const XENC_NS: &str = "http://www.w3.org/2001/04/xmlenc#";
 const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const KEY_TYPE_SCOPE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#kdm-key-type";
+/// Scope of the immersive audio key type `MDEK` (ST 430-1 table 4).
+const IMMERSIVE_KEY_TYPE: &str = "MDEK";
+const IMMERSIVE_KEY_TYPE_SCOPE: &str = "http://www.dolby.com/cp850/2012/KDM#kdm-key-type";
+const FORENSIC_IMMERSIVE: &str = "http://www.smpte-ra.org/430-1/2019/KDM#mrkflg-enh-audio-disable";
 const MESSAGE_TYPE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#kdm-key-type";
 const FORENSIC_PICTURE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#mrkflg-picture-disable";
 /// DCI "selective audio FM mark flag": channels above 12 carry data (motion, sync, sign language
@@ -40,7 +44,8 @@ const FORENSIC_PICTURE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#mrkflg-pi
 const FORENSIC_AUDIO_ABOVE: &str =
     "http://www.dcimovies.com/430-1/2006/KDM#mrkflg-audio-disable-above-channel-";
 const LAST_SOUND_CHANNEL: u8 = 12;
-const SIGN_LANGUAGE_CHANNEL: u8 = 15;
+/// The sync signal of immersive audio; sign language video is in 15.
+const FIRST_DATA_CHANNEL: u8 = 14;
 const FORENSIC_AUDIO: &str = "http://www.smpte-ra.org/430-1/2006/KDM#mrkflg-audio-disable";
 const STRUCTURE_ID: [u8; 16] = [
     0xf1, 0xdc, 0x12, 0x44, 0x60, 0x16, 0x9a, 0x0e, 0x85, 0xbc, 0x30, 0x06, 0x42, 0xf8, 0x66, 0xab,
@@ -70,7 +75,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// One content key as KDMs deliver it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KdmKey {
-    /// `MDIK`, `MDAK`, `MDSK`, …
+    /// `MDIK`, `MDAK`, `MDSK`, `MDEK`, …
     pub key_type: String,
     pub key_id: Uuid,
     pub key: [u8; 16],
@@ -145,8 +150,8 @@ pub struct KdmRequest<'a> {
     pub content_authenticator: Option<String>,
     pub disable_forensic_picture: bool,
     pub disable_forensic_audio: bool,
-    /// Keep forensic marks out of the data channels (13 to 16). Needed when channel 15 holds
-    /// sign language video.
+    /// Keep forensic marks out of the data channels (13 to 16). Needed when channel 14 holds
+    /// the sync signal of immersive audio, or 15 sign language video.
     pub protect_data_channels: bool,
     pub formulation: Formulation,
     /// Base64 thumbprints of the screen's other trusted devices (used by
@@ -171,7 +176,12 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
     let mut cipher_xml = String::new();
     for k in req.keys {
         keys_xml.push_str(&format!(
-            "          <TypedKeyId>\n            <KeyType scope=\"{KEY_TYPE_SCOPE}\">{}</KeyType>\n            <KeyId>urn:uuid:{}</KeyId>\n          </TypedKeyId>\n",
+            "          <TypedKeyId>\n            <KeyType scope=\"{}\">{}</KeyType>\n            <KeyId>urn:uuid:{}</KeyId>\n          </TypedKeyId>\n",
+            if k.key_type == IMMERSIVE_KEY_TYPE {
+                IMMERSIVE_KEY_TYPE_SCOPE
+            } else {
+                KEY_TYPE_SCOPE
+            },
             esc(&k.key_type),
             k.key_id
         ));
@@ -225,6 +235,11 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
         forensic.push_str(&format!(
             "          <ForensicMarkFlag>{FORENSIC_AUDIO}</ForensicMarkFlag>\n"
         ));
+        if req.keys.iter().any(|k| k.key_type == IMMERSIVE_KEY_TYPE) {
+            forensic.push_str(&format!(
+                "          <ForensicMarkFlag>{FORENSIC_IMMERSIVE}</ForensicMarkFlag>\n"
+            ));
+        }
     }
     if req.protect_data_channels && flags_ok {
         forensic.push_str(&format!(
@@ -309,8 +324,8 @@ pub struct Kdm {
     pub key_ids: Vec<(String, Uuid)>,
     pub forensic_picture_disabled: bool,
     pub forensic_audio_disabled: bool,
-    /// Audio is not marked above a channel at or below 14: sign language video in channel 15
-    /// survives.
+    /// Audio is not marked above a channel at or below 13: the sync signal in channel 14 and
+    /// sign language video in 15 survive.
     pub protects_data_channels: bool,
     /// The KDM signer's leaf certificate (from the signature's KeyInfo).
     pub signer: Certificate,
@@ -413,7 +428,7 @@ impl Kdm {
             protects_data_channels: flags.iter().any(|f| {
                 f.strip_prefix(FORENSIC_AUDIO_ABOVE)
                     .and_then(|n| n.parse::<u8>().ok())
-                    .is_some_and(|n| n < SIGN_LANGUAGE_CHANNEL)
+                    .is_some_and(|n| n < FIRST_DATA_CHANNEL)
             }),
             signer: chain.leaf().clone(),
             cipher_values,

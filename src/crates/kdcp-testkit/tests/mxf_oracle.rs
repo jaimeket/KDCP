@@ -5,7 +5,11 @@ use std::path::Path;
 use kdcp_core::{FrameRate, Uuid};
 use kdcp_j2k::{J2kEncoder, J2kParams, OpenJpeg, Xyz12Image};
 use kdcp_mxf::mca::{Mca, Soundfield};
-use kdcp_mxf::{ContentKey, Essence, PictureInfo, SoundInfo, TrackFileWriter, WriterOptions, ul};
+use kdcp_mxf::sync::{self, SyncSignal, SyncUnit};
+use kdcp_mxf::{
+    ContentKey, Descriptor, Essence, ImmersiveInfo, PictureInfo, SoundInfo, TrackFile,
+    TrackFileWriter, WriterOptions, ul,
+};
 use kdcp_testkit::{Tool, require, run_tool};
 
 fn j2c_frames(n: u32) -> Vec<Vec<u8>> {
@@ -522,5 +526,170 @@ fn stereoscopic_picture_matches_asdcplib() {
     for i in 0..4 {
         assert_eq!(tf.read_eye(i as u64, false, None).unwrap(), left[i]);
         assert_eq!(tf.read_eye(i as u64, true, None).unwrap(), right[i]);
+    }
+}
+
+fn write_immersive(path: &Path, frames: &[Vec<u8>], first_frame: u32, opts: WriterOptions) {
+    let essence = Essence::Immersive(ImmersiveInfo {
+        edit_rate: FrameRate::FPS_24,
+        version: 1,
+        max_channels: Some(10),
+        max_objects: Some(118),
+        id: Some(Uuid::new_v4()),
+        first_frame,
+        sample_rate: None,
+    });
+    let mut w = TrackFileWriter::create(path, essence, opts).unwrap();
+    for f in frames {
+        w.write_frame(f).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+/// Immersive audio (ST 429-18): the same structure as asdcp-wrap's file but for the track names,
+/// each side reads the other's, and encryption opens in asdcplib.
+#[test]
+fn immersive_audio_matches_asdcplib() {
+    if require(Tool::AsdcpWrap).is_none() || require(Tool::Klvwalk).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let frames = kdcp_testkit::iab::frames(30, 24);
+    let asset = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+    let ours = dir.path().join("ours.mxf");
+    let opts = WriterOptions {
+        asset_id: asset,
+        ..WriterOptions::default()
+    };
+    write_immersive(&ours, &frames, 0, opts);
+    let info = run_tool(Tool::AsdcpInfo, &["-i", "-d", s(&ours)]).unwrap();
+    for want in ["(30 edit units)", &format!("AssetUUID: {asset}")] {
+        assert!(info.contains(want), "{info}");
+    }
+
+    let input = dir.path().join("in");
+    std::fs::create_dir(&input).unwrap();
+    for (i, f) in frames.iter().enumerate() {
+        std::fs::write(input.join(format!("{i:06}.atmos")), f).unwrap();
+    }
+    let reference = dir.path().join("ref.mxf");
+    let id = asset.to_string();
+    let args = ["-L", "-p", "24", "-a", &id, s(&input), s(&reference)];
+    run_tool(Tool::AsdcpWrap, &args).unwrap();
+    // The names differ on purpose, and with them the lengths of the sets that hold them.
+    let dump = |p: &Path| -> Vec<String> {
+        normalise(&run_tool(Tool::Klvwalk, &["-r", s(p)]).unwrap())
+            .into_iter()
+            .filter(|l| !["  Name = ", "TrackName = "].iter().any(|n| l.contains(n)))
+            .map(|l| {
+                if l.contains("(Track)") || l.contains("(SourcePackage)") {
+                    "named set".into()
+                } else {
+                    l
+                }
+            })
+            .collect()
+    };
+    assert_eq!(dump(&reference), dump(&ours));
+
+    // asdcplib's file in our reader.
+    let mut tf = TrackFile::open(&reference).unwrap();
+    assert_eq!(
+        (tf.asset_id(), tf.duration(), tf.edit_rate()),
+        (asset, 30, (24, 1))
+    );
+    let Descriptor::Immersive {
+        version,
+        max_channels,
+        first_frame,
+        ..
+    } = *tf.descriptor()
+    else {
+        panic!("{:?}", tf.descriptor());
+    };
+    assert_eq!((version, max_channels, first_frame), (Some(1), Some(10), 0));
+    for (i, f) in frames.iter().enumerate() {
+        assert_eq!(&tf.read_frame(i as u64, None).unwrap(), f);
+    }
+
+    // Ours, encrypted, in asdcplib's unwrapper.
+    let key = ContentKey::generate();
+    let hex: String = key.key.iter().map(|b| format!("{b:02x}")).collect();
+    let enc = dir.path().join("enc.mxf");
+    let opts = WriterOptions {
+        key: Some(key),
+        ..WriterOptions::default()
+    };
+    write_immersive(&enc, &frames, 0, opts);
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    run_tool(
+        Tool::AsdcpUnwrap,
+        &["-k", &hex, "-m", s(&enc), s(&out.join("f"))],
+    )
+    .unwrap();
+    let mut got: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    got.sort();
+    assert_eq!(got.len(), 30);
+    for (p, f) in got.iter().zip(&frames) {
+        assert_eq!(&std::fs::read(p).unwrap(), f);
+    }
+}
+
+/// The ST 430-12 sync signal in channel 14 is asdcplib's: the same packets, and the same samples to within rounding.
+#[test]
+fn sync_signal_matches_asdcplib() {
+    if require(Tool::AsdcpWrap).is_none() || require(Tool::Ffmpeg).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("in.wav");
+    let tone = "anullsrc=r=48000:cl=7.1";
+    let args = [
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        tone,
+        "-t",
+        "2",
+        "-c:a",
+        "pcm_s24le",
+        s(&wav),
+    ];
+    run_tool(Tool::Ffmpeg, &args).unwrap();
+    let mxf = dir.path().join("sync.mxf");
+    run_tool(Tool::AsdcpWrap, &["-s", "-p", "24", s(&wav), s(&mxf)]).unwrap();
+    let mut tf = TrackFile::open(&mxf).unwrap();
+    let Descriptor::Sound { channels, .. } = *tf.descriptor() else {
+        panic!("{:?}", tf.descriptor());
+    };
+    let channels = channels as usize;
+    let mut ours = SyncSignal::new(tf.asset_id(), FrameRate::FPS_24, 48_000).unwrap();
+    for unit in 0..tf.duration() {
+        let theirs = tf.read_frame(unit, None).unwrap();
+        let read = SyncUnit::read(&theirs, channels, 48_000).expect("a sync packet");
+        assert!(
+            read.matches(tf.asset_id(), unit, FrameRate::FPS_24),
+            "{read:?}"
+        );
+        let mut mine = vec![0u8; theirs.len()];
+        ours.fill(&mut mine, channels);
+        let value = |b: &[u8]| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
+        for (i, (a, b)) in mine
+            .chunks(channels * 3)
+            .zip(theirs.chunks(channels * 3))
+            .enumerate()
+        {
+            let at = sync::CHANNEL * 3;
+            let (a, b) = (value(&a[at..]), value(&b[at..]));
+            // asdcplib's sine table is rounded: at most 17 of 8,388,607 off.
+            assert!((a - b).abs() <= 17, "unit {unit} sample {i}: {a} and {b}");
+        }
     }
 }

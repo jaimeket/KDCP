@@ -74,6 +74,21 @@ pub struct Film {
     pub reference: Option<Reference>,
     /// A video of a sign language interpreter, carried in sound channel 15.
     pub sign_language: Option<SignLanguage>,
+    /// Immersive audio made elsewhere, packaged next to the sound.
+    pub immersive_audio: Option<ImmersiveAudio>,
+}
+
+/// Finished immersive audio (IAB, SMPTE ST 2098-2) to carry in the DCP as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImmersiveAudio {
+    /// Unencrypted ST 429-18 track files that play one after the other from the DCP's start:
+    /// one for the whole film, or one per reel of the mix.
+    pub files: Vec<PathBuf>,
+}
+
+impl ImmersiveAudio {
+    /// Sound channels a DCP with immersive audio has: channel 14 holds the sync signal.
+    pub const CHANNELS: u16 = 16;
 }
 
 /// Sign language video (ISDCF Document 13).
@@ -125,6 +140,7 @@ impl Default for Film {
             output: None,
             reference: None,
             sign_language: None,
+            immersive_audio: None,
         }
     }
 }
@@ -935,7 +951,8 @@ impl Film {
             territory: i.territory.clone(),
             rating: i.rating.clone(),
             audio: audio.into(),
-            audio_extras: Vec::new(),
+            // ISDCF's registry has IAB in place of the older trade names.
+            audio_extras: self.immersive_audio.iter().map(|_| "IAB".into()).collect(),
             resolution: match self.dcp.resolution {
                 Resolution::TwoK => "2K".into(),
                 Resolution::FourK => "4K".into(),
@@ -1021,6 +1038,7 @@ impl Film {
             content: Vec::new(),
             output: None,
             sign_language: None,
+            immersive_audio: None,
             ..self.clone()
         }
     }

@@ -166,6 +166,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     }
     let sign_warnings = crate::audio::check_sign_language(film, len)?;
     let fps = playlist.frame_rate;
+    let immersive = crate::immersive::check(film, fps, len)?;
     let reels = playlist.reels(film);
     let params = match film.dcp.resolution {
         Resolution::TwoK => J2kParams::cinema_2k(film.dcp.bandwidth_mbps, fps),
@@ -202,7 +203,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     }
 
     // 4. Keys (reused from keys.kdcp so existing KDMs keep working).
-    let (pic_key, snd_key, sub_key) = if film.dcp.encrypted {
+    let (pic_key, snd_key, sub_key, ia_key) = if film.dcp.encrypted {
         let pd = opts
             .project_dir
             .as_deref()
@@ -211,10 +212,21 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         if has_tracks {
             kinds.push("MDSK");
         }
+        if immersive.is_some() {
+            kinds.push(crate::immersive::KEY_TYPE);
+        }
         let mut keys = content_keys(pd, &kinds)?.into_iter();
-        (keys.next(), keys.next(), keys.next())
+        let (pic, snd) = (keys.next(), keys.next());
+        let sub = if has_tracks { keys.next() } else { None };
+        (pic, snd, sub, keys.next())
     } else {
-        (None, None, None)
+        (None, None, None, None)
+    };
+
+    // Immersive audio before the long work: every frame is checked as it is copied.
+    let immersive_tracks = match &immersive {
+        Some(i) => Some(i.write(&reels, &dir, fps, ia_key.clone(), &opts.cancel)?),
+        None => None,
     };
 
     // 4. Picture.
@@ -265,6 +277,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let (mut warnings, concealed_audio_seconds) =
         crate::audio::sound_warnings(pfilm, &sound_stats)?;
     warnings.extend(sign_warnings);
+    warnings.extend(immersive.into_iter().flat_map(|i| i.warnings));
 
     let text = crate::text::write_tracks(
         pfilm,
@@ -336,6 +349,9 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
                     id: Uuid::new_v4(),
                     markers: reel_markers,
                 }),
+                immersive: immersive_tracks
+                    .as_ref()
+                    .map(|t| asset(t[ri].0, n, &ia_key)),
             }
         })
         .collect();
@@ -395,6 +411,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
                 .flat_map(|t| {
                     std::iter::once((t.id, t.file_name.clone())).chain(t.extra.iter().cloned())
                 })
+                .chain(immersive_tracks.iter().flatten().cloned())
                 .map(|(id, file_name)| TrackFileEntry { id, file_name }),
         )
         .collect();
@@ -505,8 +522,8 @@ pub(crate) fn prepare_output(dir: &Path, overwrite: bool) -> anyhow::Result<()> 
     std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))
 }
 
-/// The film's content keys of each kind (`MDIK` picture, `MDAK` sound, `MDSK` subtitles),
-/// from `keys.kdcp`, generating and saving any that are missing.
+/// The film's content keys of each kind (`MDIK` picture, `MDAK` sound, `MDSK` subtitles, `MDEK`
+/// immersive audio), from `keys.kdcp`, generating and saving any that are missing.
 pub(crate) fn content_keys(project_dir: &Path, kinds: &[&str]) -> anyhow::Result<Vec<ContentKey>> {
     let mut store = KeyStore::load(project_dir)?;
     let mut changed = false;

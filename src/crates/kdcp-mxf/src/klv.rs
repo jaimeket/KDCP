@@ -319,6 +319,9 @@ pub mod props {
     pub const AVG_BPS: Prop = Static(0x3d09, u(0x060e2b34_01010105_04020303_05000000));
     pub const CHANNEL_ASSIGNMENT: Prop = Static(0x3d32, u(0x060e2b34_01010107_04020101_05000000));
     pub const DATA_ESSENCE_CODING: Prop = Static(0x3e01, u(0x060e2b34_01010103_04030302_00000000));
+    /// The same tag under the name ST 429-18 gives it.
+    pub const DATA_ESSENCE_CODING_IA: Prop =
+        Static(0x3e01, u(0x060e2b34_01010105_04030302_00000000));
     // Index table segment
     pub const INDEX_EDIT_RATE: Prop = Static(0x3f0b, u(0x060e2b34_01010105_05300406_00000000));
     pub const INDEX_START: Prop = Static(0x3f0c, u(0x060e2b34_01010105_07020103_010a0000));

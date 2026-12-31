@@ -8,8 +8,8 @@ use kdcp_core::{Timestamp, Uuid};
 use roxmltree::{Document, Node};
 
 use crate::cpl::{
-    CompositionMetadata, ContentKind, Cpl, Marker, PictureAsset, Rating, Reel, ReelAsset,
-    ReelMarkers,
+    CompositionMetadata, ContentKind, Cpl, IMMERSIVE_DATA_TYPE, Marker, PictureAsset, Rating, Reel,
+    ReelAsset, ReelMarkers,
 };
 use crate::pkl::{PackageAsset, Pkl};
 use crate::{Error, Result, Standard};
@@ -200,6 +200,10 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
                     .and_then(|s| text(s, "Language"))
                     .map(|l| l.trim().to_string()),
                 markers,
+                immersive: list
+                    .and_then(|l| children(l, "AuxData").find(|a| is_immersive(*a)))
+                    .map(reel_asset)
+                    .transpose()?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -236,6 +240,27 @@ pub fn parse_cpl(path: &Path, xml: &str) -> Result<Cpl> {
             .and_then(composition_metadata),
         reels,
     })
+}
+
+fn is_immersive(aux: Node) -> bool {
+    text(aux, "DataType").is_some_and(|t| t.trim().eq_ignore_ascii_case(IMMERSIVE_DATA_TYPE))
+}
+
+/// Tracks of the CPL that [`Cpl`] has no place for, so a new CPL made from it would lose them.
+pub fn tracks_not_kept(path: &Path, xml: &str) -> Result<Vec<&'static str>> {
+    let doc = parse(path, xml)?;
+    let mut out = Vec::new();
+    for n in doc.descendants().filter(Node::is_element) {
+        let what = match n.tag_name().name() {
+            "MainClosedCaption" | "MainCaption" => "closed captions",
+            "AuxData" if !is_immersive(n) => "auxiliary data that isn't immersive audio (IAB)",
+            _ => continue,
+        };
+        if !out.contains(&what) {
+            out.push(what);
+        }
+    }
+    Ok(out)
 }
 
 /// ST 429-16 composition metadata (SMPTE only), as far as KDCP writes it.
@@ -398,6 +423,7 @@ mod tests {
                     stereo: false,
                 }),
                 sound: Some(asset(4, None)),
+                immersive: Some(asset(8, Some(Uuid::from_u128(9)))),
                 subtitle: None,
                 subtitle_language: None,
                 markers: Some(ReelMarkers {
@@ -422,7 +448,13 @@ mod tests {
     fn cpl_round_trips_through_xml() {
         let cpl = sample_cpl();
         let xml = cpl.to_xml(Standard::Smpte, None).unwrap();
-        assert_eq!(parse_cpl(Path::new("cpl.xml"), &xml).unwrap(), cpl);
+        let path = Path::new("cpl.xml");
+        assert_eq!(parse_cpl(path, &xml).unwrap(), cpl);
+        assert!(tracks_not_kept(path, &xml).unwrap().is_empty());
+        // Another kind of aux data is not taken for immersive audio.
+        let other = xml.replace("0e090604", "0e090607");
+        assert_eq!(parse_cpl(path, &other).unwrap().reels[0].immersive, None);
+        assert_eq!(tracks_not_kept(path, &other).unwrap().len(), 1);
     }
 
     #[test]

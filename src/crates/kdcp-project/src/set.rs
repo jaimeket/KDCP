@@ -74,6 +74,16 @@ fn shorthand(path: &str, raw: &str) -> Result<Option<Value>> {
             serde_json::to_value(crate::SignLanguage::new(raw)).expect("SignLanguage serialises")
         }));
     }
+    // `immersive_audio=<MXF>` adds the track, `immersive_audio=["reel1.mxf","reel2.mxf"]` several
+    // in order, and `immersive_audio=none` takes it off.
+    if path == "immersive_audio" && !raw.starts_with('{') {
+        let files = match serde_json::from_str(raw) {
+            Ok(Value::Array(files)) => Value::Array(files),
+            _ if raw.eq_ignore_ascii_case("none") => return Ok(Some(Value::Null)),
+            _ => serde_json::json!([raw]),
+        };
+        return Ok(Some(serde_json::json!({ "files": files })));
+    }
     if path.ends_with("video.fit") && !raw.starts_with('{') {
         let v = match raw.to_ascii_lowercase().as_str() {
             "fit" => serde_json::json!({"mode": "fit"}),
@@ -176,6 +186,14 @@ mod tests {
         assert_eq!((s.path.to_str(), &*s.language), (Some("sign.webm"), "fsl"));
         apply(&mut f, "sign_language=none").unwrap();
         assert_eq!(f.sign_language, None);
+        let files = |f: &Film| f.immersive_audio.clone().map(|i| i.files);
+        apply(&mut f, "immersive_audio=mix.mxf").unwrap();
+        assert_eq!(files(&f), Some(vec!["mix.mxf".into()]));
+        assert!(f.isdcf_name("20261231").build().contains("-IAB_"));
+        apply(&mut f, r#"immersive_audio=["r1.mxf","r2.mxf"]"#).unwrap();
+        assert_eq!(files(&f), Some(vec!["r1.mxf".into(), "r2.mxf".into()]));
+        apply(&mut f, "immersive_audio=none").unwrap();
+        assert_eq!(files(&f), None);
     }
 
     #[test]

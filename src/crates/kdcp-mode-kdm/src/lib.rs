@@ -801,8 +801,8 @@ impl KdmMode {
             )
             .on_hover_text(
                 "For DCPs with motion data, a sync signal or sign language video in channels 13 to \
-                 15, which marks would damage. Always on when KDCP knows the DCP has sign \
-                 language video",
+                 15, which marks would damage. Always on when KDCP knows the DCP has immersive \
+                 audio or sign language video",
             );
         });
         if !ok {

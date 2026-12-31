@@ -124,6 +124,36 @@ fn editor_opens_a_project() {
     );
 }
 
+#[test]
+fn editor_lists_immersive_audio_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(project) = project_with_clip(dir.path()) else {
+        return;
+    };
+    let mut film = kdcp_project::Film::load(&project).unwrap();
+    film.immersive_audio = Some(kdcp_project::ImmersiveAudio {
+        files: vec![dir.path().join("mix.mxf")],
+    });
+    film.audio.channels = 16;
+    film.save(&project).unwrap();
+    let mut h = harness(&dir.path().join("config"));
+    h.state_mut().open_path(project.clone());
+    settle(&mut h);
+    h.get_by_label("DCP").click();
+    settle(&mut h);
+    h.get_by_label("Audio").click();
+    settle(&mut h);
+    h.get_by_label("mix.mxf");
+    h.get_by_label("Add track file…");
+    h.get_by_label("Remove").click();
+    settle(&mut h);
+    assert!(h.query_by_label("mix.mxf").is_none());
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    let saved = kdcp_project::Film::load(&project).unwrap();
+    assert!(saved.immersive_audio.is_none());
+}
+
 /// Renders the window to `$KDCP_SCREENSHOT` (a .png path) for a visual check. With
 /// `KDCP_SCREENSHOT_PROJECT=1` a project with a clip is open, or the project folder it names
 /// (made with `kdcp new/add/set`); `KDCP_SCREENSHOT_DCP=<folder>` opens a DCP in the Player

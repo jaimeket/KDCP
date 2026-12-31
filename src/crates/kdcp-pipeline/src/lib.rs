@@ -21,6 +21,7 @@ pub mod certs;
 pub mod edit;
 pub mod examine;
 mod imf;
+mod immersive;
 pub mod j2k_source;
 pub mod kdm;
 mod make;

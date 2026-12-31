@@ -35,6 +35,20 @@ pub enum Descriptor {
         language: String,
         resources: Vec<(Uuid, String)>,
     },
+    /// Immersive audio (ST 429-18).
+    Immersive {
+        version: Option<u8>,
+        max_channels: Option<u16>,
+        max_objects: Option<u16>,
+        id: Option<Uuid>,
+        /// The edit unit that plays with the first picture.
+        first_frame: u32,
+        sample_rate: Option<u32>,
+    },
+    /// Other auxiliary data (ST 429-14), known only by its coding label.
+    AuxData {
+        coding: Ul,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -230,8 +244,42 @@ impl TrackFile {
                     },
                     d,
                 )
+            } else if let Some(d) =
+                find(&ul::IMMERSIVE_DESCRIPTOR).or_else(|| find(&ul::AUX_DATA_DESCRIPTOR))
+            {
+                let coding = d
+                    .get(&prop_ul(klv::props::DATA_ESSENCE_CODING_IA))
+                    .or_else(|| d.get(&prop_ul(klv::props::DATA_ESSENCE_CODING)))
+                    .and_then(|b| b.try_into().ok())
+                    .unwrap_or_default();
+                let sub = find(&ul::IMMERSIVE_SUBDESCRIPTOR);
+                let get = |u: &Ul| sub.and_then(|s| s.get(u));
+                let short = |u: &Ul| {
+                    get(u)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u16::from_be_bytes)
+                };
+                (
+                    if coding == ul::IMMERSIVE_CODING {
+                        Descriptor::Immersive {
+                            version: get(&dynamic::IA_VERSION).and_then(|b| b.first().copied()),
+                            max_channels: short(&dynamic::IA_MAX_CHANNELS),
+                            max_objects: short(&dynamic::IA_MAX_OBJECTS),
+                            id: get(&dynamic::IA_ID).and_then(|b| Uuid::from_slice(b).ok()),
+                            first_frame: sub
+                                .and_then(|s| s.u32(&dynamic::IA_FIRST_FRAME))
+                                .unwrap_or(0),
+                            sample_rate: sub.and_then(|s| s.u32(&dynamic::IA_SAMPLE_RATE)),
+                        }
+                    } else {
+                        Descriptor::AuxData { coding }
+                    },
+                    d,
+                )
             } else {
-                return Err(bad("no picture, sound or timed-text descriptor"));
+                return Err(bad(
+                    "no picture, sound, timed-text or auxiliary data descriptor",
+                ));
             };
         let resource_streams: Vec<(Uuid, u32)> = sets
             .iter()

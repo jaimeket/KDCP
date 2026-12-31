@@ -14,6 +14,9 @@ pub const MSP_NS_SMPTE: &str =
 pub const MSP_NS_INTEROP: &str =
     "http://www.digicine.com/schemas/437-Y/2007/Main-Stereo-Picture-CPL";
 pub const META_NS: &str = "http://www.smpte-ra.org/schemas/429-16/2014/CPL-Metadata";
+/// Namespace and `DataType` of immersive audio in a CPL (ST 429-18 §14).
+pub const IMMERSIVE_NS: &str = "http://www.dolby.com/schemas/2012/AD";
+pub const IMMERSIVE_DATA_TYPE: &str = "urn:smpte:ul:060e2b34.04010105.0e090604.00000000";
 const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 
 /// CPL `ContentKind` values (ST 429-7 + ISDCF additions).
@@ -90,6 +93,9 @@ pub struct Reel {
     pub subtitle_language: Option<String>,
     /// `MainMarkers` (FFOC/LFOC etc.). Bv2.1 expects FFOC in the first reel and LFOC in the last.
     pub markers: Option<ReelMarkers>,
+    /// Immersive audio (`AuxData` of ST 429-18), played along with `sound`.
+    #[serde(default)]
+    pub immersive: Option<ReelAsset>,
 }
 
 /// CPL reel markers (ST 429-7 `MainMarkers`).
@@ -108,6 +114,16 @@ pub struct Marker {
 }
 
 impl Reel {
+    /// The reel's track files.
+    pub fn assets(&self) -> impl Iterator<Item = &ReelAsset> {
+        self.picture
+            .iter()
+            .map(|p| &p.asset)
+            .chain(&self.sound)
+            .chain(&self.subtitle)
+            .chain(&self.immersive)
+    }
+
     /// Duration of the reel (all assets must agree; the verifier checks this).
     pub fn duration(&self) -> u64 {
         self.picture
@@ -277,6 +293,12 @@ impl Cpl {
                     w.leaf("Language", l);
                 }
                 w.close("MainSubtitle");
+            }
+            if let Some(a) = &reel.immersive {
+                w.open("ia:AuxData", &[("xmlns:ia", IMMERSIVE_NS)]);
+                asset_fields(&mut w, a);
+                w.leaf("ia:DataType", IMMERSIVE_DATA_TYPE)
+                    .close("ia:AuxData");
             }
 
             if let (0, Some(m), false) = (i, &self.metadata, interop) {

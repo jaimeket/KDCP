@@ -7,7 +7,7 @@
 //! is written as a new asset, frame by frame. Only a new bit rate or resolution decodes the
 //! picture, and sound is never re-encoded.
 
-mod copy;
+pub(crate) mod copy;
 mod picture;
 mod project;
 mod timeline;
@@ -242,16 +242,18 @@ enum Kind {
     Picture,
     Sound,
     Subtitle,
+    Immersive,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Picture, Kind::Sound, Kind::Subtitle];
+    const ALL: [Kind; 4] = [Kind::Picture, Kind::Sound, Kind::Subtitle, Kind::Immersive];
 
     fn name(self) -> &'static str {
         match self {
             Kind::Picture => "picture",
             Kind::Sound => "sound",
             Kind::Subtitle => "subtitles",
+            Kind::Immersive => "immersive audio",
         }
     }
 
@@ -260,6 +262,7 @@ impl Kind {
             Kind::Picture => "MDIK",
             Kind::Sound => "MDAK",
             Kind::Subtitle => "MDSK",
+            Kind::Immersive => crate::immersive::KEY_TYPE,
         }
     }
 
@@ -268,6 +271,7 @@ impl Kind {
             Kind::Picture => r.picture.as_ref().map(|p| &p.asset),
             Kind::Sound => r.sound.as_ref(),
             Kind::Subtitle => r.subtitle.as_ref(),
+            Kind::Immersive => r.immersive.as_ref(),
         }
     }
 
@@ -276,6 +280,7 @@ impl Kind {
             Kind::Picture => r.picture.as_mut().map(|p| &mut p.asset),
             Kind::Sound => r.sound.as_mut(),
             Kind::Subtitle => r.subtitle.as_mut(),
+            Kind::Immersive => r.immersive.as_mut(),
         }
     }
 }
@@ -476,13 +481,13 @@ struct Edit<'a> {
     source: Cpl,
     fps: FrameRate,
     reels: Vec<OutReel>,
-    /// Per output reel: picture, sound, subtitles.
-    plan: Vec<[Action; 3]>,
+    /// Per output reel, by [`Kind`].
+    plan: Vec<[Action; 4]>,
     /// The new picture size and encoder settings.
     reencode: Option<((u32, u32), kdcp_j2k::J2kParams)>,
     keys: HashMap<Uuid, KdmKey>,
     /// The key each kind's new files get, where they are encrypted.
-    new_keys: [ContentKey; 3],
+    new_keys: [ContentKey; 4],
     notes: Vec<String>,
 }
 
@@ -516,16 +521,7 @@ impl<'a> Edit<'a> {
             .get(cpl_index)
             .with_context(|| format!("the DCP has no composition #{cpl_index}"))?;
         let source = file.cpl.clone();
-        // The CPL model holds one picture, sound and subtitle asset per reel.
-        for (tag, what) in [
-            ("MainClosedCaption", "closed captions"),
-            ("MainCaption", "closed captions"),
-            ("AuxData", "auxiliary data (Atmos)"),
-        ] {
-            if file.xml.contains(&format!("{tag}>")) {
-                bail!("the composition has {what}, which KDCP can't carry into an edited DCP yet");
-            }
-        }
+        check_tracks_kept(file)?;
         let references: Vec<Dcp> = opts
             .references
             .iter()
@@ -761,7 +757,7 @@ impl<'a> Edit<'a> {
         let mut plans = Vec::new();
         let mut notes = Vec::new();
         for (ri, r) in self.reels.iter().enumerate() {
-            let mut actions = [Action::None; 3];
+            let mut actions = [Action::None; 4];
             for kind in Kind::ALL {
                 actions[kind as usize] = self
                     .plan_track(kind, r, &uses, &mut notes)
@@ -1060,6 +1056,15 @@ impl<'a> Edit<'a> {
                                     self.tell(Stage::Audio, done[1], totals[1]);
                                 };
                                 output.sound(&mut self.sources(kind, r)?, &mut tick)?
+                            }
+                            Kind::Immersive => {
+                                if self.interop() {
+                                    bail!(
+                                        "this edit rewrites the immersive audio, which KDCP can \
+                                         only do in SMPTE DCPs"
+                                    );
+                                }
+                                output.immersive(&mut self.sources(kind, r)?)?
                             }
                             Kind::Subtitle if self.interop() => {
                                 let files: Vec<TextFile> = r
@@ -1472,12 +1477,22 @@ impl<'a> Edit<'a> {
                 cpl.id,
                 &cpl.content_title,
                 &keys,
-                crate::kdm::has_sign_language(cpl),
+                crate::kdm::has_data_channels(cpl),
                 own,
                 signer,
                 now,
             )?)),
         }
+    }
+}
+
+/// Fails when the composition has tracks that a CPL made from it would lose.
+pub(crate) fn check_tracks_kept(file: &kdcp_dcp::reader::CplFile) -> anyhow::Result<()> {
+    match kdcp_dcp::reader::tracks_not_kept(&file.path, &file.xml)?.first() {
+        Some(what) => {
+            bail!("the composition has {what}, which KDCP can't carry into a new DCP yet")
+        }
+        None => Ok(()),
     }
 }
 
@@ -1495,9 +1510,7 @@ pub(crate) fn composition_files(
 ) -> Vec<(Uuid, PathBuf)> {
     let mut ids: Vec<Uuid> = Vec::new();
     for r in &cpl.reels {
-        ids.extend(r.picture.iter().map(|p| p.asset.id));
-        ids.extend(r.sound.iter().map(|a| a.id));
-        ids.extend(r.subtitle.iter().map(|a| a.id));
+        ids.extend(r.assets().map(|a| a.id));
     }
     let mut files: Vec<(Uuid, PathBuf)> = Vec::new();
     for id in &ids {

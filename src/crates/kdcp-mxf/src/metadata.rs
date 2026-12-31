@@ -49,6 +49,7 @@ pub enum DescriptorInfo {
         language: String,
         resources: Vec<ResourceInfo>,
     },
+    Immersive(crate::ImmersiveInfo),
     Sound {
         sample_rate: u32,
         channels: u32,
@@ -171,6 +172,13 @@ fn essence_kind(d: &DescriptorInfo, stereo: bool) -> (Ul, Ul, Ul, &'static str, 
             "File Package: SMPTE 429-5 clip wrapping of D-Cinema Timed Text data",
             "Timed Text Track",
         ),
+        DescriptorInfo::Immersive(_) => (
+            ul::GC_IMMERSIVE,
+            ul::DATA_DEF_TIMED_TEXT, // the generic "data" definition
+            ul::ESSENCE_IMMERSIVE,
+            "File Package: SMPTE 429-18 frame wrapping of immersive audio data",
+            "Immersive Audio Track",
+        ),
     }
 }
 
@@ -184,9 +192,9 @@ pub fn partition_containers(info: &HeaderInfo) -> [Ul; 2] {
     };
     // asdcplib lists the generic "multiple" label alongside the specific one.
     match info.descriptor {
-        DescriptorInfo::Picture(_) | DescriptorInfo::TimedText { .. } => {
-            [ul::GC_MULTIPLE, specific]
-        }
+        DescriptorInfo::Picture(_)
+        | DescriptorInfo::TimedText { .. }
+        | DescriptorInfo::Immersive(_) => [ul::GC_MULTIPLE, specific],
         DescriptorInfo::Sound { .. } if info.encryption.is_some() => [ul::GC_MULTIPLE, specific],
         DescriptorInfo::Sound { .. } => [specific, ul::GC_MULTIPLE],
     }
@@ -456,6 +464,42 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
                 s.finish(&mut sets);
             }
         }
+        DescriptorInfo::Immersive(ia) => {
+            let d = |u| Prop::Dynamic(u);
+            let mut s = LocalSet::new(ul::IMMERSIVE_DESCRIPTOR, descriptor_id, &mut primer);
+            s.prop(
+                &mut primer,
+                d(sub_descriptors_ul),
+                &refs(&[subdescriptor_id]),
+            );
+            file_descriptor(&mut s, &mut primer, &edit_rate, &duration, container);
+            s.prop(
+                &mut primer,
+                p::DATA_ESSENCE_CODING_IA,
+                &ul::IMMERSIVE_CODING,
+            );
+            s.finish(&mut sets);
+            let mut s = LocalSet::new(ul::IMMERSIVE_SUBDESCRIPTOR, subdescriptor_id, &mut primer);
+            if let Some(v) = ia.id {
+                s.prop(&mut primer, d(dynamic::IA_ID), v.as_bytes());
+            }
+            s.prop(
+                &mut primer,
+                d(dynamic::IA_FIRST_FRAME),
+                &u32v(ia.first_frame),
+            );
+            if let Some(v) = ia.max_channels {
+                s.prop(&mut primer, d(dynamic::IA_MAX_CHANNELS), &u16v(v));
+            }
+            if let Some(v) = ia.max_objects {
+                s.prop(&mut primer, d(dynamic::IA_MAX_OBJECTS), &u16v(v));
+            }
+            s.prop(&mut primer, d(dynamic::IA_VERSION), &u8v(ia.version));
+            if let Some(v) = ia.sample_rate {
+                s.prop(&mut primer, d(dynamic::IA_SAMPLE_RATE), &rational(v, 1));
+            }
+            s.finish(&mut sets);
+        }
         DescriptorInfo::Picture(j2k) => {
             let stereo_sub = if info.stereo { id() } else { Uuid::nil() };
             let subs: Vec<Uuid> = if info.stereo {
@@ -554,7 +598,9 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
     }
     if matches!(
         info.descriptor,
-        DescriptorInfo::Picture(_) | DescriptorInfo::TimedText { .. }
+        DescriptorInfo::Picture(_)
+            | DescriptorInfo::TimedText { .. }
+            | DescriptorInfo::Immersive(_)
     ) {
         primer.tag(p::DELTA_ENTRIES);
     }

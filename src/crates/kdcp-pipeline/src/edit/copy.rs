@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use kdcp_core::{FrameRate, Uuid};
+use kdcp_mxf::mca::McaChannel;
+use kdcp_mxf::sync::{self, SyncSignal, SyncUnit};
 use kdcp_mxf::{
-    ContentKey, Descriptor, Essence, PictureInfo, SoundInfo, TimedTextInfo, TrackFile,
-    TrackFileWriter, WriterOptions,
+    ContentKey, Descriptor, Essence, ImmersiveInfo, PictureInfo, SoundInfo, TimedTextInfo,
+    TrackFile, TrackFileWriter, WriterOptions,
 };
 use kdcp_subs::{SpliceOptions, SplicePiece, splice_dcp_xml};
 
@@ -161,12 +163,77 @@ impl Output<'_> {
             channel_assignment: first.file.channel_assignment(),
             mca: first.file.mca().cloned(),
         });
+        // The sync signal of immersive audio names the sound file and counts from its start, so
+        // the new file gets its own.
+        let labelled = first.file.mca().is_some_and(|m| {
+            m.channels
+                .iter()
+                .any(|(_, l, _)| l.dictionary_id == McaChannel::FskSync.dictionary_id())
+        });
+        let has_sync = labelled
+            || SyncUnit::read(&sources[0].read(0, false)?, channels as usize, sample_rate)
+                .is_some();
         let (mut w, written) = self.writer("pcm", essence, false)?;
+        let mut sync = if has_sync && channels as usize > sync::CHANNEL {
+            Some(
+                SyncSignal::new(written.id, self.fps, sample_rate)
+                    .context("the immersive audio's sync signal can't be made at this rate")?,
+            )
+        } else {
+            None
+        };
         for s in sources {
             for n in 0..s.len {
                 self.check()?;
-                w.write_frame(&s.read(n, false)?)?;
+                let mut pcm = s.read(n, false)?;
+                if let Some(sync) = &mut sync {
+                    sync.fill(&mut pcm, channels as usize);
+                }
+                w.write_frame(&pcm)?;
                 tick();
+            }
+        }
+        w.finish()?;
+        Ok(written)
+    }
+
+    /// Immersive audio: frames copied, each checked against this DCP's rate and limits.
+    pub fn immersive(&self, sources: &mut [Source]) -> anyhow::Result<Written> {
+        let first = sources.first().context("no immersive audio")?;
+        let mut essence = None;
+        for s in sources.iter() {
+            let &Descriptor::Immersive {
+                version,
+                max_channels,
+                max_objects,
+                id,
+                first_frame,
+                sample_rate,
+            } = s.file.descriptor()
+            else {
+                bail!("{} is not an immersive audio track file", s.name);
+            };
+            let info = essence.get_or_insert(ImmersiveInfo {
+                edit_rate: self.fps,
+                version: version.unwrap_or(1),
+                max_channels,
+                max_objects,
+                id,
+                first_frame: (first_frame as u64).saturating_sub(first.at) as u32,
+                sample_rate,
+            });
+            info.max_channels = info.max_channels.max(max_channels);
+            info.max_objects = info.max_objects.max(max_objects);
+        }
+        let essence = Essence::Immersive(essence.context("no immersive audio")?);
+        let (mut w, written) = self.writer("iab", essence, false)?;
+        for s in sources {
+            for n in 0..s.len {
+                self.check()?;
+                let frame = s.read(n, false)?;
+                crate::immersive::check_frame(&frame, self.fps, s.at + n)
+                    .with_context(|| s.name.clone())?;
+                w.write_frame(&frame)?;
             }
         }
         w.finish()?;

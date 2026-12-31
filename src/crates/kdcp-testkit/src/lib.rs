@@ -7,6 +7,7 @@
 
 pub mod dcp;
 pub mod fixtures;
+pub mod iab;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use kdcp_core::FrameRate;
 use kdcp_j2k::inspect::{dci_violations, parse as parse_j2k};
 use kdcp_j2k::{J2kParams, Profile};
+use kdcp_mxf::iab::FrameHeader;
+use kdcp_mxf::sync::{self, SyncUnit};
 use kdcp_mxf::{Descriptor, TrackFile};
 use serde::Serialize;
 
@@ -202,12 +204,7 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
         }
         let mut edit_rates = HashSet::new();
         for (i, reel) in cpl.reels.iter().enumerate() {
-            let slots = [
-                reel.picture.as_ref().map(|p| &p.asset),
-                reel.sound.as_ref(),
-                reel.subtitle.as_ref(),
-            ];
-            let assets: Vec<_> = slots.into_iter().flatten().collect();
+            let assets: Vec<_> = reel.assets().collect();
             let durations: HashSet<u64> = assets.iter().map(|a| a.duration).collect();
             if durations.len() > 1 {
                 r.push(
@@ -274,6 +271,20 @@ pub fn verify_with_references(dir: &Path, references: &[PathBuf], options: &Opti
             if let Some(p) = &reel.picture {
                 check_pictures(&mut r, &dcp, p, i + 1, options);
             }
+            if let Some(a) = &reel.immersive {
+                check_immersive(&mut r, &dcp, a, reel.sound.as_ref(), i + 1);
+            }
+        }
+        let immersive = cpl.reels.iter().filter(|r| r.immersive.is_some()).count();
+        if immersive > 0 && immersive < cpl.reels.len() {
+            r.push(
+                Severity::Warning,
+                "immersive-some-reels",
+                format!(
+                    "{immersive} of {} reels have immersive audio (every reel should, ST 429-19)",
+                    cpl.reels.len()
+                ),
+            );
         }
         if edit_rates.len() > 1 {
             r.push(
@@ -466,6 +477,100 @@ fn check_track_file(
                 a.key_id
             ),
         );
+    }
+}
+
+/// ST 429-18 and 429-19: the frames, and the sync signal in the main sound.
+fn check_immersive(
+    r: &mut Report,
+    dcp: &Dcp,
+    a: &crate::cpl::ReelAsset,
+    sound: Option<&crate::cpl::ReelAsset>,
+    reel: usize,
+) {
+    let fps = FrameRate::new(a.edit_rate.0 / a.edit_rate.1.max(1)).ok();
+    let mut error = |code, message: String| {
+        r.push(Severity::Error, code, format!("reel {reel}: {message}"));
+    };
+    // Missing and unreadable files are reported with every other track file.
+    if let Some(mut tf) = dcp.assets.get(&a.id).and_then(|p| TrackFile::open(p).ok()) {
+        if !matches!(tf.descriptor(), Descriptor::Immersive { .. }) {
+            error(
+                "not-immersive",
+                format!("AuxData {} is not an immersive audio track file", a.id),
+            );
+        } else if let (None, Some(fps)) = (tf.key_id(), fps) {
+            let last = tf.duration().saturating_sub(1);
+            for f in [0, last / 2, last] {
+                let problem = match tf.read_frame(f, None) {
+                    Ok(data) => match FrameHeader::parse(&data) {
+                        Some(h) => h.problem(fps, data.len()),
+                        None => Some("it is not an immersive audio frame".into()),
+                    },
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(p) = problem {
+                    error("immersive-frame", format!("immersive audio frame {f}: {p}"));
+                    break;
+                }
+            }
+        }
+    }
+    let Some(sound) = sound else {
+        error(
+            "immersive-no-sound",
+            "immersive audio needs a main sound track in the same reel (ST 429-19)".into(),
+        );
+        return;
+    };
+    let Some(mut tf) = dcp
+        .assets
+        .get(&sound.id)
+        .and_then(|p| TrackFile::open(p).ok())
+    else {
+        return;
+    };
+    let &Descriptor::Sound {
+        channels,
+        sample_rate,
+        ..
+    } = tf.descriptor()
+    else {
+        return;
+    };
+    if channels as usize <= sync::CHANNEL {
+        error(
+            "immersive-no-sync",
+            format!(
+                "immersive audio needs the sync signal in sound channel 14, and the sound has \
+                 {channels} channels"
+            ),
+        );
+        return;
+    }
+    let (None, Some(fps)) = (tf.key_id(), fps) else {
+        return; // can't read encrypted sound without a KDM
+    };
+    let last = sound.duration.saturating_sub(1);
+    for f in [0, last / 2, last].map(|f| f + sound.entry_point) {
+        let Ok(pcm) = tf.read_frame(f, None) else {
+            return;
+        };
+        match SyncUnit::read(&pcm, channels as usize, sample_rate) {
+            None => error(
+                "immersive-no-sync",
+                format!("sound channel 14 has no sync signal at frame {f} (ST 429-19)"),
+            ),
+            Some(s) if !s.matches(tf.asset_id(), f, fps) => error(
+                "immersive-wrong-sync",
+                format!(
+                    "the sync signal at frame {f} is that of another sound file or position (ST \
+                     430-12): the immersive audio may play out of sync"
+                ),
+            ),
+            Some(_) => continue,
+        }
+        return;
     }
 }
 

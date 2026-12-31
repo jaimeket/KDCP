@@ -162,6 +162,11 @@ pub fn set(project: &Path, assignments: &[String]) -> anyhow::Result<()> {
     let mut film = Film::load(project)?;
     for a in assignments {
         kdcp_project::set::apply(&mut film, a)?;
+        // Files are given from the current folder; the project is used from others too.
+        let immersive = film.immersive_audio.iter_mut().flat_map(|i| &mut i.files);
+        for path in immersive.chain(film.sign_language.iter_mut().map(|s| &mut s.path)) {
+            *path = std::path::absolute(&*path)?;
+        }
         let key = a.split_once('=').map_or(a.as_str(), |(k, _)| k.trim());
         println!("{key} = {}", kdcp_project::set::get(&film, key)?);
     }
@@ -526,10 +531,15 @@ fn dcp_info(dir: &Path) -> anyhow::Result<()> {
                 format!(", markers {}", l.join(" "))
             });
             println!(
-                "    reel {}: {} frames, picture {pic}, sound {}{markers}",
+                "    reel {}: {} frames, picture {pic}, sound {}{}{markers}",
                 i + 1,
                 r.duration(),
-                if r.sound.is_some() { "yes" } else { "no" }
+                if r.sound.is_some() { "yes" } else { "no" },
+                if r.immersive.is_some() {
+                    ", immersive audio"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -561,6 +571,23 @@ fn mxf_info(path: &Path) -> anyhow::Result<()> {
             "timed text \"{language}\" (document {resource_id}, {} font(s))",
             resources.len()
         ),
+        kdcp_mxf::Descriptor::Immersive {
+            max_channels,
+            max_objects,
+            first_frame,
+            ..
+        } => {
+            let max = |n: &Option<u16>| n.map_or("?".into(), |n| n.to_string());
+            format!(
+                "immersive audio (IAB), up to {} channels and {} objects, first frame {first_frame}",
+                max(max_channels),
+                max(max_objects)
+            )
+        }
+        kdcp_mxf::Descriptor::AuxData { coding } => {
+            let ul: String = coding.iter().map(|b| format!("{b:02x}")).collect();
+            format!("auxiliary data (coding {ul})")
+        }
     };
     println!("MXF {}", path.display());
     println!(

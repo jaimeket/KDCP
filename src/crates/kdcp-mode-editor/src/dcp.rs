@@ -451,6 +451,52 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     if remove {
         film.sign_language = None;
     }
+    immersive_audio(ui, t, film);
+}
+
+fn immersive_audio(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    section(ui, t, "Immersive audio");
+    let mut remove = None;
+    for (i, f) in film
+        .immersive_audio
+        .iter()
+        .flat_map(|a| &a.files)
+        .enumerate()
+    {
+        row(ui, t, &format!("File {}", i + 1), |ui| {
+            let name = f.file_name().unwrap_or(f.as_os_str());
+            ui.label(name.to_string_lossy())
+                .on_hover_text(f.display().to_string());
+            if ui.button("Remove").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let (Some(i), Some(a)) = (remove, &mut film.immersive_audio) {
+        a.files.remove(i);
+        if a.files.is_empty() {
+            film.immersive_audio = None;
+        }
+    }
+    if ui
+        .button("Add track file…")
+        .on_hover_text(
+            "The finished immersive mix as an unencrypted IAB track file for DCPs (MXF, SMPTE ST \
+             429-18), from the mixing facility. Several files play one after the other. The DCP \
+             also needs the normal 5.1 or 7.1 sound, and gets 16 channels: channel 14 holds the \
+             sync signal",
+        )
+        .clicked()
+    {
+        let files = kdcp_ui::files::choose_files("Choose the immersive audio track files");
+        if !files.is_empty() {
+            film.immersive_audio
+                .get_or_insert_default()
+                .files
+                .extend(files);
+            film.audio.channels = kdcp_project::ImmersiveAudio::CHANNELS;
+        }
+    }
 }
 
 fn markers(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, length: u64) {

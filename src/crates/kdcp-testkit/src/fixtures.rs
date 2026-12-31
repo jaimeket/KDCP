@@ -206,6 +206,7 @@ pub fn build_fixture(dir: &Path, f: &Fixture, signer: &Signer) -> anyhow::Result
             sound: Some(asset(snd, "MDAK")),
             subtitle_language: subtitle.as_ref().map(|_| "fr".into()),
             subtitle,
+            immersive: None,
             markers: (!markers.is_empty()).then(|| ReelMarkers {
                 id: Uuid::new_v4(),
                 markers: markers

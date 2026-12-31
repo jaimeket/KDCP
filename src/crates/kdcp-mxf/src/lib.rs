@@ -1,4 +1,4 @@
-//! MXF track files for DCPs (SMPTE ST 429-3/4/6, ST 377-1, ST 382 sound).
+//! MXF track files for DCPs (SMPTE ST 429-3/4/6/18, ST 377-1, ST 382 sound).
 //!
 //! Writes and reads OP-Atom, frame-wrapped track files with the same partition layout as the
 //! reference implementation (asdcplib): a closed-complete header partition padded to 16 KiB,
@@ -12,10 +12,12 @@
 
 mod as02;
 mod crypto;
+pub mod iab;
 mod klv;
 pub mod mca;
 mod metadata;
 mod reader;
+pub mod sync;
 pub mod ul;
 mod writer;
 
@@ -23,7 +25,8 @@ pub use as02::{ImfColour, ImfEssence, ImfSamples, ImfTrackFileWriter, ImfWriterO
 pub use crypto::{ContentKey, mic_key};
 pub use reader::{Descriptor, MetadataSet, TrackFile};
 pub use writer::{
-    Essence, PictureInfo, SoundInfo, Summary, TimedTextInfo, TrackFileWriter, WriterOptions,
+    Essence, ImmersiveInfo, PictureInfo, SoundInfo, Summary, TimedTextInfo, TrackFileWriter,
+    WriterOptions,
 };
 
 #[derive(Debug, thiserror::Error)]

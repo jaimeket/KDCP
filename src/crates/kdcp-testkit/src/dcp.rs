@@ -153,6 +153,7 @@ pub fn build_test_dcp_as(
             sound: Some(asset(snd_id, &snd_key)),
             subtitle: None,
             subtitle_language: None,
+            immersive: None,
             // Bv2.1 / libdcp: FFOC at offset 1 of the first reel, LFOC on the last frame.
             markers: Some(ReelMarkers {
                 id: Uuid::new_v4(),

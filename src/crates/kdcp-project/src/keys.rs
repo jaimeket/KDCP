@@ -18,7 +18,8 @@ pub struct KeyEntry {
     pub id: Uuid,
     /// 16 bytes, lowercase hex.
     pub key: String,
-    /// `MDIK` (picture), `MDAK` (sound) or `MDSK` (subtitles), as KDMs label them.
+    /// `MDIK` (picture), `MDAK` (sound), `MDSK` (subtitles) or `MDEK` (immersive audio), as
+    /// KDMs label them.
     pub kind: String,
 }
 

@@ -10,8 +10,9 @@ suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Edi
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
 **Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
-inputs) on 2026-12-10. Open work, in order: Phase 14 (Metal acceleration test, **next**), Phase 12
-(editing existing DCPs), Phase 13 (parity with easyDCP), then Phase 10 and Phase 9 (other platforms), §8.
+inputs) on 2026-12-10, Phases 12 (editing existing DCPs) and 13 (parity with easyDCP) on 2026-12-31.
+Phase 15 (immersive audio) is built, and open until a real track has been tried. Open work, in order:
+Phase 14 (Metal acceleration test, **next**), then Phase 10 and Phase 9 (other platforms), §8.
 
 ---
 
@@ -22,10 +23,9 @@ inputs) on 2026-12-10. Open work, in order: Phase 14 (Metal acceleration test, *
    `README.md` and `image/` (the original brand files) stay at the repo root. The plans live in
    `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
    `ketkino.md` (Ketkino's plan).
-2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
-   inputs). New work comes from Phase 14 (Metal acceleration test, next, time-boxed with
-   go/no-go gates), then Phase 12 (ordered), then Phase 13 (parity with easyDCP, ordered), then
-   Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
+2. Phases 0–8 and 11–13 are closed. Phase 15 (immersive audio) waits for a real track (I6).
+   New work comes from Phase 14 (Metal acceleration test, next, time-boxed with go/no-go
+   gates), then Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
    next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
@@ -74,7 +74,7 @@ inputs) on 2026-12-10. Open work, in order: Phase 14 (Metal acceleration test, *
 - Rewriting FFmpeg: done differently, see Ketkino (`plan/ketkino.md`). Decoding sits behind a trait (§5.3).
 - Network encoding servers (DCP-o-matic has them). This is planned for after v1 (Phase 8+).
 - Windows and Linux builds (after v1; keep the code portable).
-- Dolby Atmos / immersive audio, Dolby Vision, closed captions beyond the basics.
+- Immersive audio (a finished track can be packaged since Phase 15), Dolby Vision, closed captions beyond the basics.
 - Emailing KDMs (planned for after v1).
 
 ---
@@ -929,7 +929,7 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
 **Editor and content**
 - [ ] Subtitle font picker and appearance dialog (burn-in uses the bundled Liberation Sans with a
       fixed style today).
-- [ ] Atmos/IAB passthrough, CCAP closed captions, HDR/PQ input with tone mapping in the DCP
+- [ ] CCAP closed captions, HDR/PQ input with tone mapping in the DCP
       path, an audio upmixer.
 - [ ] DCP-o-matic project import.
 - [ ] The Audio tab's mapping matrix is too narrow for 16 channels: the Lrs/Rrs columns (11/12) are
@@ -964,8 +964,9 @@ Standalone Transcoder; built 2026-10-17 except where marked)
 - [ ] **Standalone J2K transcoder:** *not built, by decision.*
 - **Non-DCP outputs (IMF, 12-bit, 4:2:2):** decided against on 2026-10-17, then **reversed by the
   user on 2026-12-10**; now Phase 13.
-- [ ] **Dolby Atmos / DTS:X aux data tracks:** not built. Needs the IAB/Atmos MXF descriptor
-      layout and a validator to check against; no sample file or oracle here.
+- **Immersive audio (Atmos, IAB) tracks:** **Phase 15**, 2026-12-31.
+- [ ] **DTS:X aux data tracks:** not built. Needs a real file: whether it is an IAB track like
+      any other (then Phase 15 covers it) or its own format isn't settled by public documents.
 - **Sign Language Video track (RDD 52):** moved to **Phase 13** on 2026-12-10.
 - [x] **Mixed 2K/4K and 2D/3D in one DCP:** make each part as its own DCP, then `kdcp merge`
       (reels keep their own picture size and 2D/3D flag; the merge warns about the mix; our
@@ -1000,7 +1001,8 @@ translate FFmpeg (LGPL), fdk-aac or the 3GPP/ISO reference code (non-MIT licence
   website say **"AC-3"** and **"E-AC-3"**, never "Dolby", "Dolby Digital (Plus)" or a Dolby logo.
 - **On hold (licence needed):** Dolby TrueHD and Dolby Atmos. This covers Atmos objects carried
   inside E-AC-3 (JOC) and Atmos/IAB authoring. An E-AC-3 stream with JOC is decoded to its 5.1/7.1
-  bed, with a warning. Atmos/IAB *passthrough* in a DCP stays in Phase 10 (no oracle).
+  bed, with a warning. *Packaging* a finished IAB track needs only public SMPTE standards and is
+  Phase 15; nothing in it decodes or makes the bitstream.
 - **DTS:** not asked for; out of scope.
 - **AAC (LC and HE-AAC):** patent-pooled (Via LA) until about 2028 (baseline) and 2031
   (extensions). **Decided 2026-12-09 (§12, §13): AAC decoding and encoding go through Apple's
@@ -1451,6 +1453,32 @@ Metal front end"):
 a wgpu shader (Phase 10, Player; about 8 ms per 2K frame on the CPU today). It's lower risk and
 lower payoff, so it's worth doing if M2's kernels work out.
 
+### Phase 15 — Immersive audio (IAB) packaging (created and built 2026-12-31; open for I6)
+Put a finished immersive mix (an Atmos master delivered as an IAB track file) in a DCP. The user
+approved it on 2026-12-31, ahead of Phase 14. KDCP packages the track; it doesn't make, decode or
+play it (§8 Phase 11, licence notes). **The UI, CLI and docs say "immersive audio (IAB)".** The
+`www.dolby.com` strings in the code are identifiers that the SMPTE standards require.
+
+**Standards:** ST 2098-2 (bitstream), ST 429-18 (track file), ST 429-19 (DCP operational
+constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
+
+**Tasks**
+- [x] **I1. Track file** (`kdcp-mxf`): read and write ST 429-18, plain and encrypted. asdcplib is the
+      oracle in both directions.
+- [x] **I2. Sync signal** (`kdcp_mxf::sync`): channel 14 carries the sound file's id and the edit
+      unit number. Any new sound file gets a new signal.
+- [x] **I3. Make:** `immersive_audio=<MXF>` (or several, in order). The file's rate, length and frames are
+      checked before any encoding; 16 channels, channel 14 free. One track per reel, its own `MDEK` key,
+      `FSKSync` in the sound configuration, `-IAB` in the name, and KDMs that switch off sound marks above
+      channel 12.
+- [x] **I4. Edit, merge, version files:** the track stays in step through trims, splits, joins and
+      changes of keys. A merge warns when only some reels have it.
+- [x] **I5. Verifier, Editor, Player info, CLI.** The verifier reads the sync signal and compares it with the
+      sound file's id. The Player says the DCP has the track, and plays the 5.1/7.1 sound.
+- [ ] **I6. Real material (needs the user):**
+      - a DCP from a real IAB track file (everything so far uses synthetic, silent frames);
+      - that DCP on a cinema server with an immersive sound processor, before anyone sells it.
+
 ---
 
 ## 9. Testing strategy
@@ -1601,6 +1629,10 @@ lower payoff, so it's worth doing if M2's kernels work out.
 | 2026-12-31 | IMF timelines run at the exact rate (24000/1001…); at 29.97 and 59.94 the end is padded with black, and segments cut, on every fifth frame | A frame has 1601.6 samples there, and a segment has to end on a whole one |
 | 2026-12-31 | The CPL names Application 2E of 2016, or of 2020 for Rec. 709 at 12 bits | Only the 2020 edition allows that combination; players know the 2016 one best |
 | 2026-12-31 | Rec. 709 video goes into a Rec. 709 IMF unchanged; other conversions use gamma 2.4 (BT.1886), unlike the DCP path's camera curve | Lossless masters must keep the source's values, and IMF viewers show gamma 2.4 |
+| 2026-12-31 | New Phase 15, packaging finished immersive audio (IAB), built before Phase 14; DTS:X stays out | User: "yes, add Atmos packaging to the plan and build it". The standards are public and asdcplib is an oracle; no DTS:X file or document settles its format |
+| 2026-12-31 | The sync signal's CRC starts after the sync word, against the text of ST 430-12 (6.2.6), which counts it in; the reader takes both | asdcplib and libdcp both do so, and they are what DCPs in cinemas are made with. To confirm on a real processor (I6) |
+| 2026-12-31 | The name says `IAB`, not `ATMOS` | The ISDCF registry has replaced the old code |
+| 2026-12-31 | `kdcp edit` now keeps immersive audio; closed captions and other AuxData are still refused | The CPL model carries it since Phase 15 |
 | 2026-12-31 | IMF has no HDR, encryption, signing, 3D or subtitle fades | HDR needs PQ/HLG handling and mastering metadata in the whole colour path; encryption is not part of App 2E deliveries; IMSC1 has no fades |
 
 ## 14. Progress log
@@ -2369,3 +2401,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     separate accessibility tracks (Photon accepts them, but no public source confirmed them).
   - **Left for a person:** visual weighting blind A/B; sign language and an edited encrypted DCP in
     DCP-o-matic Player; the VP9 encoder decision (Q4).
+- 2026-12-31 — **Phase 15 built: immersive audio (IAB) packaging**, open for real material (I6).
+  - asdcplib reads our track files, plain and encrypted, to the same bytes, and we read its files.
+    Our sync signal has the same packets as asdcplib's, and samples within 17 of 8,388,607.
+  - A two-reel DCP made from two files (one with a leader) passes ClairMeta, dcpverify and our
+    verifier, plain and encrypted. Its frames come back byte for byte, and every edit unit's sync packet
+    names its sound file, also after linked and rewritten trims, a join with encryption, new
+    keys and decryption (each through all three checkers), a merge and a version file.
+  - **Found on the way:** the CRC of the sync signal differs between ST 430-12 and the libraries (§13);
+    CPLs had no hash for the new track; our messages suggested `dcp.standard=smpte`, which
+    `kdcp set` refuses; `kdcp set` now stores the paths of these files, and of sign language
+    video, as absolute.
+  - **Not checked:** a real mix, a cinema processor, DCP-o-matic Player. ClairMeta and dcpverify don't
+    look at the sync signal.
+  - fmt and clippy clean; 335 tests passed, 8 ignored.

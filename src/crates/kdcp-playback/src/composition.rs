@@ -54,6 +54,9 @@ pub fn list_cpls(dcp: &Dcp) -> Vec<CplInfo> {
                 if let Some(id) = r.subtitle.as_ref().and_then(|s| s.key_id) {
                     ids.push(("MDSK".into(), id));
                 }
+                if let Some(id) = r.immersive.as_ref().and_then(|s| s.key_id) {
+                    ids.push(("MDEK".into(), id));
+                }
             }
             ids.sort();
             ids.dedup();
@@ -232,6 +235,11 @@ impl Composition {
                 .map(Some)
                 .ok_or(Error::NeedsKey(id)),
         }
+    }
+
+    pub fn has_key(&self, id: Uuid) -> bool {
+        let keys = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        keys.contains_key(&id)
     }
 
     /// Key ids still missing for picture and sound.

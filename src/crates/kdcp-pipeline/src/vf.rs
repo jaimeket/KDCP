@@ -89,7 +89,15 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     {
         bail!("Interop subtitle tracks can't be encrypted: use SMPTE");
     }
-    let (snd_key, sub_key) = if film.dcp.encrypted {
+    // Immersive audio is only of use with a sound file that has its sync signal.
+    if film.immersive_audio.is_some() && !new_audio {
+        bail!(
+            "immersive audio needs its sync signal in the sound track, so a VF with it needs its own \
+             sound: add the film's sound to this project"
+        );
+    }
+    let immersive = crate::immersive::check(&film, fps, len)?;
+    let (snd_key, sub_key, ia_key) = if film.dcp.encrypted {
         let pd = opts
             .project_dir
             .as_deref()
@@ -101,11 +109,17 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         if texts.iter().any(|t| !t.burn_in) {
             kinds.push("MDSK");
         }
-        let mut keys = content_keys(pd, &kinds)?.into_iter();
-        let snd = if new_audio { keys.next() } else { None };
-        (snd, keys.next())
+        if immersive.is_some() {
+            kinds.push(crate::immersive::KEY_TYPE);
+        }
+        let keys = content_keys(pd, &kinds)?;
+        let key = |kind| {
+            let i = kinds.iter().position(|k| *k == kind)?;
+            keys.get(i).cloned()
+        };
+        (key("MDAK"), key("MDSK"), key(crate::immersive::KEY_TYPE))
     } else {
-        (None, None)
+        (None, None, None)
     };
     crate::audio::check_audio_streams(&film)?;
     if film.sign_language.is_some() && !new_audio {
@@ -115,6 +129,10 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         );
     }
     let sign_warnings = crate::audio::check_sign_language(&film, len)?;
+    let immersive_tracks = match &immersive {
+        Some(i) => Some(i.write(&reels, &dir, fps, ia_key.clone(), &opts.cancel)?),
+        None => None,
+    };
     let sound = if new_audio {
         Some(write_sound(
             &film,
@@ -128,7 +146,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
     } else {
         None
     };
-    let (warnings, concealed_audio_seconds) = match &sound {
+    let (mut warnings, concealed_audio_seconds) = match &sound {
         Some((_, stats)) => {
             let (mut w, concealed) = crate::audio::sound_warnings(&film, stats)?;
             w.extend(sign_warnings);
@@ -136,6 +154,17 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         }
         None => (Vec::new(), 0.0),
     };
+    warnings.extend(immersive.into_iter().flat_map(|i| i.warnings));
+    if sound.is_some()
+        && immersive_tracks.is_none()
+        && ov_cpl.reels.iter().any(|r| r.immersive.is_some())
+    {
+        warnings.push(
+            "the VF has its own sound, so it leaves out the OV's immersive audio (another mix): \
+             add this version's immersive audio if there is one"
+                .into(),
+        );
+    }
     let sound = sound.map(|(reels, _)| reels);
     let text = crate::text::write_tracks(
         &film,
@@ -188,6 +217,11 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
                     id: Uuid::new_v4(),
                     markers: mk.markers.clone(),
                 }),
+                immersive: match (&immersive_tracks, &sound) {
+                    (Some(t), _) => Some(asset(t[ri].0, n, &ia_key)),
+                    (None, Some(_)) => None,
+                    (None, None) => r.immersive.clone(),
+                },
             }
         })
         .collect();
@@ -232,6 +266,7 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
                 .flat_map(|t| {
                     std::iter::once((t.id, t.file_name.clone())).chain(t.extra.iter().cloned())
                 })
+                .chain(immersive_tracks.iter().flatten().cloned())
                 .map(|(id, file_name)| TrackFileEntry { id, file_name }),
         )
         .collect();

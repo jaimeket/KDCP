@@ -12,6 +12,7 @@ use kdcp_core::Uuid;
 use kdcp_media::sign_language::{self, SignLanguageVideo};
 use kdcp_media::{MediaSource, StreamSelection};
 use kdcp_mxf::mca::{Mca, McaChannel, Soundfield};
+use kdcp_mxf::sync::{self, SyncSignal};
 use kdcp_mxf::{ContentKey, Essence, SoundInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film};
@@ -49,7 +50,28 @@ pub(crate) fn mca_for(film: &Film) -> Mca {
     {
         *c = Some(McaChannel::Slvs);
     }
+    if film.immersive_audio.is_some()
+        && let Some(c) = mca.channels.get_mut(sync::CHANNEL)
+    {
+        *c = Some(McaChannel::FskSync);
+    }
     mca
+}
+
+/// Fails when content sends sound to `channel` (0-based), which the DCP uses for data (`what`).
+pub(crate) fn check_channel_is_free(film: &Film, channel: usize, what: &str) -> anyhow::Result<()> {
+    for c in film.content.iter().filter(|c| c.audio.use_audio) {
+        let m = &c.audio.mapping;
+        if m.outputs() > channel && (0..m.inputs()).any(|i| m.get(i, channel) != 0.0) {
+            let n = channel + 1;
+            return Err(anyhow!(
+                "{}: its sound is mapped to channel {n}, which holds {what}. Take channel {n} out \
+                 of its mapping",
+                c.path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The shape of an RFC 5646 tag (not whether its parts are registered).
@@ -78,7 +100,7 @@ pub(crate) fn check_sign_language(film: &Film, frames: u64) -> anyhow::Result<Ve
     };
     need(
         film.dcp.standard == kdcp_dcp::Standard::Smpte && film.dcp.compat.wild_audio,
-        "a SMPTE DCP with MCA labels (dcp.standard=smpte, dcp.compat.wild_audio=true)",
+        "a SMPTE DCP with MCA labels (dcp.standard=Smpte, dcp.compat.wild_audio=true)",
     )?;
     need(
         film.audio.channels == sign_language::TRACK_CHANNELS,
@@ -95,18 +117,7 @@ pub(crate) fn check_sign_language(film: &Film, frames: u64) -> anyhow::Result<Ve
             sign.language
         ),
     )?;
-    for c in film.content.iter().filter(|c| c.audio.use_audio) {
-        let m = &c.audio.mapping;
-        if m.outputs() > sign_language::CHANNEL
-            && (0..m.inputs()).any(|i| m.get(i, sign_language::CHANNEL) != 0.0)
-        {
-            return Err(anyhow!(
-                "{}: its sound is mapped to channel 15, which holds the sign language video. \
-                 Take channel 15 out of its mapping",
-                c.path.display()
-            ));
-        }
-    }
+    check_channel_is_free(film, sign_language::CHANNEL, "the sign language video")?;
     let video = SignLanguageVideo::open(&sign.path)?;
     let dcp = frames as f64 / film.frame_rate().fps() as f64;
     let seconds = video.seconds();
@@ -288,6 +299,14 @@ pub(crate) fn write_sound(
                 ..WriterOptions::default()
             },
         )?;
+        // Counted from this file's first frame and carrying its id.
+        let mut sync = match film.immersive_audio {
+            Some(_) => Some(
+                SyncSignal::new(id, fps, rate)
+                    .ok_or_else(|| anyhow!("no sync signal at {} fps, {rate} Hz", fps.fps()))?,
+            ),
+            None => None,
+        };
         for f in reel.clone() {
             if cancel.is_cancelled() {
                 return Err(Cancelled.into());
@@ -295,6 +314,9 @@ pub(crate) fn write_sound(
             let mut pcm = pack_24le(&mixer.frame(f, spf)?);
             if let Some(s) = &mut sign {
                 s.fill(&mut pcm, channels)?;
+            }
+            if let Some(s) = &mut sync {
+                s.fill(&mut pcm, channels);
             }
             w.write_frame(&pcm)?;
             if f % 24 == 0 || f + 1 == playlist.length {

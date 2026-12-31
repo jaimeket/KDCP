@@ -63,6 +63,7 @@ pub fn merge_dcps(
             .cpls
             .get(*i)
             .with_context(|| format!("{} has no composition #{i}", src.display()))?;
+        crate::edit::check_tracks_kept(c).with_context(|| src.display().to_string())?;
         cpls.push(c.cpl.clone());
     }
     let standard = dcps[0].standard;
@@ -200,6 +201,17 @@ pub fn merge_dcps(
     if with_subs != 0 && with_subs != n {
         warnings.push(format!(
             "{with_subs} of {n} reels have a subtitle track (Bv2.1 wants all or none)"
+        ));
+    }
+
+    let immersive = merged
+        .reels
+        .iter()
+        .filter(|r| r.immersive.is_some())
+        .count();
+    if immersive != 0 && immersive != n {
+        warnings.push(format!(
+            "{immersive} of {n} reels have immersive audio (ST 429-19 wants it in every reel)"
         ));
     }
 

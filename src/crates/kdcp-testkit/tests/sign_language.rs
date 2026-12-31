@@ -214,7 +214,7 @@ fn sign_language_video_survives_make_playback_and_trims() {
     let xml = kdm::make_dkdm(&source, own.chain.leaf(), &signer, now).unwrap();
     std::fs::write(&dkdm, xml).unwrap();
     let again = kdm::dkdm_source(&dkdm, &own, now).unwrap();
-    assert!(again.sign_language, "a DKDM remembers it");
+    assert!(again.data_channels, "a DKDM remembers it");
 }
 
 #[test]

@@ -211,6 +211,9 @@ impl Film {
                 "sign language video is a DCP feature (sound channel 15): remove it for IMF".into(),
             );
         }
+        if self.immersive_audio.is_some() {
+            return bad("immersive audio is only for DCPs so far: remove it for IMF".into());
+        }
         Ok(())
     }
 

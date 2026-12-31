@@ -65,6 +65,7 @@ pub fn write_package(
                 reel.picture.as_mut().map(|p| &mut p.asset),
                 reel.sound.as_mut(),
                 reel.subtitle.as_mut(),
+                reel.immersive.as_mut(),
             ];
             for asset in slots.into_iter().flatten() {
                 if asset.id == tf.id {

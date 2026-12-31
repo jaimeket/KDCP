@@ -49,6 +49,23 @@ pub enum Essence {
     /// ST 429-5 timed text: one XML document ([`TrackFileWriter::write_frame`], once), then
     /// its fonts ([`TrackFileWriter::write_resource`]), each in a generic stream partition.
     TimedText(TimedTextInfo),
+    /// Immersive audio (ST 429-18), one bitstream frame per edit unit.
+    Immersive(ImmersiveInfo),
+}
+
+/// What an immersive audio track file says about its bitstream. The optional values are the
+/// authoring tool's: a re-wrap passes them on as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImmersiveInfo {
+    pub edit_rate: FrameRate,
+    pub version: u8,
+    pub max_channels: Option<u16>,
+    pub max_objects: Option<u16>,
+    /// The mix's id (deprecated, but authoring tools write it).
+    pub id: Option<Uuid>,
+    /// The edit unit that plays with the first picture.
+    pub first_frame: u32,
+    pub sample_rate: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +177,11 @@ impl TrackFileWriter {
                 "Interop subtitles are DCSubtitle XML, not MXF".into(),
             ));
         }
+        if options.interop && matches!(essence, Essence::Immersive(_)) {
+            return Err(Error::Invalid(
+                "immersive audio track files are SMPTE only".into(),
+            ));
+        }
         let mut file = BufWriter::new(File::create(path)?);
         file.write_all(&vec![0u8; header_size(&essence) as usize])?; // header placeholder
         let crypt = options.key.clone().map(|key| Crypt {
@@ -212,6 +234,7 @@ impl TrackFileWriter {
                 ul::ESSENCE_J2K
             }
             Essence::Sound(_) => ul::ESSENCE_WAVE,
+            Essence::Immersive(_) => ul::ESSENCE_IMMERSIVE,
             Essence::TimedText(_) => {
                 if !self.offsets.is_empty() {
                     return Err(Error::Invalid(
@@ -451,6 +474,7 @@ impl TrackFileWriter {
             Essence::Picture(p) => p.edit_rate,
             Essence::Sound(s) => s.edit_rate,
             Essence::TimedText(t) => t.edit_rate,
+            Essence::Immersive(i) => i.edit_rate,
         }
     }
 
@@ -470,6 +494,7 @@ impl TrackFileWriter {
                 },
                 mca: s.mca.clone(),
             },
+            Essence::Immersive(i) => DescriptorInfo::Immersive(i.clone()),
             Essence::TimedText(t) => DescriptorInfo::TimedText {
                 resource_id: t.resource_id,
                 namespace: t.namespace.clone(),
@@ -496,6 +521,14 @@ impl TrackFileWriter {
                     ul::GC_ENCRYPTED
                 } else {
                     ul::GC_TIMED_TEXT
+                },
+            ],
+            Essence::Immersive(_) => [
+                ul::GC_MULTIPLE,
+                if encrypted {
+                    ul::GC_ENCRYPTED
+                } else {
+                    ul::GC_IMMERSIVE
                 },
             ],
             Essence::Sound(_) if encrypted => [ul::GC_MULTIPLE, ul::GC_ENCRYPTED],

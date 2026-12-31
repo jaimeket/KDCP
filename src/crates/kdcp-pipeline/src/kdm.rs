@@ -18,8 +18,8 @@ pub struct ProjectCpl {
     pub id: Uuid,
     pub title: String,
     pub encrypted: bool,
-    /// Its sound channel 15 holds sign language video.
-    pub sign_language: bool,
+    /// Its sound channels 14 or 15 hold data (a sync signal, sign language video).
+    pub data_channels: bool,
     /// Key ids the CPL refers to.
     pub key_ids: Vec<Uuid>,
 }
@@ -50,14 +50,7 @@ pub fn project_cpls(project: &Path) -> anyhow::Result<Vec<ProjectCpl>> {
                 .cpl
                 .reels
                 .iter()
-                .flat_map(|r| {
-                    [
-                        r.picture.as_ref().and_then(|p| p.asset.key_id),
-                        r.sound.as_ref().and_then(|s| s.key_id),
-                        r.subtitle.as_ref().and_then(|s| s.key_id),
-                    ]
-                })
-                .flatten()
+                .flat_map(|r| r.assets().filter_map(|a| a.key_id))
                 .collect();
             ids.sort();
             ids.dedup();
@@ -66,7 +59,7 @@ pub fn project_cpls(project: &Path) -> anyhow::Result<Vec<ProjectCpl>> {
                 id: c.cpl.id,
                 title: c.cpl.content_title.clone(),
                 encrypted: !ids.is_empty(),
-                sign_language: has_sign_language(&c.cpl),
+                data_channels: has_data_channels(&c.cpl),
                 key_ids: ids,
             });
         }
@@ -74,10 +67,14 @@ pub fn project_cpls(project: &Path) -> anyhow::Result<Vec<ProjectCpl>> {
     Ok(out)
 }
 
-pub(crate) fn has_sign_language(cpl: &kdcp_dcp::cpl::Cpl) -> bool {
-    cpl.metadata
-        .as_ref()
-        .is_some_and(|m| m.sign_language.is_some())
+/// Whether sound channels 14 or 15 hold data that a forensic mark would damage: the sync signal of
+/// immersive audio, or sign language video.
+pub(crate) fn has_data_channels(cpl: &kdcp_dcp::cpl::Cpl) -> bool {
+    cpl.reels.iter().any(|r| r.immersive.is_some())
+        || cpl
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m.sign_language.is_some())
 }
 
 /// What the KDMs will unlock.
@@ -86,9 +83,9 @@ pub struct Source {
     pub cpl_id: Uuid,
     pub title: String,
     pub keys: Vec<KdmKey>,
-    /// Its sound channel 15 holds sign language video, which forensic marks would corrupt: every
-    /// KDM keeps them out of the data channels.
-    pub sign_language: bool,
+    /// Its sound channels 14 or 15 hold data, which forensic marks would corrupt: every KDM keeps
+    /// them out of those channels.
+    pub data_channels: bool,
     /// Where the keys came from, for display.
     pub origin: String,
 }
@@ -138,7 +135,7 @@ pub fn project_source(project: &Path, cpl: &ProjectCpl) -> anyhow::Result<Source
         cpl_id: cpl.id,
         title: cpl.title.clone(),
         keys,
-        sign_language: cpl.sign_language,
+        data_channels: cpl.data_channels,
         origin: format!("project {}{note}", project.display()),
     })
 }
@@ -152,7 +149,7 @@ pub fn dkdm_source(path: &Path, own: &Signer, now: Timestamp) -> anyhow::Result<
         cpl_id: kdm.cpl_id,
         title: kdm.content_title.clone(),
         keys: kdm.decrypt(&own.key)?,
-        sign_language: kdm.protects_data_channels,
+        data_channels: kdm.protects_data_channels,
         origin: format!("DKDM {}", path.display()),
     })
 }
@@ -195,7 +192,7 @@ pub struct Options {
     pub disable_forensic_picture: bool,
     pub disable_forensic_audio: bool,
     /// Keep audio marks out of channels 13 to 16 (motion data, sync, sign language video).
-    /// Always on for a composition known to have sign language video.
+    /// Always on for a composition known to have immersive audio or sign language video.
     pub protect_data_channels: bool,
 }
 
@@ -233,7 +230,7 @@ pub fn make_kdms(
                     content_authenticator: None,
                     disable_forensic_picture: options.disable_forensic_picture,
                     disable_forensic_audio: options.disable_forensic_audio,
-                    protect_data_channels: options.protect_data_channels || source.sign_language,
+                    protect_data_channels: options.protect_data_channels || source.data_channels,
                     formulation: options.formulation,
                     trusted_devices: &r.trusted_devices,
                 },
@@ -283,7 +280,7 @@ pub fn make_dkdm(
         source.cpl_id,
         &source.title,
         &source.keys,
-        source.sign_language,
+        source.data_channels,
         own,
         signer,
         now,
@@ -313,7 +310,7 @@ mod tests {
                 key_id: Uuid::new_v4(),
                 key: [3; 16],
             }],
-            sign_language: true,
+            data_channels: true,
             origin: String::new(),
         };
         let now = Timestamp::now();
@@ -336,7 +333,7 @@ mod tests {
             cpl_id: Uuid::new_v4(),
             title: "T".into(),
             keys: vec![],
-            sign_language: false,
+            data_channels: false,
             origin: String::new(),
         };
         let r = Recipient {

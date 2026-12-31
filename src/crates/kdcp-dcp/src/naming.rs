@@ -22,7 +22,7 @@ pub struct IsdcfName {
     pub subtitle_language: String,
     pub territory: String,
     pub rating: Option<String>,
-    /// `20`, `51`, `71`… plus `HI`, `VI`, `ATMOS` suffixes.
+    /// `20`, `51`, `71`… plus `HI`, `VI`, `IAB` suffixes.
     pub audio: String,
     pub audio_extras: Vec<String>,
     /// `2K` or `4K`.

@@ -19,6 +19,8 @@ pub enum McaChannel {
     Vin,
     /// Sign language video data, not sound (ISDCF Document 13).
     Slvs,
+    /// Sync signal of immersive audio, not sound (ST 430-12).
+    FskSync,
 }
 
 impl McaChannel {
@@ -38,6 +40,7 @@ impl McaChannel {
             McaChannel::Hi => ("HI", "Hearing Impaired", 0x0e),
             McaChannel::Vin => ("VIN", "Visually Impaired-Narrative", 0x0f),
             McaChannel::Slvs => ("SLVS", "Sign Language Video Stream", 0),
+            McaChannel::FskSync => ("FSKSync", "FSK Sync", 0x10),
         }
     }
 
@@ -49,10 +52,10 @@ impl McaChannel {
         self.traits().1
     }
 
-    /// The MCA tag symbol: `ch<symbol>`, but plain `SLVS` for sign language video.
+    /// The MCA tag symbol: `ch<symbol>`, but plain `SLVS` and `FSKSync` for the data channels.
     pub fn tag_symbol(self) -> String {
         match self {
-            McaChannel::Slvs => self.symbol().into(),
+            McaChannel::Slvs | McaChannel::FskSync => self.symbol().into(),
             _ => format!("ch{}", self.symbol()),
         }
     }

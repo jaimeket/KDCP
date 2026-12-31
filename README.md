@@ -345,7 +345,8 @@ beeps on the same sample, lengths exact):
     don't change are hard links, which take no space. Trims and metadata work on encrypted DCPs
     without their KDM.
   - An edit is a project like any other: it can be saved, undone, queued in Batch, cancelled and
-    resumed. A DCP with closed captions or Atmos is refused, because the edit would lose them.
+    resumed. Immersive audio is kept in step. A DCP with closed captions is refused,
+    because the edit would lose them.
 - **`kdcp merge`:** join compositions into one, reel by reel. Different 2K/4K and 2D/3D parts
   are allowed (with a warning), and nothing is decoded.
 - **Copy modes:** a DCP's picture MXF or a `.j2c` folder can be content; conforming frames are
@@ -415,6 +416,12 @@ added sound_71.ts: sound
 - `kdcp qc --limit-mbps`; `kdcp make` prints the mean and peak bit rate.
 - Competitive features: JPEG2000 copy modes, `kdcp merge`, subtitle fades and the `kdcp subs`
   converter, server compatibility switches, and trimmed track files.
+
+**Phase 15: immersive audio packaging (December 2026)**
+- **Immersive audio (IAB):** `kdcp set <project> immersive_audio=<track.mxf> audio.channels=16`
+  puts a finished, unencrypted IAB track file (SMPTE ST 429-18) in the DCP next to its 5.1 or 7.1
+  sound, with the sync signal on channel 14 and its own key in KDMs. KDCP doesn't make or play the
+  immersive mix. Tested with synthetic tracks only; try the DCP on a real processor first.
 
 **Phase 13: parity with easyDCP Creator+ (December 2026)**
 - **IMF output** ([details](#imf-output)). Netflix Photon 5.0.1 reports no errors on the test
@@ -578,7 +585,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Sound: MP3, AAC/HE-AAC, ALAC, AC-3, E-AC-3, FLAC, Opus** | **All**, natively decoded | Not checked | All (FFmpeg) |
 | **Sound mapping by speaker layout** | Yes (incl. 7.1, quad, 1+1) | Not checked | Yes |
 | **Upmixer (stereo → 5.1)** | No (planned) | No | Yes |
-| **Atmos / IAB passthrough** | No | Yes (aux data) | Yes |
+| **Immersive audio (IAB) packaging** | Yes, from a finished track; not yet tried in a cinema | Yes (aux data) | Yes |
 | **Closed captions (CCAP)** | No | Yes | Yes |
 | **Sign language video (ISDCF Doc 13)** | Yes, from a VP9 file (no VP9 encoder) | Yes | Not checked |
 | **Subtitles: SRT/ASS/XML in, burn-in, fades** | Yes | Yes | Yes |
@@ -599,7 +606,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 **Where it is behind:**
 - Other platforms.
 - GPU and network rendering.
-- Atmos/IAB and CCAP tracks.
+- CCAP tracks.
 - HDR in IMF.
 - Sign language video needs a VP9 file made elsewhere.
 
@@ -614,7 +621,7 @@ The plan is in [plan/plan.md](plan/plan.md) §8.
 - **A VP9 encoder for sign language video:** still an open question. The track itself is built,
   from a VP9 file.
 
-Of what Creator+ has, KDCP then still lacks Atmos/DTS:X aux data, CCAP, frame rates up to 120 fps
+Of what Creator+ has, KDCP then still lacks DTS:X aux data, CCAP, frame rates up to 120 fps
 and GPU encoding.
 
 **Phase 9: other platforms**
@@ -649,7 +656,7 @@ and GPU encoding.
   - SDI/HDMI output (DeckLink).
 - **Editor:**
   - a subtitle font and appearance dialog;
-  - Atmos/IAB passthrough and CCAP closed captions;
+  - CCAP closed captions;
   - HDR/PQ input with tone mapping;
   - a stereo → 5.1 upmixer;
   - DCP-o-matic project import.
