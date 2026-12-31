@@ -196,6 +196,10 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         if job.imf.is_none() && job.params.profile == kdcp_j2k::Profile::Cinema4K {
             h.update(b"2 guard bits"); // 4K frames cached before 2026-12-31 have 1
         }
+        #[cfg(feature = "frontend-probe")]
+        if let Ok(mode) = std::env::var("KDCP_J2K_FRONTEND") {
+            h.update(mode.as_bytes()); // never reuse a probe's wrong frames
+        }
         h.update(format!("{container:?}").as_bytes());
         h.update(extra);
         h
@@ -234,6 +238,10 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         .collect();
     let black_key: Key = *base(b"black").finalize().as_bytes();
 
+    #[cfg(feature = "frontend-probe")]
+    let probe =
+        crate::frontend_probe::Probe::from_env(job.reels.last().map_or(0, |r| r.end), &job.params)
+            .filter(|_| job.imf.is_none());
     let threads = job.threads.max(1);
     let abort = AtomicBool::new(false);
     let stop = || abort.load(Ordering::Relaxed) || job.cancel.is_cancelled();
@@ -257,7 +265,28 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         for _ in 0..threads {
             let (work_rx, done_tx) = (work_rx.clone(), done_tx.clone());
             let piece_video = &piece_video;
-            s.spawn(move || worker(job, piece_video, container, &work_rx, &done_tx));
+            #[cfg(feature = "frontend-probe")]
+            let probe = probe.as_ref();
+            s.spawn(move || {
+                worker(
+                    job,
+                    piece_video,
+                    container,
+                    &work_rx,
+                    &done_tx,
+                    |_index, xyz| {
+                        #[cfg(feature = "frontend-probe")]
+                        if let Some(p) = probe {
+                            return match xyz {
+                                None => p.stored(_index, &job.params),
+                                Some(xyz) => p.encode(_index, xyz, &job.params).map(Some),
+                            };
+                        }
+                        xyz.map(|xyz| Ok(job.encoder.encode(xyz, &job.params)?))
+                            .transpose()
+                    },
+                )
+            });
         }
         drop((done_tx, work_rx));
 
@@ -614,6 +643,8 @@ fn worker(
     container: (u32, u32),
     work_rx: &Receiver<Work>,
     done_tx: &Sender<Done>,
+    // Encodes a DCP frame; asked first without the picture, in case it needs none.
+    finish: impl Fn(u64, Option<&Xyz12Image>) -> anyhow::Result<Option<Vec<u8>>>,
 ) {
     for work in work_rx {
         let done = match work {
@@ -636,7 +667,9 @@ fn worker(
                 fade,
                 burn,
                 key,
-            } => match encode(job, piece_video, container, image, fade, &burn) {
+            } => match encode(job, piece_video, container, image, fade, &burn, &|xyz| {
+                finish(index, xyz)
+            }) {
                 Ok(data) => {
                     job.cache.put(&key, &data);
                     Done::Frame {
@@ -654,6 +687,9 @@ fn worker(
     }
 }
 
+/// Turns X'Y'Z' into a codestream. Without a picture: `Some` if the frame needs none.
+type Finish<'a> = dyn Fn(Option<&Xyz12Image>) -> anyhow::Result<Option<Vec<u8>>> + 'a;
+
 fn encode(
     job: &VideoJob,
     piece_video: &[Option<PieceVideo>],
@@ -661,7 +697,11 @@ fn encode(
     image: Option<(Arc<Rgb16Image>, usize)>,
     fade: f32,
     burn: &[(usize, f32)],
+    finish: &Finish,
 ) -> anyhow::Result<Vec<u8>> {
+    if let Some(data) = finish(None)? {
+        return Ok(data);
+    }
     let burn_into = |rgb: &mut RgbF32Image| {
         if let Some(b) = job.burn {
             for &(i, opacity) in burn {
@@ -697,7 +737,7 @@ fn encode(
             }
         }
     };
-    Ok(job.encoder.encode(&xyz, &job.params)?)
+    Ok(finish(Some(&xyz))?.expect("an encoded frame"))
 }
 
 /// The converter for subtitles on black (gaps): the default Rec. 709 conversion.

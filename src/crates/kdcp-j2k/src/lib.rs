@@ -29,6 +29,8 @@ pub enum Error {
     },
     #[error("this picture can't be encoded: {0}")]
     BadImage(String),
+    #[error("GPU: {0}")]
+    Gpu(String),
     #[error("not a JPEG2000 codestream: {0}")]
     BadCodestream(String),
 }

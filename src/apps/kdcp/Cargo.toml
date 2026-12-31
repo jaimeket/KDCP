@@ -41,6 +41,9 @@ path = "src/lib.rs"
 name = "kdcp"
 path = "src/main.rs"
 
+[features]
+frontend-probe = ["kdcp-pipeline/frontend-probe"]
+
 [dev-dependencies]
 kdcp-kdm.workspace = true
 kdcp-crypto.workspace = true

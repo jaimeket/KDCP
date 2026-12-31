@@ -10,7 +10,7 @@ pub mod quant;
 pub mod t1;
 pub mod t2;
 mod visual;
-pub use encoder::NativeEncoder;
+pub use encoder::{NativeEncoder, Planes};
 
 /// Benchmark support: the code-blocks of one frame, exactly as Tier-1 receives them.
 #[doc(hidden)]
@@ -29,7 +29,7 @@ pub mod bench_support {
     pub fn frame_blocks(image: &crate::Xyz12Image, params: &crate::J2kParams) -> Vec<BlockSample> {
         let collected = std::sync::Mutex::new(Vec::new());
         let _ = super::encoder::encode_frame_with(
-            image,
+            &super::Planes::new(image, params).expect("a size the profile allows"),
             params,
             &|jobs| {
                 let mut out = collected.lock().expect("lock");

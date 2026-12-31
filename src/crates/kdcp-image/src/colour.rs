@@ -283,6 +283,16 @@ impl XyzConverter {
         XyzConverter { linearise, matrix }
     }
 
+    /// 16-bit encoded value → linear light (65,536 entries).
+    pub fn linear(&self) -> &[f32] {
+        &self.linearise
+    }
+
+    /// Linear RGB → XYZ.
+    pub fn matrix(&self) -> &[[f32; 3]; 3] {
+        &self.matrix
+    }
+
     pub fn convert_rgb16(&self, img: &Rgb16Image) -> Xyz12Image {
         self.convert(img, |v: u16| v)
     }

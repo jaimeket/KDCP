@@ -1383,20 +1383,22 @@ the GPU"):
 
 **Tasks** (stop at any failed gate; log every number in GPUa.md, under a new "Round 4 log:
 Metal front end"):
-- [ ] **M0. Baseline.** On a freshly booted machine, with swap checked:
+- [x] **M0. Baseline.** On a freshly booted machine, with swap checked:
       - `bench_frontend` (1 thread) and `bench_encoders` at 2K and 4K;
       - real `kdcp make`, 60 s of Tears of Steel, at 2K Scope 150 Mbit/s and 4K Scope
         250 Mbit/s, Standard and Maximum.
 
       Re-derive the share of CPU time the GPU could take over, and the ceiling, from these
       numbers.
-- [ ] **M1. Ceiling probe (go/no-go before any shader work).** Add a test-only switch that feeds
+      - **Done 2026-12-31** on 30 s (2K) and 15 s (4K), not after a reboot; Swapouts stayed flat.
+- [x] **M1. Ceiling probe (go/no-go before any shader work).** Add a test-only switch that feeds
       the encoder ready-quantised coefficients precomputed in RAM, so the front end costs the
       worker nothing. Run the real `make` with it.
       - This is the best any GPU front end can do.
       - **Gate:** under +15% at both 2K and 4K, stop here: log it and close the phase as a
         no-go.
-- [ ] **M2. Kernel probe (one frame, no pipeline).** A new `kdcp-j2k` module `gpu::frontend`,
+      - **Passed 2026-12-31:** +65% / +42% at 2K (Standard / Maximum), +81% / +94% at 4K.
+- [x] **M2. Kernel probe (one frame, no pipeline).** A new `kdcp-j2k` module `gpu::frontend`,
       behind the existing `gpu` feature. In WGSL:
       - the crop and Lanczos3 resize (port of our own CPU resize from R3.2) and placement in the
         container;
@@ -1418,6 +1420,7 @@ Metal front end"):
       submission and readback.
       If readback or copies cost more than the kernels, test native Metal shared buffers here
       (see Decisions) before failing the gate.
+      - **Passed 2026-12-31** with wgpu: 23 ms per 4K frame, 4% of the CPU front end's time.
 - [ ] **M3. Pipeline integration (behind `KDCP_J2K_FRONTEND=gpu`).**
       - **Hardware-decoded sources:** the VideoToolbox surface goes through `MetalImporter` into
         the GPU front end, on Ketkino's wgpu device, with no readback of RGB.
@@ -2415,3 +2418,6 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Not checked:** a real mix, a cinema processor, DCP-o-matic Player. ClairMeta and dcpverify don't
     look at the sync signal.
   - fmt and clippy clean; 335 tests passed, 8 ignored.
+- 2026-12-31 — **Phase 14 started, on the user's word. M0–M2 done, both gates passed** (GPUa.md, round 4).
+  A free front end would give real makes +42–65% at 2K and +81–94% at 4K. The GPU does a 4K frame's
+  front end in 23 ms (2K: 5.5), Tier-1 reads the result in place, and quality is within 0.002 dB.

@@ -148,8 +148,129 @@ pub(super) struct Block {
     pub weight: f64,
 }
 
+/// A frame after the front end: the transformed Y, Cb and Cr planes, in Mallat layout.
+#[derive(Debug)]
+pub struct Planes {
+    width: usize,
+    height: usize,
+    data: Coefficients,
+    /// Coefficients are already divided by their band's quantiser step.
+    quantised: bool,
+}
+
+#[derive(Debug)]
+enum Coefficients {
+    Own([Vec<f32>; 3]),
+    /// The three planes one after the other, already quantised.
+    #[cfg(feature = "gpu")]
+    Gpu(crate::gpu::frontend::Mapped),
+}
+
+impl Planes {
+    #[cfg(feature = "gpu")]
+    pub(crate) fn from_gpu(
+        width: usize,
+        height: usize,
+        data: crate::gpu::frontend::Mapped,
+    ) -> Self {
+        Planes {
+            width,
+            height,
+            data: Coefficients::Gpu(data),
+            quantised: true,
+        }
+    }
+
+    /// Component `c`'s transformed plane, row-major.
+    pub fn plane(&self, c: usize) -> &[f32] {
+        match &self.data {
+            Coefficients::Own(p) => &p[c],
+            #[cfg(feature = "gpu")]
+            Coefficients::Gpu(m) => {
+                let size = self.width * self.height;
+                &m.data()[c * size..][..size]
+            }
+        }
+    }
+
+    /// Level shift, irreversible colour transform (G.2) and 9/7 DWT of `image`.
+    pub fn new(image: &Xyz12Image, params: &J2kParams) -> Result<Self> {
+        let (width, height) = check_size(image.width(), image.height(), params)?;
+        let levels = params.profile.decomposition_levels() as u32;
+        let pixels = image.data().as_chunks::<3>().0;
+        let t0 = std::time::Instant::now();
+        // The colour transform runs row by row as the DWT of each component reads it (the
+        // colour-transformed planes are never stored).
+        let data = [0, 1, 2].map(|c| {
+            forward_2d_from(width, height, levels, &mut |y, row| {
+                ict_row(&pixels[y * width..][..width], c, row)
+            })
+        });
+        if std::env::var_os("KDCP_J2K_PROFILE").is_some() {
+            eprintln!(
+                "profile: ict+dwt {:.1} ms",
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Ok(Planes {
+            width,
+            height,
+            data: Coefficients::Own(data),
+            quantised: false,
+        })
+    }
+
+    /// Divides every coefficient by its band's quantiser step.
+    pub fn quantise(mut self, params: &J2kParams) -> Self {
+        let planes = match &mut self.data {
+            Coefficients::Own(planes) if !self.quantised => planes,
+            _ => return self,
+        };
+        let levels = params.profile.decomposition_levels() as u32;
+        let res = frame_resolutions(self.width, self.height, levels);
+        for band in res.iter().flat_map(|r| &r.bands) {
+            let delta = Step::for_band(band.level, band.orient, PRECISION).delta(PRECISION) as f32;
+            let (ox, oy) = band_origin(band, &res, levels);
+            let (bw, bh) = (band.rect.width() as usize, band.rect.height() as usize);
+            for plane in planes.iter_mut() {
+                for row in plane.chunks_exact_mut(self.width).skip(oy).take(bh) {
+                    row[ox..ox + bw].iter_mut().for_each(|v| *v /= delta);
+                }
+            }
+        }
+        self.quantised = true;
+        self
+    }
+}
+
+fn check_size(w: u32, h: u32, params: &J2kParams) -> Result<(usize, usize)> {
+    let (max_w, max_h) = params.profile.max_size();
+    if w > max_w || h > max_h {
+        return Err(Error::TooLarge {
+            width: w,
+            height: h,
+            profile: params.profile,
+        });
+    }
+    Ok((w as usize, h as usize))
+}
+
+fn frame_resolutions(w: usize, h: usize, levels: u32) -> Vec<Resolution> {
+    let precincts: Vec<(u32, u32)> = (0..=levels)
+        .map(|r| if r == 0 { (7, 7) } else { (8, 8) })
+        .collect();
+    resolutions(w as u32, h as u32, levels, &precincts, (CB_EXP, CB_EXP))
+}
+
 impl J2kEncoder for NativeEncoder {
     fn encode(&self, image: &Xyz12Image, params: &J2kParams) -> Result<Vec<u8>> {
+        self.encode_planes(&Planes::new(image, params)?, params)
+    }
+}
+
+impl NativeEncoder {
+    /// [`J2kEncoder::encode`] from the front end's result.
+    pub fn encode_planes(&self, planes: &Planes, params: &J2kParams) -> Result<Vec<u8>> {
         use std::sync::atomic::Ordering;
         let hint = f64::from_bits(self.lambda_hint.load(Ordering::Relaxed));
         // A margin ≤ 0 disables early stopping (full coding of every block).
@@ -170,8 +291,8 @@ impl J2kEncoder for NativeEncoder {
         let estimate = Estimate::new(params);
         // Blocks that stopped too early are recoded inside (see `encode_frame_with`).
         let (stream, lambda) = match estimate {
-            Some(e) => encode_frame_estimated(image, params, e, hint)?,
-            None => encode_frame(image, params, cut)?,
+            Some(e) => encode_frame_estimated(planes, params, e, hint)?,
+            None => encode_frame(planes, params, cut)?,
         };
         self.lambda_hint.store(lambda.to_bits(), Ordering::Relaxed);
         Ok(stream)
@@ -180,11 +301,7 @@ impl J2kEncoder for NativeEncoder {
 
 /// Encodes one frame; `cut` is the λ below which bit-planes are skipped. Returns the stream and
 /// the smallest per-component λ rate control settled on.
-fn encode_frame(
-    image: &Xyz12Image,
-    params: &J2kParams,
-    cut: Option<f64>,
-) -> Result<(Vec<u8>, f64)> {
+fn encode_frame(planes: &Planes, params: &J2kParams, cut: Option<f64>) -> Result<(Vec<u8>, f64)> {
     use rayon::prelude::*;
     // Code-blocks are rayon tasks too: when frames are encoded in parallel, a core that runs
     // out of frames steals blocks from frames still in progress (efficiency cores are slow).
@@ -193,7 +310,7 @@ fn encode_frame(
     };
     let first_cut = || cut.unwrap_or(0.0);
     encode_frame_with(
-        image,
+        planes,
         params,
         &|jobs: &[Job]| {
             jobs.par_iter()
@@ -208,7 +325,7 @@ fn encode_frame(
 /// [`encode_frame`] with the early-stop λ estimated from a sample of the frame's own blocks
 /// (see [`Estimate`]).
 fn encode_frame_estimated(
-    image: &Xyz12Image,
+    planes: &Planes,
     params: &J2kParams,
     e: Estimate,
     hint: f64,
@@ -227,7 +344,7 @@ fn encode_frame_estimated(
         .map(|c| c.max(e.floor_cut))
         .or((e.floor_cut > 0.0).then_some(e.floor_cut));
     encode_frame_with(
-        image,
+        planes,
         params,
         &|jobs: &[Job]| {
             let sampled: Vec<CodedBlock> = jobs
@@ -336,45 +453,20 @@ impl Job<'_> {
 /// The whole frame encoder with a pluggable Tier-1 stage (`code` must return one
 /// [`CodedBlock`] per job, in order).
 pub(crate) fn encode_frame_with(
-    image: &Xyz12Image,
+    planes: &Planes,
     params: &J2kParams,
     code: &dyn Fn(&[Job]) -> Vec<CodedBlock>,
     redo: Option<(&dyn Fn() -> f64, &Recode)>,
 ) -> Result<(Vec<u8>, f64)> {
     {
-        let (w, h) = (image.width() as usize, image.height() as usize);
-        let (max_w, max_h) = params.profile.max_size();
-        if w as u32 > max_w || h as u32 > max_h {
-            return Err(Error::TooLarge {
-                width: w as u32,
-                height: h as u32,
-                profile: params.profile,
-            });
-        }
+        let (w, h) = (planes.width, planes.height);
         let levels = params.profile.decomposition_levels() as u32;
-        let precincts: Vec<(u32, u32)> = (0..=levels)
-            .map(|r| if r == 0 { (7, 7) } else { (8, 8) })
-            .collect();
-        let res = resolutions(w as u32, h as u32, levels, &precincts, (CB_EXP, CB_EXP));
-
+        let res = frame_resolutions(w, h, levels);
         let profile = std::env::var_os("KDCP_J2K_PROFILE").is_some();
         let t0 = std::time::Instant::now();
-        // DC level shift + irreversible colour transform (G.2), computed row by row as the
-        // DWT of each component reads it (the colour-transformed planes are never stored).
-        let t_ict = t0.elapsed();
-        let pixels = image.data().as_chunks::<3>().0;
-        let planes: Vec<Vec<f32>> = (0..3)
-            .map(|c| {
-                forward_2d_from(w, h, levels, &mut |y, row| {
-                    ict_row(&pixels[y * w..y * w + w], c, row)
-                })
-            })
-            .collect();
-
-        let t_dwt = t0.elapsed();
         // Gather every code-block's quantised coefficients.
         let mut jobs = Vec::new();
-        for (c, plane) in planes.iter().enumerate() {
+        for (c, plane) in (0..3).map(|c| planes.plane(c)).enumerate() {
             for (r, resolution) in res.iter().enumerate() {
                 for (b, band) in resolution.bands.iter().enumerate() {
                     let step = Step::for_band(band.level, band.orient, PRECISION);
@@ -395,7 +487,7 @@ pub(crate) fn encode_frame_with(
                             jobs.push(Job {
                                 src: &plane[start..],
                                 stride: w,
-                                delta: delta as f32,
+                                delta: if planes.quantised { 1.0 } else { delta as f32 },
                                 w: bw,
                                 h: bh,
                                 orient: band.orient,
@@ -557,10 +649,8 @@ pub(crate) fn encode_frame_with(
         if profile {
             let t_end = t0.elapsed();
             eprintln!(
-                "profile: ict {:.1} dwt {:.1} gather {:.1} t1 {:.1} rc {:.1} ms",
-                t_ict.as_secs_f64() * 1e3,
-                (t_dwt - t_ict).as_secs_f64() * 1e3,
-                (t_gather - t_dwt).as_secs_f64() * 1e3,
+                "profile: gather {:.1} t1 {:.1} rc {:.1} ms",
+                t_gather.as_secs_f64() * 1e3,
                 (t_t1 - t_gather).as_secs_f64() * 1e3,
                 (t_end - t_t1).as_secs_f64() * 1e3
             );
@@ -1008,6 +1098,19 @@ mod tests {
     }
 
     #[test]
+    fn quantised_planes_encode_to_the_same_stream() {
+        let img = frame(300, 200);
+        for params in [
+            J2kParams::cinema_2k(100, FrameRate::FPS_24),
+            J2kParams::cinema_4k(100, FrameRate::FPS_24),
+        ] {
+            let planes = Planes::new(&img, &params).unwrap().quantise(&params);
+            let got = NativeEncoder::new().encode_planes(&planes, &params);
+            assert_eq!(got, NativeEncoder::new().encode(&img, &params));
+        }
+    }
+
+    #[test]
     fn openjpeg_decodes_our_codestream() {
         let img = frame(256, 120);
         let params = J2kParams::cinema_2k(250, FrameRate::FPS_24);
@@ -1184,9 +1287,15 @@ mod skip_tests {
                 / img.data().len() as f64;
             10.0 * (4095.0f64.powi(2) / mse).log10()
         };
-        let (full, lambda) = encode_frame(&img, &params, None).unwrap();
+        let (full, lambda) =
+            encode_frame(&Planes::new(&img, &params).unwrap(), &params, None).unwrap();
         assert!(lambda > 0.0);
-        let (cut, _) = encode_frame(&img, &params, Some(lambda * skip_margin())).unwrap();
+        let (cut, _) = encode_frame(
+            &Planes::new(&img, &params).unwrap(),
+            &params,
+            Some(lambda * skip_margin()),
+        )
+        .unwrap();
         assert!(cut.len() <= params.max_codestream_bytes());
         let (a, b) = (psnr(&full), psnr(&cut));
         assert!(b > a - 0.5, "early stop lost too much: {a:.2} → {b:.2} dB");
@@ -1200,7 +1309,9 @@ mod skip_tests {
             floor_cut: 0.0,
         };
         for hint in [0.0, lambda * 10.0, lambda / 10.0] {
-            let (cs, l) = encode_frame_estimated(&img, &params, e, hint).unwrap();
+            let (cs, l) =
+                encode_frame_estimated(&Planes::new(&img, &params).unwrap(), &params, e, hint)
+                    .unwrap();
             assert!(cs.len() <= params.max_codestream_bytes());
             assert!(
                 (l / lambda - 1.0).abs() < 0.05,
@@ -1219,10 +1330,11 @@ mod skip_tests {
             ..params
         };
         let e = Estimate::new(&high).expect("High 2K uses the estimate");
-        let (full, lambda) = encode_frame(&img, &high, None).unwrap();
+        let (full, lambda) = encode_frame(&Planes::new(&img, &high).unwrap(), &high, None).unwrap();
         let a = psnr(&full);
         for hint in [0.0, lambda * 10.0, lambda / 10.0] {
-            let (cs, l) = encode_frame_estimated(&img, &high, e, hint).unwrap();
+            let (cs, l) =
+                encode_frame_estimated(&Planes::new(&img, &high).unwrap(), &high, e, hint).unwrap();
             assert!(cs.len() <= high.max_codestream_bytes());
             assert!(
                 (l / lambda - 1.0).abs() < 0.05,

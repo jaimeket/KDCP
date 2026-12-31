@@ -823,6 +823,49 @@ JPEG2000 into KetKino.
   <ToS 1080p> --frames 4`. The cooperative floor scales with GPU cores. If it falls well
   below the CPU's per-frame Tier-1 time there, the cooperative kernel is worth building.
 
+## Round 4 log: Metal front end (plan Phase 14, from 2026-12-31)
+
+M1 Mac mini, 8 cores, 16 GB. **Not freshly booted** (3 days up, 7.6 GB of old swap in use), but
+Swapouts did not move during any run below. Real makes are 30 s of Tears of Steel at 2K Scope
+150 Mbit/s and 15 s of the 4K master at 4K Scope 250 Mbit/s (shorter than the plan's 60 s, as in
+round 3), without verification, with an empty frame cache, one after the other.
+
+**M0. Baseline**
+| | Standard | Maximum |
+|---|---|---|
+| 2K make | 36.6–36.7 fps | 30.1 |
+| 4K make | 8.7–9.0 fps | 9.3 |
+
+- `bench_encoders` (all cores, Standard): 2K 65.0 fps (OpenJPEG 17.1), 4K 15.1 (OpenJPEG 2.7).
+- `bench_frontend` (1 thread, ms per frame): 2K crop 2.7, resize 8.8, place 2.2, colour 11.2, encode
+  96.4 = 121.3. 4K 11.1, 36.3, 8.8, 45.0, 280.9 = 382.0. With ICT and DWT (about 10 and 37 ms, inside
+  "encode") the front end is about 29% of a 2K frame and 36% of a 4K frame.
+
+**M1. Ceiling probe: go.** Build feature `frontend-probe`, `KDCP_J2K_FRONTEND=probe-cpu|probe-gpu`.
+Both encode the same stored coefficients; `probe-cpu` also runs the whole front end on every frame.
+Three interleaved pairs each (ranges):
+| | front end on the CPU | free | gain |
+|---|---|---|---|
+| 2K Standard | 36.8–37.1 fps | 60.4–61.2 | **+65%** |
+| 2K Maximum | 29.8–30.2 | 41.8–42.8 | **+42%** |
+| 4K Standard | 9.2–9.6 | 16.8–17.3 | **+81%** |
+| 4K Maximum | 8.6–8.8 | 16.5–17.4 | **+94%** |
+
+Far over the +15% gate, and more than the share of one-thread time suggests: with 8 frames in flight
+the front end also takes memory bandwidth from Tier-1.
+
+**M2. Kernels: go** (`kdcp-j2k/src/gpu/frontend.{rs,wgsl}`, `bench_gpu_frontend`). wgpu, no native Metal.
+- **Design:** the DWT is a convolution (9 inputs give one low and one high output), not lifting: no
+  barriers between steps. Quantisation is part of its last pass. The coefficient buffer is mapped
+  (`MAPPABLE_PRIMARY_BUFFERS`) and Tier-1 reads it in place, so there is no readback copy.
+| | 2K | 4K | gate |
+|---|---|---|---|
+| GPU per frame, three in flight | 5.5 ms | 23.2 ms | 50 ms (4K) |
+| CPU per frame (upload, submit, wait) | 1.4 ms | 3.7 ms | 20% of the CPU front end |
+| Coefficients that differ after truncation | 0.045% | 0.044% | |
+| PSNR against the CPU path, worst frame | −0.002 dB | −0.001 dB | 0.02 dB |
+| Size | −0.003% | −0.001% | 0.5% |
+
 ## Resume here
 
 **Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.1.5, R3.2 (colour, resize), R3.3 (no-go

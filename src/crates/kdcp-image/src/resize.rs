@@ -70,7 +70,7 @@ pub fn resize(src: &RgbF32Image, width: u32, height: u32) -> Result<RgbF32Image>
 
 /// The filter weights for one direction: for each output pixel, where its source window starts
 /// and the weights over it.
-struct Taps {
+pub struct Taps {
     /// Weights per output pixel: always `window` of them (zero past the real ones), so the
     /// horizontal pass has a fixed-length loop.
     weights: Vec<f32>,
@@ -85,7 +85,7 @@ impl Taps {
     /// computes them (`precompute_coefficients` with an adaptive kernel size): a window of
     /// 3 × max(scale, 1) source pixels each side of the centre, zero weights trimmed from both
     /// ends, normalised to sum to 1.
-    fn lanczos3(in_size: u32, out_size: u32) -> Self {
+    pub fn lanczos3(in_size: u32, out_size: u32) -> Self {
         let scale = in_size as f64 / out_size as f64;
         let filter_scale = scale.max(1.0);
         let radius = 3.0 * filter_scale;
@@ -124,6 +124,21 @@ impl Taps {
             window,
             bounds,
         }
+    }
+
+    /// Weights per output pixel.
+    pub fn window(&self) -> usize {
+        self.window
+    }
+
+    /// `window` weights for each output pixel (zero past the real ones).
+    pub fn weights(&self) -> &[f32] {
+        &self.weights
+    }
+
+    /// The first source pixel of each output pixel's window.
+    pub fn starts(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bounds.iter().map(|b| b.0 as u32)
     }
 
     /// First source pixel and the real weights of output pixel `i`.

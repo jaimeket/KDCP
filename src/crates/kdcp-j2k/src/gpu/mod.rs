@@ -5,6 +5,7 @@
 
 use std::sync::mpsc;
 
+pub mod frontend;
 #[cfg(feature = "mq-trace")]
 pub mod probe;
 
@@ -348,6 +349,7 @@ impl crate::J2kEncoder for GpuEncoder {
         params: &crate::J2kParams,
     ) -> crate::Result<Vec<u8>> {
         use std::sync::atomic::Ordering;
+        let planes = crate::native::Planes::new(image, params)?;
         let hint = f64::from_bits(self.lambda_hint.load(Ordering::Relaxed));
         let cut = (hint > 0.0).then(|| hint * crate::native::encoder::skip_margin());
         let run = |cut: Option<f64>| {
@@ -395,7 +397,7 @@ impl crate::J2kEncoder for GpuEncoder {
                     all
                 })
             };
-            crate::native::encoder::encode_frame_with(image, params, &code, None)
+            crate::native::encoder::encode_frame_with(&planes, params, &code, None)
         };
         let (stream, lambda) = run(cut)?;
         let (stream, lambda) = match cut {
