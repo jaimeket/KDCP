@@ -7,6 +7,7 @@
 mod buffer;
 pub mod colour;
 pub mod fit;
+pub mod master;
 pub mod place;
 pub mod resize;
 

@@ -64,8 +64,13 @@ enum Command {
         /// Skip the verification at the end.
         #[arg(long)]
         no_verify: bool,
+        /// Make an IMF package (Application 2E) with the project's `imf` settings instead of a
+        /// DCP.
+        #[arg(long)]
+        imf: bool,
     },
-    /// Check a DCP: structure, hashes, signatures, JPEG2000 profile.
+    /// Check a DCP: structure, hashes, signatures, JPEG2000 profile (or an IMF: structure, hashes,
+    /// descriptors; `--with` its original for a supplemental package).
     Verify {
         dcp: PathBuf,
         /// For a version file: the OV folder(s) it refers to (repeatable).
@@ -159,7 +164,7 @@ enum Command {
     /// bit rate and resolution. Writes a new DCP; track files that don't change are
     /// hard-linked. Positions are frames or timecodes (`HH:MM:SS:FF`) of the source.
     Edit(Box<cli::EditArgs>),
-    /// Describe a project, DCP folder or MXF file.
+    /// Describe a project, DCP or IMF folder, or MXF file.
     Info { path: PathBuf },
     /// Export a DCP to an MP4 (H.264 + AAC) or ProRes MOV screener.
     Export {
@@ -299,7 +304,8 @@ fn main() -> anyhow::Result<()> {
             threads,
             force,
             no_verify,
-        }) => cli::make(&project, output, threads, force, !no_verify),
+            imf,
+        }) => cli::make(&project, output, threads, force, !no_verify, imf),
         Some(Command::Verify {
             dcp,
             with,

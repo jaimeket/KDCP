@@ -71,6 +71,32 @@ fn editor_opens_a_project() {
     settle(&mut h);
     h.get_by_label("Video").click();
     settle(&mut h);
+    // IMF output swaps the picture settings, and back.
+    h.get_all_by_label("DCP")
+        .last()
+        .expect("the DCP tab")
+        .click();
+    settle(&mut h);
+    h.get_by_label("IMF").click();
+    settle(&mut h);
+    h.get_by_label("Make IMF");
+    h.get_by_label("Video").click();
+    settle(&mut h);
+    h.get_by_label("4:2:2 10-bit");
+    h.get_by_label("Lossless");
+    h.get_all_by_label("DCP")
+        .last()
+        .expect("the DCP tab")
+        .click();
+    settle(&mut h);
+    h.get_all_by_label("DCP")
+        .last()
+        .expect("the output")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Make DCP");
+    h.get_by_label("Video").click();
+    settle(&mut h);
     h.get_by_label("Scope 2.39").click();
     settle(&mut h);
     h.get_by_label("Content").click();

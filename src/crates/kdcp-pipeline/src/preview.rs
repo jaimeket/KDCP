@@ -86,7 +86,7 @@ impl Previewer {
     fn reload_text(&mut self) {
         self.burn = crate::text::load(&self.film, &self.playlist)
             .ok()
-            .and_then(|t| BurnIn::new(&t, self.playlist.frame_rate));
+            .and_then(|t| BurnIn::new(&t, &self.playlist));
     }
 
     pub fn playlist(&self) -> &Playlist {

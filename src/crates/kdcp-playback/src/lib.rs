@@ -682,5 +682,13 @@ fn audio_feed(shared: &Shared, ring: &audio::Ring) {
 
 /// Opens a DCP folder and lists its compositions.
 pub fn open_dcp(dir: &std::path::Path) -> Result<kdcp_dcp::reader::Dcp> {
-    kdcp_dcp::reader::Dcp::open(dir).map_err(|e| Error::Open(format!("{}: {e}", dir.display())))
+    match kdcp_dcp::reader::Dcp::open(dir) {
+        Ok(d) if !d.cpls.is_empty() => Ok(d),
+        // An IMF has the same asset map, but nothing a DCP player can use.
+        _ if kdcp_imf::is_imf(dir) => Err(Error::Open(format!(
+            "{} is an IMF package; the Player opens DCPs",
+            dir.display()
+        ))),
+        other => other.map_err(|e| Error::Open(format!("{}: {e}", dir.display()))),
+    }
 }

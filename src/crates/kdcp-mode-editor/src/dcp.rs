@@ -4,7 +4,10 @@ use egui::RichText;
 use kdcp_core::FrameRate;
 use kdcp_dcp::Standard;
 use kdcp_dcp::cpl::ContentKind;
-use kdcp_project::{Container, Film, Rating, ReelMode, Resolution};
+use kdcp_project::{
+    Container, Film, IMF_MAX_MBPS, ImfColourSpace, ImfSampling, ImfSize, OutputFormat, Rating,
+    ReelMode, Resolution,
+};
 use kdcp_ui::Tokens;
 use kdcp_ui::widgets::{hot_int, hot_number, row, section, tab_bar, toggle, visual_weighting};
 
@@ -64,18 +67,31 @@ fn text(ui: &mut egui::Ui, value: &mut String, width: f32) -> egui::Response {
 }
 
 fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
-    row(ui, t, "Name", |ui| text(ui, &mut film.name, 220.0));
-    row(ui, t, "Use ISDCF name", |ui| {
-        toggle(ui, t, &mut film.dcp.use_isdcf_name)
+    row(ui, t, "Output", |ui| {
+        ui.selectable_value(&mut film.output_format, OutputFormat::Dcp, "DCP");
+        ui.selectable_value(&mut film.output_format, OutputFormat::Imf, "IMF")
+            .on_hover_text(
+                "An Interoperable Master Format package (SMPTE ST 2067, Application 2E) for \
+                 broadcasters, streaming platforms and archives. Its picture settings are in the \
+                 Video tab",
+            );
     });
+    row(ui, t, "Name", |ui| text(ui, &mut film.name, 220.0));
+    if !film.is_imf() {
+        row(ui, t, "Use ISDCF name", |ui| {
+            toggle(ui, t, &mut film.dcp.use_isdcf_name)
+        });
+    }
     ui.label(
         RichText::new(film.dcp_name("YYYYMMDD"))
             .small()
             .monospace()
             .color(t.hot_text),
     );
-    for w in film.isdcf_name("20260101").warnings() {
-        ui.label(RichText::new(format!("⚠ {w}")).small().color(t.warning));
+    if !film.is_imf() {
+        for w in film.isdcf_name("20260101").warnings() {
+            ui.label(RichText::new(format!("⚠ {w}")).small().color(t.warning));
+        }
     }
     row(ui, t, "Content type", |ui| {
         let current = KINDS
@@ -90,7 +106,7 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                 }
             });
     });
-    if film.dcp.use_isdcf_name {
+    if film.dcp.use_isdcf_name && !film.is_imf() {
         egui::CollapsingHeader::new(RichText::new("ISDCF name details").color(t.text_dim))
             .id_salt("isdcf")
             .show(ui, |ui| {
@@ -129,6 +145,11 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
             });
     }
     section(ui, t, "Package");
+    if film.is_imf() {
+        original(ui, t, film);
+        reels(ui, t, film, "Segments");
+        return;
+    }
     row(ui, t, "Standard", |ui| {
         ui.selectable_value(&mut film.dcp.standard, Standard::Smpte, "SMPTE");
         ui.selectable_value(&mut film.dcp.standard, Standard::Interop, "Interop")
@@ -138,34 +159,53 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     });
     row(ui, t, "3D", |ui| toggle(ui, t, &mut film.dcp.three_d))
         .on_hover_text("Stereoscopic DCP: set each content item's eye in its Video tab");
-    row(ui, t, "Version of", |ui| {
-        match &film.reference {
-            Some(r) => {
-                ui.label(r.path.display().to_string());
-                if ui.small_button("Clear").clicked() {
-                    film.reference = None;
-                }
+    original(ui, t, film);
+    row(ui, t, "Encrypted", |ui| {
+        toggle(ui, t, &mut film.dcp.encrypted)
+    });
+    row(ui, t, "Signed", |ui| toggle(ui, t, &mut film.dcp.signed));
+    reels(ui, t, film, "Reels");
+}
+
+/// The package this one is a version of: a DCP's VF, or an IMF's supplemental package.
+fn original(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    let (button, help, title) = if film.is_imf() {
+        (
+            "Original IMF…",
+            "Make a supplemental package: play this IMF's pictures and write only the new sound \
+             and subtitles",
+            "Choose the original IMF",
+        )
+    } else {
+        (
+            "Original DCP…",
+            "Make a version file (VF): refer to this OV's picture and sound and write only the new subtitles / audio",
+            "Choose the original DCP (OV)",
+        )
+    };
+    row(ui, t, "Version of", |ui| match &film.reference {
+        Some(r) => {
+            ui.label(r.path.display().to_string());
+            if ui.small_button("Clear").clicked() {
+                film.reference = None;
             }
-            None => {
-                if ui
-                    .button("Original DCP…")
-                    .on_hover_text(
-                        "Make a version file (VF): refer to this OV's picture and sound and write only the new subtitles / audio",
-                    )
-                    .clicked()
-                    && let Some(path) = kdcp_ui::files::choose_folder("Choose the original DCP (OV)")
-                {
-                    film.reference = Some(kdcp_project::Reference { path, cpl: None });
+        }
+        None => {
+            if ui.button(button).on_hover_text(help).clicked()
+                && let Some(path) = kdcp_ui::files::choose_folder(title)
+            {
+                film.reference = Some(kdcp_project::Reference { path, cpl: None });
+                if !film.is_imf() {
                     film.isdcf.package = "VF".into();
                 }
             }
         }
     });
-    row(ui, t, "Encrypted", |ui| {
-        toggle(ui, t, &mut film.dcp.encrypted)
-    });
-    row(ui, t, "Signed", |ui| toggle(ui, t, &mut film.dcp.signed));
-    row(ui, t, "Reels", |ui| {
+}
+
+/// How the film is cut into reels, or an IMF's segments.
+fn reels(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, label: &str) {
+    row(ui, t, label, |ui| {
         let mut kind = match film.dcp.reels {
             ReelMode::Single => 0,
             ReelMode::ByContent => 1,
@@ -190,22 +230,58 @@ fn dcp(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     }
 }
 
-fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
-    row(ui, t, "Container", |ui| {
-        ui.selectable_value(&mut film.dcp.container, Container::Flat, "Flat 1.85");
-        ui.selectable_value(&mut film.dcp.container, Container::Scope, "Scope 2.39");
-        ui.selectable_value(&mut film.dcp.container, Container::Full, "Full 1.90");
+/// Picture settings of an IMF.
+fn imf_video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    let s = &mut film.imf;
+    row(ui, t, "Picture size", |ui| {
+        for v in ImfSize::ALL {
+            let (w, h) = v.size();
+            ui.selectable_value(&mut s.size, v, v.label())
+                .on_hover_text(format!("{w} × {h}"));
+        }
     });
-    row(ui, t, "Resolution", |ui| {
-        ui.selectable_value(&mut film.dcp.resolution, Resolution::TwoK, "2K");
-        ui.selectable_value(&mut film.dcp.resolution, Resolution::FourK, "4K");
+    row(ui, t, "Samples", |ui| {
+        for v in ImfSampling::ALL {
+            ui.selectable_value(&mut s.samples, v, v.label());
+        }
     });
-    let (w, h) = film.container_size();
-    ui.label(
-        RichText::new(format!("{w} × {h}"))
-            .small()
-            .color(t.text_faint),
-    );
+    row(ui, t, "Colour", |ui| {
+        for v in ImfColourSpace::ALL {
+            ui.selectable_value(&mut s.colour, v, v.label())
+                .on_hover_text(
+                    "Standard dynamic range. Content in another colour space is converted",
+                );
+        }
+    });
+    row(ui, t, "JPEG2000", |ui| {
+        ui.selectable_value(&mut s.lossless, false, "Lossy");
+        ui.selectable_value(&mut s.lossless, true, "Lossless")
+            .on_hover_text("Decodes to exactly the same samples; the size is what it is");
+    });
+    if !s.lossless {
+        row(ui, t, "Bandwidth", |ui| {
+            let mut b = i64::from(s.bandwidth_mbps);
+            if hot_int(ui, t, &mut b, 50..=i64::from(IMF_MAX_MBPS), " Mbit/s").changed() {
+                s.bandwidth_mbps = b as u32;
+            }
+        });
+    }
+    frame_rate(ui, t, film);
+    if !film.frame_rate().fps().is_multiple_of(25) {
+        row(ui, t, "Exact rate", |ui| {
+            let whole = film.frame_rate().fps();
+            let s = &mut film.imf.fractional_rate;
+            ui.selectable_value(s, None, "As the content");
+            ui.selectable_value(s, Some(false), whole.to_string());
+            ui.selectable_value(s, Some(true), format!("{:.3}", f64::from(whole) / 1.001));
+        });
+    }
+    if let Err(e) = film.check_imf() {
+        ui.label(RichText::new(format!("⚠ {e}")).small().color(t.warning));
+    }
+}
+
+fn frame_rate(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
     row(ui, t, "Frame rate", |ui| {
         let current = film.frame_rate();
         let label = if film.dcp.frame_rate.is_none() {
@@ -222,6 +298,28 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                 }
             });
     });
+}
+
+fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
+    if film.is_imf() {
+        return imf_video(ui, t, film);
+    }
+    row(ui, t, "Container", |ui| {
+        ui.selectable_value(&mut film.dcp.container, Container::Flat, "Flat 1.85");
+        ui.selectable_value(&mut film.dcp.container, Container::Scope, "Scope 2.39");
+        ui.selectable_value(&mut film.dcp.container, Container::Full, "Full 1.90");
+    });
+    row(ui, t, "Resolution", |ui| {
+        ui.selectable_value(&mut film.dcp.resolution, Resolution::TwoK, "2K");
+        ui.selectable_value(&mut film.dcp.resolution, Resolution::FourK, "4K");
+    });
+    let (w, h) = film.container_size();
+    ui.label(
+        RichText::new(format!("{w} × {h}"))
+            .small()
+            .color(t.text_faint),
+    );
+    frame_rate(ui, t, film);
     row(ui, t, "Bandwidth", |ui| {
         let mut b = film.dcp.bandwidth_mbps as i64;
         let max = film.dcp.max_bandwidth_mbps() as i64;

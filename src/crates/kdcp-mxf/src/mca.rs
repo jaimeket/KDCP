@@ -259,3 +259,63 @@ impl From<Mca> for McaLabels {
         }
     }
 }
+
+/// What an IMF sound track holds (ST 2067-2 annex, ST 2067-8): exactly these channels, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImfSoundfield {
+    Stereo,
+    FiveOne,
+    SevenOneDs,
+    /// Hearing-impaired mix, one channel.
+    Hi,
+    /// Visually-impaired narration, one channel.
+    Vin,
+}
+
+impl ImfSoundfield {
+    pub fn channels(self) -> &'static [McaChannel] {
+        use McaChannel::*;
+        match self {
+            ImfSoundfield::Stereo => &[L, R],
+            ImfSoundfield::FiveOne => &[L, R, C, Lfe, Ls, Rs],
+            ImfSoundfield::SevenOneDs => &[L, R, C, Lfe, Lss, Rss, Lrs, Rrs],
+            ImfSoundfield::Hi => &[Hi],
+            ImfSoundfield::Vin => &[Vin],
+        }
+    }
+
+    pub fn labels(self, language: &str) -> McaLabels {
+        // The IMF register's own soundfields: 06 0e 2b 34 04 01 01 0d 03 02 02 20 xx.
+        let imf = |n| {
+            [
+                0x06, 0x0e, 0x2b, 0x34, 0x04, 0x01, 0x01, 0x0d, 0x03, 0x02, 0x02, 0x20, n, 0, 0, 0,
+            ]
+        };
+        let (dictionary_id, symbol, name) = match self {
+            ImfSoundfield::Stereo => (imf(0x01), "sgST", "Standard Stereo"),
+            ImfSoundfield::FiveOne => (Soundfield::FiveOne.dictionary_id(), "sg51", "5.1"),
+            ImfSoundfield::SevenOneDs => (Soundfield::SevenOneDs.dictionary_id(), "sg71", "7.1DS"),
+            ImfSoundfield::Hi => (imf(0x0b), "sgHI", "Hearing Impaired"),
+            ImfSoundfield::Vin => (imf(0x0c), "sgVIN", "Visually Impaired Narrative"),
+        };
+        let label = |dictionary_id, symbol: String, name: &str| McaLabel {
+            dictionary_id,
+            symbol,
+            name: name.to_string(),
+            language: Some(language.to_string()),
+        };
+        McaLabels {
+            soundfields: vec![label(dictionary_id, symbol.into(), name)],
+            channels: (1..)
+                .zip(self.channels())
+                .map(|(n, c)| {
+                    (
+                        n,
+                        label(c.dictionary_id(), c.tag_symbol(), c.name()),
+                        Some(0),
+                    )
+                })
+                .collect(),
+        }
+    }
+}

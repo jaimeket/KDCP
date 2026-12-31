@@ -105,7 +105,7 @@ fn describe(c: &Content, film: &Film) -> String {
                 v.frame_rate.to_f64(),
                 v.frames
             ));
-            if let Some(h) = FrameRateChange::new(v.frame_rate, film.frame_rate()).hint() {
+            if let Some(h) = FrameRateChange::new(v.frame_rate, film.edit_rate()).hint() {
                 parts.push(h);
             }
         }
@@ -215,15 +215,19 @@ fn progress_printer() -> impl Fn(Progress) + Sync {
     }
 }
 
-/// `kdcp make <project> [--output DIR] [--threads N] [--force] [--no-verify]`
+/// `kdcp make <project> [--output DIR] [--threads N] [--force] [--no-verify] [--imf]`
 pub fn make(
     project: &Path,
     output: Option<PathBuf>,
     threads: Option<usize>,
     force: bool,
     verify: bool,
+    imf: bool,
 ) -> anyhow::Result<()> {
     if kdcp_pipeline::edit::is_edit_project(project) {
+        if imf {
+            bail!("this project edits a DCP, so it can't make an IMF");
+        }
         let dir = if project.is_dir() {
             project
         } else {
@@ -236,13 +240,16 @@ pub fn make(
         job.overwrite |= force;
         return run_edit(&job.resolved(dir)?, threads);
     }
-    let film = Film::load(project)?;
+    let mut film = Film::load(project)?;
+    if imf {
+        film.output_format = kdcp_project::OutputFormat::Imf;
+    }
     let project_dir = if project.is_dir() {
         project.to_path_buf()
     } else {
         project.parent().unwrap_or(Path::new(".")).to_path_buf()
     };
-    let signer = if film.dcp.signed {
+    let signer = if film.dcp.signed && !film.is_imf() {
         Some(kdcp_pipeline::certs::load_or_create_signer(
             &kdcp_pipeline::certs::config_dir(),
         )?)
@@ -270,9 +277,14 @@ pub fn make(
     let secs = made.elapsed.as_secs_f64();
     println!("made {}", made.dir.display());
     println!(
-        "  {} frames in {} reel(s); {} encoded, {} from cache, {} copied; {:.1} s ({:.1} fps)",
+        "  {} frames in {} {}; {} encoded, {} from cache, {} copied; {:.1} s ({:.1} fps)",
         made.frames,
         made.reels,
+        if film.is_imf() {
+            "segment(s)"
+        } else {
+            "reel(s)"
+        },
         made.encoded,
         made.cached,
         made.copied,
@@ -297,7 +309,7 @@ pub fn make(
     if let Some(r) = &made.report {
         print_findings(r);
         if !r.is_ok() {
-            bail!("the DCP failed verification");
+            bail!("the package failed verification");
         }
     }
     Ok(())
@@ -314,14 +326,17 @@ fn print_findings(r: &kdcp_dcp::verify::Report) {
 
 /// `kdcp verify <dcp> [--with <ov>]... [--json] [--no-hash]`; exit code 1 when there are errors.
 pub fn verify(dir: &Path, with: &[PathBuf], json: bool, hashes: bool) -> anyhow::Result<bool> {
-    let report = kdcp_dcp::verify::verify_with_references(
-        dir,
-        with,
-        &kdcp_dcp::verify::Options {
-            check_hashes: hashes,
-            ..Default::default()
-        },
-    );
+    let report = match kdcp_pipeline::check_imf(dir, with, hashes) {
+        Some(report) => report?,
+        None => kdcp_dcp::verify::verify_with_references(
+            dir,
+            with,
+            &kdcp_dcp::verify::Options {
+                check_hashes: hashes,
+                ..Default::default()
+            },
+        ),
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -341,7 +356,13 @@ pub fn info(path: &Path) -> anyhow::Result<()> {
         return project_info(path);
     }
     if path.is_dir() {
-        return dcp_info(path);
+        return match kdcp_imf::Imp::open(path) {
+            Ok(imp) if !imp.cpls.is_empty() => {
+                imf_info(&imp);
+                Ok(())
+            }
+            _ => dcp_info(path),
+        };
     }
     if path
         .extension()
@@ -373,27 +394,43 @@ fn project_info(path: &Path) -> anyhow::Result<()> {
     let p = Playlist::new(&film);
     let (w, h) = film.container_size();
     println!("project \"{}\"", film.name);
-    println!(
-        "  {:?} {:?} {w}×{h}, {} fps, {} Mbit/s{} ({:?} quality), {} ch audio, {:?}{}",
-        film.dcp.standard,
-        film.dcp.container,
-        film.frame_rate().fps(),
-        film.dcp.bandwidth_mbps,
-        if film.dcp.higher_bitrates {
-            " (higher bit rates, not DCI)"
-        } else {
-            ""
-        },
-        film.dcp.quality,
-        film.audio.channels,
-        film.dcp.content_kind,
-        if film.dcp.encrypted {
-            ", encrypted"
-        } else {
-            ""
-        }
-    );
-    println!("  DCP name: {}", film.dcp_name("YYYYMMDD"));
+    if film.is_imf() {
+        println!(
+            "  IMF {w}×{h}, {}, {}, {}, {:.3} fps, {} ch audio, {:?}",
+            film.imf.samples.label(),
+            film.imf.colour.label(),
+            if film.imf.lossless {
+                "lossless".into()
+            } else {
+                format!("{} Mbit/s", film.imf.bandwidth_mbps)
+            },
+            film.edit_rate().to_f64(),
+            film.audio.channels,
+            film.dcp.content_kind
+        );
+    } else {
+        println!(
+            "  {:?} {:?} {w}×{h}, {} fps, {} Mbit/s{} ({:?} quality), {} ch audio, {:?}{}",
+            film.dcp.standard,
+            film.dcp.container,
+            film.frame_rate().fps(),
+            film.dcp.bandwidth_mbps,
+            if film.dcp.higher_bitrates {
+                " (higher bit rates, not DCI)"
+            } else {
+                ""
+            },
+            film.dcp.quality,
+            film.audio.channels,
+            film.dcp.content_kind,
+            if film.dcp.encrypted {
+                ", encrypted"
+            } else {
+                ""
+            }
+        );
+    }
+    println!("  output name: {}", film.dcp_name("YYYYMMDD"));
     println!(
         "  timeline: {} frames ({}), {} reel(s)",
         p.length,
@@ -404,6 +441,54 @@ fn project_info(path: &Path) -> anyhow::Result<()> {
         println!("  [{i}] {}", describe(c, &film));
     }
     Ok(())
+}
+
+/// An IMF package: every composition with its segments and what each virtual track plays.
+fn imf_info(imp: &kdcp_imf::Imp) {
+    println!("IMF {}", imp.dir.display());
+    for cpl in &imp.cpls {
+        let (n, d) = cpl.edit_rate;
+        let frames = cpl.duration();
+        println!(
+            "  CPL {} \"{}\" {}: {} segment(s), {frames} frames ({}) at {n}/{d} fps",
+            cpl.id,
+            cpl.title,
+            cpl.content_kind,
+            cpl.segments.len(),
+            seconds(frames, n.div_ceil(d))
+        );
+        println!("    {}", cpl.applications.join(" "));
+        for (i, s) in cpl.segments.iter().enumerate() {
+            let markers: Vec<String> = s
+                .markers
+                .iter()
+                .map(|m| format!("{}@{}", m.label, m.offset))
+                .collect();
+            println!("    segment {}: {}", i + 1, markers.join(" "));
+            for q in &s.sequences {
+                for r in &q.resources {
+                    let what = cpl
+                        .descriptors
+                        .iter()
+                        .find(|d| d.id == r.source_encoding)
+                        .map_or("no descriptor".into(), |d| d.summary());
+                    let file = imp.files.get(&r.track_file_id).map_or_else(
+                        || format!("{} (in another package)", r.track_file_id),
+                        |f| {
+                            f.file_name()
+                                .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+                        },
+                    );
+                    let part = if r.entry_point == 0 && r.source_duration == r.intrinsic_duration {
+                        String::new()
+                    } else {
+                        format!(" from {} for {}", r.entry_point, r.source_duration)
+                    };
+                    println!("      {}: {what}; {file}{part}", q.kind.element());
+                }
+            }
+        }
+    }
 }
 
 fn dcp_info(dir: &Path) -> anyhow::Result<()> {

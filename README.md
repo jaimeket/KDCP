@@ -36,6 +36,7 @@ repository.
   - [Sound](#sound)
   - [Subtitles](#subtitles)
   - [DCP output](#dcp-output)
+  - [IMF output](#imf-output)
   - [Encryption and KDMs](#encryption-and-kdms)
   - [Player](#player)
   - [Batch](#batch)
@@ -246,6 +247,23 @@ beeps on the same sample, lengths exact):
 
 ![DCP settings: the ISDCF name built live, SMPTE/Interop, 3D, VF, encryption and reels](src/docs/screenshots/dcp.png)
 
+### IMF output
+
+`kdcp make <project> --imf`, or "Output: IMF" in the Editor and Batch, makes an IMF package
+(SMPTE ST 2067, Application 2E) from the same project:
+- **Picture:** HD, UHD, 2K or 4K; 4:2:2 10-bit, or RGB 4:4:4 at 10 or 12 bits; Rec. 709 or
+  Rec. 2020; JPEG2000, lossy at a chosen bandwidth or **lossless**. Content in another colour space
+  is converted.
+- **Frame rates:** 24, 25, 30, 50 and 60 fps, and exact 23.976, 29.97 and 59.94.
+- **Sound:** stereo, 5.1 or 7.1DS with MCA labels, plus separate hearing-impaired and narration
+  tracks when sound is mapped to them.
+- **Subtitles:** one IMSC1 text track per language, or burned in.
+- **Supplemental packages:** set "Version of" to an original IMF, and only the new sound and
+  subtitles are written.
+- `kdcp info` and `kdcp verify` read IMF packages too (`--with <original>` for a supplemental one).
+- **Not supported:** HDR (PQ, HLG), encryption, signing, 3D, and subtitle fades. The Player opens
+  DCPs only.
+
 ### Encryption and KDMs
 
 - **Encrypted DCPs** (SMPTE ST 429-6): AES-128 per track file, with the keys kept in the
@@ -348,10 +366,10 @@ One binary, `kdcp`; every app feature is scriptable.
 kdcp new <dir> --name X [--template T]     create a project
 kdcp add <project> <media...>              examine and add media (prints codec, layout, notes)
 kdcp set <project> key=value...            e.g. dcp.container=scope dcp.quality=high audio.channels=16
-kdcp make <project> [-o DIR]               make the DCP (prints fps, mean/peak bit rate, verify)
-kdcp verify <dcp>                          structure, hashes, signatures, J2K, Bv2.1
+kdcp make <project> [-o DIR] [--imf]       make the DCP or IMF (prints fps, mean/peak bit rate, verify)
+kdcp verify <dcp|imf> [--with ORIGINAL]    structure, hashes, signatures, J2K, Bv2.1
 kdcp qc <dcp> [--kdm k.xml] [--html r.html]
-kdcp info <project|dcp|mxf>                describe it
+kdcp info <project|dcp|imf|mxf>                describe it
 kdcp edit <dcp> -o OUT [--trim-start 2s] [--split-at 20m] [--join 1-2] [--encrypt|--decrypt|--rekey]
           [--kdm k.xml] [--bandwidth 100] [--resolution 2k] [--add-subs es.srt] [--dry-run] …
 kdcp merge A B:1 -o OUT
@@ -398,7 +416,11 @@ added sound_71.ts: sound
 - Competitive features: JPEG2000 copy modes, `kdcp merge`, subtitle fades and the `kdcp subs`
   converter, server compatibility switches, and trimmed track files.
 
-**Phase 13, in progress: parity with easyDCP Creator+ (December 2026)**
+**Phase 13: parity with easyDCP Creator+ (December 2026)**
+- **IMF output** ([details](#imf-output)). Netflix Photon 5.0.1 reports no errors on the test
+  packages, and asdcplib unwraps every track file to exactly the essence that went in.
+- **Lossless, 12-bit and 4:2:2 JPEG2000** in our own encoder, for IMF. Lossless frames decode
+  bit-exact in OpenJPEG. A DCP can't use them.
 - **Visual weighting:** `dcp.visual_weighting=cinema`, or a distance in picture heights. On a
   grainy scan at 25–100 Mbit/s it gained 0.1–0.9 VMAF; clean footage and animation showed no
   difference.
@@ -541,7 +563,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Network render nodes** | No (planned) | No | Yes (encode servers) |
 | **Constant-quality rate control** | Yes (Standard/High/Maximum) | Yes | No (fills the bandwidth) |
 | **Higher than 250 Mbit/s** | Opt-in, up to 500 | Yes | Advanced setting |
-| **Lossless, 12-bit, 4:2:2** | No | Yes (Standalone Transcoder) | No |
+| **Lossless, 12-bit 4:4:4, 4:2:2** | Yes, in IMF packages | Yes (Standalone Transcoder) | No |
 | **Visual weighting** | Yes, by viewing distance (off by default) | Yes | No |
 | **Fit in %, aspect locked, live readouts** | **Yes** | Scale settings | Fit to container / custom size |
 | **SMPTE / Interop** | Both | Both | Both |
@@ -562,7 +584,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Subtitles: SRT/ASS/XML in, burn-in, fades** | Yes | Yes | Yes |
 | **VF / OV** | Yes, also encrypted | Yes | Yes |
 | **Edit an existing DCP without the source** | **Yes:** trim, reels, encryption, re-encode, subtitles, metadata, merge | Yes (full editing) | Re-make with the DCP as content, combiner |
-| **IMF output** | No (planned) | No (a separate product, IMF Studio) | No |
+| **IMF output** | Yes: Application 2E, SDR; no HDR | No (a separate product, IMF Studio) | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
 | **Speed, 60 s of 2K real footage** | **50 s** (Standard, Oct 2026) | 60 s (Oct 2026) | 5.5× slower than KDCP at 150 Mbit/s (measured) |
 
@@ -578,7 +600,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 - Other platforms.
 - GPU and network rendering.
 - Atmos/IAB and CCAP tracks.
-- Lossless, 12-bit 4:4:4/4:2:2 masters and IMF (Phase 13).
+- HDR in IMF.
 - Sign language video needs a VP9 file made elsewhere.
 
 ---
@@ -587,14 +609,13 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 
 The plan is in [plan/plan.md](plan/plan.md) §8.
 
-**Phase 13: parity with easyDCP Creator+.**
-- **Lossless, 12-bit and 4:2:2 JPEG2000:** for masters and IMF, not for DCPs.
-- **IMF output** (SMPTE ST 2067, Application 2E), checked with Netflix Photon.
+**Left from Phase 13 (parity with easyDCP Creator+):**
+- **HDR in IMF** (PQ and HLG, with mastering metadata).
 - **A VP9 encoder for sign language video:** still an open question. The track itself is built,
   from a VP9 file.
 
-These close every "behind" row in the comparison table except Atmos/DTS:X aux
-data, CCAP and GPU encoding.
+Of what Creator+ has, KDCP then still lacks Atmos/DTS:X aux data, CCAP, frame rates up to 120 fps
+and GPU encoding.
 
 **Phase 9: other platforms**
 - A universal (Intel + Apple Silicon) `KDCP.app`.

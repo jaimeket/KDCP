@@ -338,7 +338,7 @@ impl XyzConverter {
 }
 
 /// Bradford chromatic adaptation from one white to another.
-fn bradford(from: Chromaticity, to: Chromaticity) -> Mat3 {
+pub(crate) fn bradford(from: Chromaticity, to: Chromaticity) -> Mat3 {
     const B: Mat3 = [
         [0.8951, 0.2664, -0.1614],
         [-0.7502, 1.7135, 0.0367],
@@ -354,7 +354,7 @@ fn bradford(from: Chromaticity, to: Chromaticity) -> Mat3 {
     mul(&invert(&B), &mul(&scale, &B))
 }
 
-fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
+pub(crate) fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     let mut out = [[0.0; 3]; 3];
     for (i, row) in out.iter_mut().enumerate() {
         for (j, c) in row.iter_mut().enumerate() {
@@ -368,7 +368,7 @@ fn mul_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
 }
 
-fn invert(m: &Mat3) -> Mat3 {
+pub(crate) fn invert(m: &Mat3) -> Mat3 {
     let [[a, b, c], [d, e, f], [g, h, i]] = *m;
     let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
     let inv = [

@@ -10,11 +10,13 @@
 //! - [`playlist`] lays the content on the DCP timeline (frame-rate changes, gaps, reels).
 //! - [`set`] edits any field by a dotted path (`kdcp set`).
 
+mod imf;
 pub mod keys;
 pub mod playlist;
 pub mod set;
 mod weighting;
 
+pub use imf::{IMF_MAX_MBPS, ImfColourSpace, ImfSampling, ImfSettings, ImfSize, OutputFormat};
 pub use weighting::VisualWeighting;
 
 use std::path::{Path, PathBuf};
@@ -56,7 +58,10 @@ pub struct Film {
     pub schema_version: u32,
     /// The film's name; also the ISDCF title when `dcp.use_isdcf_name` is on.
     pub name: String,
+    /// DCP, or an IMF package made with the `imf` settings.
+    pub output_format: OutputFormat,
     pub dcp: DcpSettings,
+    pub imf: ImfSettings,
     pub audio: AudioOutput,
     pub isdcf: IsdcfMetadata,
     pub metadata: DcpMetadata,
@@ -109,7 +114,9 @@ impl Default for Film {
         Film {
             schema_version: SCHEMA_VERSION,
             name: "Untitled".into(),
+            output_format: OutputFormat::default(),
             dcp: DcpSettings::default(),
+            imf: ImfSettings::default(),
             audio: AudioOutput::default(),
             isdcf: IsdcfMetadata::default(),
             metadata: DcpMetadata::default(),
@@ -849,14 +856,20 @@ impl Film {
         })
     }
 
-    /// Container size in pixels.
+    /// Size of the output picture in pixels.
     pub fn container_size(&self) -> (u32, u32) {
+        if self.is_imf() {
+            return self.imf.size.size();
+        }
         self.dcp.container.size(self.dcp.resolution)
     }
 
     /// The ISDCF name built from the film's settings (or the plain name when ISDCF naming is
-    /// off). `date` is `YYYYMMDD`.
+    /// off); for an IMF, its folder's name. `date` is `YYYYMMDD`.
     pub fn dcp_name(&self, date: &str) -> String {
+        if self.is_imf() {
+            return self.imf_name(date);
+        }
         if !self.dcp.use_isdcf_name {
             return self.name.clone();
         }
@@ -866,12 +879,16 @@ impl Film {
     /// Whether any used content sends sound to the rear surrounds (Lrs/Rrs, ST 428-12 channels
     /// 11 and 12): that makes the DCP 7.1 in its name and its MCA labels.
     pub fn uses_rear_surrounds(&self) -> bool {
-        let rear = [DcpChannel::LeftBackSurround, DcpChannel::RightBackSurround];
+        self.uses_channel(DcpChannel::LeftBackSurround)
+            || self.uses_channel(DcpChannel::RightBackSurround)
+    }
+
+    /// Whether any used content sends sound to `channel`.
+    pub fn uses_channel(&self, channel: DcpChannel) -> bool {
+        let ch = channel.index();
         self.content.iter().filter(|c| c.audio.use_audio).any(|c| {
             let m = &c.audio.mapping;
-            rear.iter().any(|ch| {
-                ch.index() < m.outputs() && (0..m.inputs()).any(|i| m.get(i, ch.index()) != 0.0)
-            })
+            ch < m.outputs() && (0..m.inputs()).any(|i| m.get(i, ch) != 0.0)
         })
     }
 

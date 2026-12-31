@@ -30,7 +30,7 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
         }
         if c.has_video()
             && let Some(r) = c.frame_rate()
-            && let Some(h) = FrameRateChange::new(r, fps).hint()
+            && let Some(h) = FrameRateChange::new(r, film.edit_rate()).hint()
         {
             out.push((Level::Info, format!("{name}: {h}")));
         }
@@ -114,6 +114,7 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
         }
     }
     if film.dcp.content_kind == ContentKind::Feature
+        && !film.is_imf()
         && (film.markers.ffec.is_none() || film.markers.ffmc.is_none())
     {
         out.push((
@@ -121,8 +122,14 @@ pub fn hints(film: &Film, playlist: &Playlist) -> Vec<(Level, String)> {
             "Features need FFEC and FFMC markers (start of end credits / moving credits): set them in DCP › Markers, or change the content type.".into(),
         ));
     }
-    for w in film.isdcf_name("20260101").warnings() {
-        out.push((Level::Warning, w));
+    if film.is_imf() {
+        if let Err(e) = film.check_imf() {
+            out.push((Level::Warning, format!("{e}.")));
+        }
+    } else {
+        for w in film.isdcf_name("20260101").warnings() {
+            out.push((Level::Warning, w));
+        }
     }
     if playlist.length > 0
         && playlist

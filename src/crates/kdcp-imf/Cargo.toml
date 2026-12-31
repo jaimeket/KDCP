@@ -1,0 +1,18 @@
+[package]
+name = "kdcp-imf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "IMF packages (SMPTE ST 2067): composition playlist, output profile list, packing list, reader."
+
+[dependencies]
+kdcp-core.workspace = true
+kdcp-dcp.workspace = true
+kdcp-mxf.workspace = true
+thiserror.workspace = true
+roxmltree.workspace = true
+
+[lints]
+workspace = true

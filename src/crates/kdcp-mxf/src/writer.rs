@@ -558,7 +558,7 @@ impl TrackFileWriter {
 }
 
 /// KDCP's product UID in the Identification set (constant across versions).
-const PRODUCT_UID: Uuid = Uuid::from_u128(0x4b444350_6b64_4370_8b65_74636f6d0001);
+pub(crate) const PRODUCT_UID: Uuid = Uuid::from_u128(0x4b444350_6b64_4370_8b65_74636f6d0001);
 
 #[allow(clippy::too_many_arguments)]
 fn partition_pack(

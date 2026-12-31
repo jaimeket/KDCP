@@ -485,38 +485,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
                 .prop(&mut primer, p::PIXEL_LAYOUT, &[0u8; 16]);
             s.finish(&mut sets);
 
-            let mut s = LocalSet::new(ul::J2K_SUBDESCRIPTOR, subdescriptor_id, &mut primer);
-            let d = |u| Prop::Dynamic(u);
-            s.prop(&mut primer, d(dynamic::J2K_RSIZE), &u16v(j2k.rsiz))
-                .prop(&mut primer, d(dynamic::J2K_XSIZE), &u32v(j2k.width))
-                .prop(&mut primer, d(dynamic::J2K_YSIZE), &u32v(j2k.height))
-                .prop(&mut primer, d(dynamic::J2K_XOSIZE), &u32v(j2k.x_offset))
-                .prop(&mut primer, d(dynamic::J2K_YOSIZE), &u32v(j2k.y_offset))
-                .prop(&mut primer, d(dynamic::J2K_XTSIZE), &u32v(j2k.tile_width))
-                .prop(&mut primer, d(dynamic::J2K_YTSIZE), &u32v(j2k.tile_height))
-                .prop(
-                    &mut primer,
-                    d(dynamic::J2K_XTOSIZE),
-                    &u32v(j2k.tile_x_offset),
-                )
-                .prop(
-                    &mut primer,
-                    d(dynamic::J2K_YTOSIZE),
-                    &u32v(j2k.tile_y_offset),
-                )
-                .prop(
-                    &mut primer,
-                    d(dynamic::J2K_CSIZE),
-                    &u16v(j2k.components.len() as u16),
-                )
-                .prop(
-                    &mut primer,
-                    d(dynamic::J2K_COMPONENT_SIZING),
-                    &batch(&j2k.components, 3),
-                )
-                .prop(&mut primer, d(dynamic::J2K_CODING_STYLE), &j2k.coding_style)
-                .prop(&mut primer, d(dynamic::J2K_QUANTIZATION), &j2k.quantization);
-            s.finish(&mut sets);
+            j2k_subdescriptor(&mut sets, &mut primer, subdescriptor_id, j2k, None);
             if info.stereo {
                 LocalSet::new(ul::STEREO_SUBDESCRIPTOR, stereo_sub, &mut primer).finish(&mut sets);
             }
@@ -566,39 +535,7 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             s.finish(&mut sets);
 
             if let Some(m) = mca {
-                let d = Prop::Dynamic;
-                for (label, (instance, link)) in m.soundfields.iter().zip(&groups) {
-                    let mut s = LocalSet::new(ul::SOUNDFIELD_GROUP_LABEL, *instance, &mut primer);
-                    mca_label(&mut s, &mut primer, label, link);
-                    if let Some(l) = &label.language {
-                        s.prop(
-                            &mut primer,
-                            d(dynamic::RFC5646_SPOKEN_LANGUAGE),
-                            l.as_bytes(),
-                        );
-                    }
-                    s.finish(&mut sets);
-                }
-                for ((channel, label, group), instance) in m.channels.iter().zip(&labelled) {
-                    let mut s = LocalSet::new(ul::AUDIO_CHANNEL_LABEL, *instance, &mut primer);
-                    mca_label(&mut s, &mut primer, label, &id());
-                    s.prop(&mut primer, d(dynamic::MCA_CHANNEL_ID), &u32v(*channel));
-                    if let Some(l) = &label.language {
-                        s.prop(
-                            &mut primer,
-                            d(dynamic::RFC5646_SPOKEN_LANGUAGE),
-                            l.as_bytes(),
-                        );
-                    }
-                    if let Some((_, link)) = group.and_then(|g| groups.get(g)) {
-                        s.prop(
-                            &mut primer,
-                            d(dynamic::SOUNDFIELD_GROUP_LINK_ID),
-                            link.as_bytes(),
-                        );
-                    }
-                    s.finish(&mut sets);
-                }
+                mca_sets(&mut sets, &mut primer, m, &groups, &labelled, &[], &id);
             }
         }
     }
@@ -641,7 +578,7 @@ fn file_descriptor(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn package(
+pub(crate) fn package(
     sets: &mut Vec<u8>,
     primer: &mut Primer,
     key: Ul,
@@ -668,7 +605,7 @@ fn package(
     s.finish(sets);
 }
 
-fn track_set(
+pub(crate) fn track_set(
     sets: &mut Vec<u8>,
     primer: &mut Primer,
     instance: Uuid,
@@ -688,7 +625,7 @@ fn track_set(
     s.finish(sets);
 }
 
-fn sequence(
+pub(crate) fn sequence(
     sets: &mut Vec<u8>,
     primer: &mut Primer,
     instance: Uuid,
@@ -752,7 +689,7 @@ fn essence_track(
 }
 
 /// `"1.2.3"` → MXF ProductVersion (major, minor, patch, build, release as five u16).
-fn product_version(v: &str) -> Vec<u8> {
+pub(crate) fn product_version(v: &str) -> Vec<u8> {
     let mut parts = v.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
     let mut out = Vec::with_capacity(10);
     for _ in 0..3 {
@@ -762,7 +699,12 @@ fn product_version(v: &str) -> Vec<u8> {
     out
 }
 /// The properties every MCA label set starts with.
-fn mca_label(s: &mut LocalSet, primer: &mut Primer, label: &crate::mca::McaLabel, link: &Uuid) {
+pub(crate) fn mca_label(
+    s: &mut LocalSet,
+    primer: &mut Primer,
+    label: &crate::mca::McaLabel,
+    link: &Uuid,
+) {
     let d = Prop::Dynamic;
     s.prop(
         primer,
@@ -772,4 +714,81 @@ fn mca_label(s: &mut LocalSet, primer: &mut Primer, label: &crate::mca::McaLabel
     .prop(primer, d(dynamic::MCA_LINK_ID), link.as_bytes())
     .prop(primer, d(dynamic::MCA_TAG_SYMBOL), &utf16(&label.symbol))
     .prop(primer, d(dynamic::MCA_TAG_NAME), &utf16(&label.name));
+}
+
+/// The JPEG2000 picture sub-descriptor (ST 422), with a `J2CLayout` for IMF.
+pub(crate) fn j2k_subdescriptor(
+    sets: &mut Vec<u8>,
+    primer: &mut Primer,
+    instance: Uuid,
+    j2k: &J2kHeader,
+    layout: Option<&[u8; 16]>,
+) {
+    let mut s = LocalSet::new(ul::J2K_SUBDESCRIPTOR, instance, primer);
+    let d = |u| Prop::Dynamic(u);
+    s.prop(primer, d(dynamic::J2K_RSIZE), &u16v(j2k.rsiz))
+        .prop(primer, d(dynamic::J2K_XSIZE), &u32v(j2k.width))
+        .prop(primer, d(dynamic::J2K_YSIZE), &u32v(j2k.height))
+        .prop(primer, d(dynamic::J2K_XOSIZE), &u32v(j2k.x_offset))
+        .prop(primer, d(dynamic::J2K_YOSIZE), &u32v(j2k.y_offset))
+        .prop(primer, d(dynamic::J2K_XTSIZE), &u32v(j2k.tile_width))
+        .prop(primer, d(dynamic::J2K_YTSIZE), &u32v(j2k.tile_height))
+        .prop(primer, d(dynamic::J2K_XTOSIZE), &u32v(j2k.tile_x_offset))
+        .prop(primer, d(dynamic::J2K_YTOSIZE), &u32v(j2k.tile_y_offset))
+        .prop(
+            primer,
+            d(dynamic::J2K_CSIZE),
+            &u16v(j2k.components.len() as u16),
+        )
+        .prop(
+            primer,
+            d(dynamic::J2K_COMPONENT_SIZING),
+            &batch(&j2k.components, 3),
+        )
+        .prop(primer, d(dynamic::J2K_CODING_STYLE), &j2k.coding_style)
+        .prop(primer, d(dynamic::J2K_QUANTIZATION), &j2k.quantization);
+    if let Some(l) = layout {
+        s.prop(primer, d(dynamic::J2C_LAYOUT), l);
+    }
+    s.finish(sets);
+}
+
+/// The MCA label sets: one per soundfield group (with `extra` text properties), one per channel.
+pub(crate) fn mca_sets(
+    sets: &mut Vec<u8>,
+    primer: &mut Primer,
+    m: &crate::mca::McaLabels,
+    groups: &[(Uuid, Uuid)],
+    labelled: &[Uuid],
+    extra: &[(Ul, &str)],
+    id: &dyn Fn() -> Uuid,
+) {
+    let d = Prop::Dynamic;
+    for (label, (instance, link)) in m.soundfields.iter().zip(groups) {
+        let mut s = LocalSet::new(ul::SOUNDFIELD_GROUP_LABEL, *instance, primer);
+        mca_label(&mut s, primer, label, link);
+        if let Some(l) = &label.language {
+            s.prop(primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), l.as_bytes());
+        }
+        for (property, value) in extra {
+            s.prop(primer, d(*property), &utf16(value));
+        }
+        s.finish(sets);
+    }
+    for ((channel, label, group), instance) in m.channels.iter().zip(labelled) {
+        let mut s = LocalSet::new(ul::AUDIO_CHANNEL_LABEL, *instance, primer);
+        mca_label(&mut s, primer, label, &id());
+        s.prop(primer, d(dynamic::MCA_CHANNEL_ID), &u32v(*channel));
+        if let Some(l) = &label.language {
+            s.prop(primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), l.as_bytes());
+        }
+        if let Some((_, link)) = group.and_then(|g| groups.get(g)) {
+            s.prop(
+                primer,
+                d(dynamic::SOUNDFIELD_GROUP_LINK_ID),
+                link.as_bytes(),
+            );
+        }
+        s.finish(sets);
+    }
 }

@@ -57,6 +57,9 @@ pub enum JobSpec {
         template: Option<PathBuf>,
         /// The folder the new project folder is created in.
         parent: PathBuf,
+        /// DCP or IMF (none: as the template has it).
+        #[serde(default)]
+        output_format: Option<kdcp_project::OutputFormat>,
     },
 }
 

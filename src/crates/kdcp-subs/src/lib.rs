@@ -8,6 +8,7 @@
 
 mod ass;
 mod dcsubtitle;
+mod imsc;
 pub mod render;
 mod smpte;
 mod splice;
@@ -15,6 +16,7 @@ mod srt;
 
 use std::path::Path;
 
+pub use imsc::{IMSC1_TEXT_NS, Imsc1Options, write_imsc1};
 pub use render::{Burner, DEFAULT_FONT};
 pub use smpte::{InteropOptions, SMPTE_SUBTITLE_NS, SmpteOptions, write_interop, write_smpte};
 

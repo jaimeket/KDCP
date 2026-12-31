@@ -21,6 +21,7 @@ kdcp-j2k = { path = "crates/kdcp-j2k" }
 kdcp-mxf = { path = "crates/kdcp-mxf" }
 kdcp-crypto = { path = "crates/kdcp-crypto" }
 kdcp-dcp = { path = "crates/kdcp-dcp" }
+kdcp-imf = { path = "crates/kdcp-imf" }
 kdcp-subs = { path = "crates/kdcp-subs" }
 kdcp-pipeline = { path = "crates/kdcp-pipeline" }
 kdcp-kdm = { path = "crates/kdcp-kdm" }

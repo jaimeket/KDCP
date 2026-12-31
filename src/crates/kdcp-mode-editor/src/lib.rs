@@ -560,8 +560,13 @@ impl EditorMode {
                     .as_ref()
                     .is_some_and(|s| !s.film.content.is_empty())
                     || self.edit.is_some();
+                let label = if self.makes_imf() {
+                    "Make IMF"
+                } else {
+                    "Make DCP"
+                };
                 let make =
-                    egui::Button::new(RichText::new("Make DCP").color(t.on_accent)).fill(t.accent);
+                    egui::Button::new(RichText::new(label).color(t.on_accent)).fill(t.accent);
                 if ui.add_enabled(can_make, make).on_hover_text("⌘M").clicked() {
                     self.make(ctx, false);
                 }
@@ -574,6 +579,11 @@ impl EditorMode {
                 }
             });
         });
+    }
+
+    /// Whether the open film's output is an IMF package.
+    fn makes_imf(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.film.is_imf())
     }
 
     fn no_project(&mut self, ui: &mut egui::Ui, ctx: &mut AppContext) {
@@ -889,11 +899,17 @@ impl EditorMode {
                 .inner_margin(6)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let imf = self.makes_imf();
                         ui.label(
-                            RichText::new(format!("✓ DCP ready: {}", dir.display()))
-                                .color(t.text_strong),
+                            RichText::new(format!(
+                                "✓ {} ready: {}",
+                                if imf { "IMF" } else { "DCP" },
+                                dir.display()
+                            ))
+                            .color(t.text_strong),
                         );
-                        if ui.button("Play").clicked() {
+                        // The Player plays DCPs only.
+                        if !imf && ui.button("Play").clicked() {
                             ctx.nav.push(NavRequest::OpenDcp(vec![dir.clone()]));
                         }
                         if let Some(s) = &self.session

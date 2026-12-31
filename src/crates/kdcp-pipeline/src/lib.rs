@@ -9,6 +9,8 @@
 //! ```
 //!
 //! - [`make_dcp`] is the entry point; [`examine`] probes content first.
+//! - An IMF package takes the same path up to the conversion (`imf`): its own colour space and
+//!   JPEG2000 profile, one track file per segment and virtual track, IMSC1 text.
 //! - Encoded frames are cached under `<project>/cache/j2c`, keyed by everything that affects
 //!   the picture ([`cache`]), so re-making after a metadata change is fast.
 //! - Cancelling is cooperative ([`CancelToken`]); progress arrives as [`Progress`] events.
@@ -18,6 +20,7 @@ pub mod cache;
 pub mod certs;
 pub mod edit;
 pub mod examine;
+mod imf;
 pub mod j2k_source;
 pub mod kdm;
 mod make;
@@ -31,6 +34,7 @@ mod video;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use imf::check_imf;
 pub use make::{MadeDcp, MakeOptions, make_dcp};
 
 /// Shared cancel flag, checked between frames.

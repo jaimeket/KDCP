@@ -2747,6 +2747,7 @@ dependencies = [
  "kdcp-engine",
  "kdcp-export",
  "kdcp-image",
+ "kdcp-imf",
  "kdcp-kdm",
  "kdcp-media",
  "kdcp-mode-batch",
@@ -2872,6 +2873,17 @@ dependencies = [
  "proptest",
  "rayon",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kdcp-imf"
+version = "1.0.0"
+dependencies = [
+ "kdcp-core",
+ "kdcp-dcp",
+ "kdcp-mxf",
+ "roxmltree 0.21.1",
  "thiserror 2.0.21",
 ]
 
@@ -3020,6 +3032,7 @@ dependencies = [
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-image",
+ "kdcp-imf",
  "kdcp-j2k",
  "kdcp-kdm",
  "kdcp-media",
@@ -3045,6 +3058,7 @@ dependencies = [
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-image",
+ "kdcp-imf",
  "kdcp-j2k",
  "kdcp-kdm",
  "kdcp-media",
@@ -3098,6 +3112,7 @@ dependencies = [
  "kdcp-crypto",
  "kdcp-dcp",
  "kdcp-image",
+ "kdcp-imf",
  "kdcp-j2k",
  "kdcp-kdm",
  "kdcp-media",

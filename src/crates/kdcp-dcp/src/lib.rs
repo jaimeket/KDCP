@@ -8,7 +8,7 @@ mod package;
 pub mod pkl;
 pub mod reader;
 pub mod verify;
-mod xml;
+pub mod xml;
 
 use std::path::PathBuf;
 

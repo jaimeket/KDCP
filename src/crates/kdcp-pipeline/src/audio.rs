@@ -267,9 +267,8 @@ pub(crate) fn write_sound(
     // With the wild-audio switch off, SMPTE sound carries a 5.1 layout label instead.
     let labelled = !interop && film.dcp.compat.wild_audio;
     let layout_51 = !interop && !film.dcp.compat.wild_audio;
-    let mut streams: HashMap<usize, AudioStream> = HashMap::new();
+    let mut mixer = Mixer::new(film, playlist);
     let mut out = Vec::new();
-    let mut stats = Vec::new();
     for reel in reels {
         let id = Uuid::new_v4();
         let file_name = format!("pcm_{id}.mxf");
@@ -293,25 +292,7 @@ pub(crate) fn write_sound(
             if cancel.is_cancelled() {
                 return Err(Cancelled.into());
             }
-            let mut block = vec![0f32; spf * channels];
-            for (pi, p) in playlist.pieces.iter().enumerate() {
-                if !p.has_audio || !p.range().contains(&f) {
-                    continue;
-                }
-                let stream = match streams.entry(pi) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(AudioStream::open(film, p, rate, channels)?)
-                    }
-                };
-                stream.mix_into(&mut block)?;
-                if f + 1 == p.end()
-                    && let Some(s) = streams.remove(&pi)
-                {
-                    stats.push(s.stats());
-                }
-            }
-            let mut pcm = pack_24le(&block);
+            let mut pcm = pack_24le(&mixer.frame(f, spf)?);
             if let Some(s) = &mut sign {
                 s.fill(&mut pcm, channels)?;
             }
@@ -328,8 +309,60 @@ pub(crate) fn write_sound(
         w.finish()?;
         out.push(SoundReel { id, file_name });
     }
-    stats.extend(streams.into_values().map(|s| s.stats()));
-    Ok((out, stats))
+    Ok((out, mixer.finish()))
+}
+
+/// Mixes the sound of everything that plays, frame by frame in order.
+pub(crate) struct Mixer<'a> {
+    film: &'a Film,
+    playlist: &'a Playlist,
+    streams: HashMap<usize, AudioStream>,
+    stats: Vec<SoundStats>,
+}
+
+impl<'a> Mixer<'a> {
+    pub fn new(film: &'a Film, playlist: &'a Playlist) -> Self {
+        Mixer {
+            film,
+            playlist,
+            streams: HashMap::new(),
+            stats: Vec::new(),
+        }
+    }
+
+    /// The next `samples` samples, which belong to frame `f`, interleaved in the DCP channel
+    /// layout (`film.audio.channels`).
+    pub fn frame(&mut self, f: u64, samples: usize) -> anyhow::Result<Vec<f32>> {
+        let channels = self.film.audio.channels as usize;
+        let mut block = vec![0f32; samples * channels];
+        for (pi, p) in self.playlist.pieces.iter().enumerate() {
+            if !p.has_audio || !p.range().contains(&f) {
+                continue;
+            }
+            let stream = match self.streams.entry(pi) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(AudioStream::open(
+                    self.film,
+                    p,
+                    self.film.audio.sample_rate,
+                    channels,
+                )?),
+            };
+            stream.mix_into(&mut block)?;
+            if f + 1 == p.end()
+                && let Some(s) = self.streams.remove(&pi)
+            {
+                self.stats.push(s.stats());
+            }
+        }
+        Ok(block)
+    }
+
+    pub fn finish(mut self) -> Vec<SoundStats> {
+        self.stats
+            .extend(self.streams.into_values().map(|s| s.stats()));
+        self.stats
+    }
 }
 
 /// One piece's audio, delivered as DCP-rate samples in the DCP channel layout.
@@ -373,7 +406,7 @@ impl AudioStream {
             (Some(v), ContentType::Movie) if piece.has_video => {
                 piece.trim_start as f64 / v.frame_rate.to_f64()
             }
-            _ => piece.trim_start as f64 / film.frame_rate().fps() as f64,
+            _ => piece.trim_start as f64 / film.edit_rate().to_f64(),
         };
         if trim_seconds > 0.0 {
             src.seek(trim_seconds)?;

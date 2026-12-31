@@ -38,7 +38,7 @@ impl PipelineRunner {
         progress: &(dyn Fn(Progress) + Sync),
     ) -> anyhow::Result<JobState> {
         let film = Film::load(project)?;
-        let signer = if film.dcp.signed {
+        let signer = if film.dcp.signed && !film.is_imf() {
             Some(kdcp_pipeline::certs::load_or_create_signer(
                 &self.config_dir,
             )?)
@@ -60,9 +60,14 @@ impl PipelineRunner {
         )?;
         let secs = made.elapsed.as_secs_f64();
         let mut summary = format!(
-            "{} frames, {} reel(s) in {:.0} s ({:.1} fps); {} from cache; picture {:.0} Mbit/s mean, {:.0} peak",
+            "{} frames, {} {} in {:.0} s ({:.1} fps); {} from cache; picture {:.0} Mbit/s mean, {:.0} peak",
             made.frames,
             made.reels,
+            if film.is_imf() {
+                "segment(s)"
+            } else {
+                "reel(s)"
+            },
             secs,
             made.frames as f64 / secs.max(1e-9),
             made.cached,
@@ -139,6 +144,7 @@ impl PipelineRunner {
         media: &Path,
         template: Option<&Path>,
         parent: &Path,
+        output_format: Option<kdcp_project::OutputFormat>,
     ) -> anyhow::Result<std::path::PathBuf> {
         let stem = media
             .file_stem()
@@ -152,6 +158,9 @@ impl PipelineRunner {
                 f
             }
         };
+        if let Some(f) = output_format {
+            film.output_format = f;
+        }
         let mut dir = parent.join(kdcp_project::safe_name(&stem));
         let mut n = 2;
         while dir.exists() {
@@ -210,8 +219,9 @@ impl JobRunner for PipelineRunner {
                 media,
                 template,
                 parent,
+                output_format,
             } => self
-                .import(media, template.as_deref(), parent)
+                .import(media, template.as_deref(), parent, *output_format)
                 .and_then(|project| self.make(&project, None, true, cancel, progress)),
         };
         result.unwrap_or_else(|e| JobState::Failed {
@@ -228,14 +238,19 @@ impl JobRunner for PipelineRunner {
                 dir,
                 references,
                 check_hashes,
-            } => CommandResult::Verified(kdcp_dcp::verify::verify_with_references(
-                dir,
-                references,
-                &kdcp_dcp::verify::Options {
-                    check_hashes: *check_hashes,
-                    ..Default::default()
+            } => CommandResult::Verified(
+                match kdcp_pipeline::check_imf(dir, references, *check_hashes) {
+                    Some(report) => report?,
+                    None => kdcp_dcp::verify::verify_with_references(
+                        dir,
+                        references,
+                        &kdcp_dcp::verify::Options {
+                            check_hashes: *check_hashes,
+                            ..Default::default()
+                        },
+                    ),
                 },
-            )),
+            ),
         })
     }
 }

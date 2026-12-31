@@ -26,7 +26,7 @@ pub(crate) struct PlacedText {
 
 /// Loads every subtitle content in use, placed and offset as its settings say.
 pub(crate) fn load(film: &Film, playlist: &Playlist) -> anyhow::Result<Vec<PlacedText>> {
-    let fps = playlist.frame_rate.fps() as f64;
+    let fps = playlist.edit_rate.to_f64();
     let mut out = Vec::new();
     for p in playlist.pieces.iter().filter(|p| p.has_text) {
         let c = &film.content[p.content];
@@ -81,8 +81,8 @@ pub(crate) struct BurnIn {
 }
 
 impl BurnIn {
-    pub fn new(texts: &[PlacedText], fps: FrameRate) -> Option<BurnIn> {
-        let fps = fps.fps() as f64;
+    pub fn new(texts: &[PlacedText], playlist: &Playlist) -> Option<BurnIn> {
+        let fps = playlist.edit_rate.to_f64();
         let mut entries: Vec<(u64, u64, Subtitle, u32)> = texts
             .iter()
             .filter(|t| t.burn_in)

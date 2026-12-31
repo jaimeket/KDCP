@@ -68,12 +68,12 @@ pub struct MasterParams {
 }
 
 /// Rsiz for an IMF master: the smallest profile, main level and sublevel that hold it. `None`
-/// when it is bigger than 8K or faster than the highest level.
+/// when it is bigger than 8K or faster than the highest level. The reversible profiles have no
+/// bit-rate limit: their sublevel is always 0 (the SMPTE labels exist for no other).
 pub fn imf_rsiz(
     width: u32,
     height: u32,
     chroma: Chroma,
-    depth: u8,
     frames_per_second: f64,
     coding: Coding,
 ) -> Option<u16> {
@@ -86,15 +86,14 @@ pub fn imf_rsiz(
     } + (size << 8);
     let per_pixel = if chroma == Chroma::Half { 2.0 } else { 3.0 };
     let samples = width as f64 * height as f64 * per_pixel * frames_per_second;
-    let bits = match coding {
-        Coding::Lossy { max_bytes } => max_bytes as f64 * 8.0 * frames_per_second,
-        // Noise can come out slightly bigger than uncompressed.
-        Coding::Lossless => samples * depth as f64 * 1.1,
-    };
     const SAMPLES: [f64; 11] = [
         65.0, 130.0, 195.0, 260.0, 520.0, 1200.0, 2400.0, 4800.0, 9600.0, 19200.0, 38400.0,
     ];
     let main = SAMPLES.iter().position(|&m| samples <= m * 1e6)? as u16 + 1;
+    let Coding::Lossy { max_bytes } = coding else {
+        return Some(profile | main);
+    };
+    let bits = max_bytes as f64 * 8.0 * frames_per_second;
     let sub = (1..=9).find(|&s| bits <= 100e6 * f64::from(1u32 << s))?;
     // A sublevel is only allowed from two main levels above it.
     let main = if sub > 1 { main.max(sub + 2) } else { main };
@@ -447,7 +446,7 @@ mod tests {
         MasterParams {
             coding,
             colour_transform,
-            rsiz: imf_rsiz(w, h, image.chroma, image.depth, 24.0, coding).unwrap(),
+            rsiz: imf_rsiz(w, h, image.chroma, 24.0, coding).unwrap(),
         }
     }
 
@@ -548,13 +547,14 @@ mod tests {
         let lossy = |mbps: usize| Coding::Lossy {
             max_bytes: mbps * 1_000_000 / 8 / 24,
         };
-        let rsiz = |w, h, c| imf_rsiz(w, h, Chroma::Full, 12, 24.0, c);
+        let rsiz = |w, h, c| imf_rsiz(w, h, Chroma::Full, 24.0, c);
         // 2048 × 1080 × 3 × 24 = 159 Msamples/s: main level 3; up to 200 Mbit/s: sublevel 1.
         assert_eq!(rsiz(2048, 1080, lossy(200)), Some(0x0413));
         // 800 Mbit/s is sublevel 3, which starts at main level 5.
         assert_eq!(rsiz(2048, 1080, lossy(800)), Some(0x0435));
         assert_eq!(rsiz(3840, 2160, lossy(800)), Some(0x0536));
-        assert_eq!(rsiz(2048, 1080, Coding::Lossless).unwrap() & 0xff00, 0x0700);
+        assert_eq!(rsiz(2048, 1080, Coding::Lossless), Some(0x0703));
+        assert_eq!(rsiz(3840, 2160, Coding::Lossless), Some(0x0806));
         assert_eq!(rsiz(9000, 1080, lossy(200)), None);
     }
 

@@ -65,6 +65,14 @@ impl XmlWriter {
         self
     }
 
+    /// XML made elsewhere, on a line of its own.
+    pub fn raw(&mut self, xml: &str) -> &mut Self {
+        self.indent();
+        self.out.push_str(xml);
+        self.out.push('\n');
+        self
+    }
+
     /// `<tag/>`
     pub fn empty(&mut self, tag: &str) -> &mut Self {
         self.indent();

@@ -5,8 +5,12 @@
 //! one body partition with the essence, a footer partition holding the index table, and a
 //! random index pack. Encryption follows ST 429-6 (AES-128-CBC + HMAC-SHA1 MIC).
 //!
+//! [`ImfTrackFileWriter`] writes the track files of IMF packages instead (ST 2067-5, "AS-02");
+//! [`TrackFile`] reads both.
+//!
 //! See `crates/kdcp-mxf/README.md` for how the layout was verified.
 
+mod as02;
 mod crypto;
 mod klv;
 pub mod mca;
@@ -15,8 +19,9 @@ mod reader;
 pub mod ul;
 mod writer;
 
+pub use as02::{ImfColour, ImfEssence, ImfSamples, ImfTrackFileWriter, ImfWriterOptions};
 pub use crypto::{ContentKey, mic_key};
-pub use reader::{Descriptor, TrackFile};
+pub use reader::{Descriptor, MetadataSet, TrackFile};
 pub use writer::{
     Essence, PictureInfo, SoundInfo, Summary, TimedTextInfo, TrackFileWriter, WriterOptions,
 };

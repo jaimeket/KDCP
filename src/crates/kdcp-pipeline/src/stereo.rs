@@ -154,6 +154,7 @@ fn clone_job<'a>(j: &VideoJob<'a>) -> VideoJob<'a> {
         progress: j.progress,
         burn: j.burn,
         reencode: j.reencode,
+        imf: j.imf,
     }
 }
 

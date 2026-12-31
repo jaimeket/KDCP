@@ -87,7 +87,7 @@ fn main() {
         let params = MasterParams {
             coding,
             colour_transform: chroma == Chroma::Full,
-            rsiz: imf_rsiz(w, h, chroma, depth, 24.0, coding).unwrap(),
+            rsiz: imf_rsiz(w, h, chroma, 24.0, coding).unwrap(),
         };
         let streams = run(name, &|f| {
             encode_master(&planar(f, depth, chroma), &params).unwrap()

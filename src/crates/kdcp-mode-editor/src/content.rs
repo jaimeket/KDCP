@@ -160,6 +160,7 @@ impl AppendKind for RichText {
 pub fn settings(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, i: usize, tab: &mut Tab) {
     let container = film.container_size();
     let dcp_rate = film.frame_rate();
+    let edit_rate = film.edit_rate();
     let channels = film.audio.channels;
     let Some(c) = film.content.get_mut(i) else {
         return;
@@ -199,7 +200,7 @@ pub fn settings(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, i: usize, tab: &
             Tab::Video => video(ui, t, c, container),
             Tab::Audio => audio(ui, t, c, channels),
             Tab::Text => text(ui, t, c),
-            Tab::Timing => timing(ui, t, c, dcp_rate),
+            Tab::Timing => timing(ui, t, c, dcp_rate, edit_rate),
         });
 }
 
@@ -549,7 +550,13 @@ fn text(ui: &mut egui::Ui, t: &Tokens, c: &mut Content) {
     });
 }
 
-fn timing(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_rate: kdcp_core::FrameRate) {
+fn timing(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    c: &mut Content,
+    dcp_rate: kdcp_core::FrameRate,
+    edit_rate: kdcp_core::Rational,
+) {
     let is_text = c.has_text();
     row(ui, t, "Position", |ui| {
         let mut follow = c.timing.position.is_none();
@@ -595,7 +602,7 @@ fn timing(ui: &mut egui::Ui, t: &Tokens, c: &mut Content, dcp_rate: kdcp_core::F
     }
     if let Some(r) = c.frame_rate()
         && c.has_video()
-        && let Some(h) = FrameRateChange::new(r, dcp_rate).hint()
+        && let Some(h) = FrameRateChange::new(r, edit_rate).hint()
     {
         ui.label(RichText::new(h).small().color(t.warning));
     }

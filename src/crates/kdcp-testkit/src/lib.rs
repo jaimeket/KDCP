@@ -27,6 +27,10 @@ pub enum Tool {
     Xmlsec1,
     /// libdcp's verifier, shipped inside DCP-o-matic's Verifier app.
     DcpVerify,
+    As02Info,
+    As02Unwrap,
+    /// Wrapper script around Netflix Photon's IMF package analyser.
+    Photon,
 }
 
 impl Tool {
@@ -41,6 +45,9 @@ impl Tool {
             Tool::ClairMeta => "KDCP_CLAIRMETA",
             Tool::Xmlsec1 => "KDCP_XMLSEC1",
             Tool::DcpVerify => "KDCP_DCPVERIFY",
+            Tool::As02Info => "KDCP_AS02_INFO",
+            Tool::As02Unwrap => "KDCP_AS02_UNWRAP",
+            Tool::Photon => "KDCP_PHOTON",
         }
     }
 
@@ -55,6 +62,9 @@ impl Tool {
             Tool::ClairMeta => "kdcp-clairmeta",
             Tool::Xmlsec1 => "xmlsec1",
             Tool::DcpVerify => "dcpomatic2_verify_cli",
+            Tool::As02Info => "as-02-info",
+            Tool::As02Unwrap => "as-02-unwrap",
+            Tool::Photon => "kdcp-photon",
         }
     }
 

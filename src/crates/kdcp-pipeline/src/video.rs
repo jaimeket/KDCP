@@ -13,13 +13,17 @@ use anyhow::{Context, anyhow};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use kdcp_core::{Rational, Uuid};
 use kdcp_dcp::Standard;
-use kdcp_image::colour::XyzConverter;
+use kdcp_image::colour::{Primaries, XyzConverter};
 use kdcp_image::fit::FitParams;
+use kdcp_image::master::{MasterConverter, rgb_planes, ycbcr422_planes};
 use kdcp_image::place::{FrameSettings, prepare_frame};
-use kdcp_image::{Rgb16Image, Xyz12Image};
-use kdcp_j2k::{J2kEncoder, J2kParams};
+use kdcp_image::{Rgb16Image, RgbF32Image, Xyz12Image};
+use kdcp_j2k::{Chroma, J2kEncoder, J2kParams, MasterParams, PlanarImage, encode_master};
 use kdcp_media::{FitRequest, ImageSequenceBackend, MediaBackend, MediaSource, StreamSelection};
-use kdcp_mxf::{ContentKey, Essence, PictureInfo, TrackFileWriter, WriterOptions};
+use kdcp_mxf::{
+    ContentKey, Essence, ImfColour, ImfEssence, ImfSamples, ImfTrackFileWriter, ImfWriterOptions,
+    PictureInfo, TrackFileWriter, WriterOptions,
+};
 use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film, Reencode};
 
@@ -51,6 +55,59 @@ pub(crate) struct VideoJob<'a> {
     pub burn: Option<&'a crate::text::BurnIn>,
     /// Whether JPEG2000 content is copied or encoded again.
     pub reencode: Reencode,
+    /// Make IMF pictures: these settings then replace `encoder` and `params`.
+    pub imf: Option<ImfPicture>,
+}
+
+/// An IMF picture track.
+#[derive(Clone, Copy)]
+pub(crate) struct ImfPicture {
+    pub edit_rate: (u32, u32),
+    pub samples: ImfSamples,
+    pub depth: u8,
+    pub colour: ImfColour,
+    pub params: MasterParams,
+}
+
+impl ImfPicture {
+    fn primaries(&self) -> Primaries {
+        match self.colour {
+            ImfColour::Bt709 => Primaries::REC709,
+            ImfColour::Bt2020 => Primaries::REC2020,
+        }
+    }
+
+    fn encode(&self, img: &RgbF32Image) -> anyhow::Result<Vec<u8>> {
+        let (chroma, planes) = match self.samples {
+            ImfSamples::Rgb => (Chroma::Full, rgb_planes(img, self.depth)),
+            ImfSamples::YCbCr => (
+                Chroma::Half,
+                ycbcr422_planes(img, self.depth, &self.primaries()),
+            ),
+        };
+        Ok(encode_master(
+            &PlanarImage {
+                width: img.width(),
+                height: img.height(),
+                depth: self.depth,
+                chroma,
+                planes,
+            },
+            &self.params,
+        )?)
+    }
+}
+
+/// From source R'G'B' to what the output stores.
+enum Converter {
+    Dcp(XyzConverter),
+    Imf(MasterConverter),
+}
+
+/// A picture track file being written.
+enum PictureFile {
+    Dcp(Box<TrackFileWriter>),
+    Imf(Box<ImfTrackFileWriter>),
 }
 
 pub(crate) struct VideoResult {
@@ -68,7 +125,7 @@ pub(crate) struct VideoResult {
 /// Per-piece image settings, shared by the decode thread (keys) and the workers.
 struct PieceVideo {
     settings: FrameSettings,
-    converter: XyzConverter,
+    converter: Converter,
     /// Hash state over everything but the frame number and fade.
     key_base: blake3::Hasher,
     /// Content frames used (after trims), for fades.
@@ -129,9 +186,14 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
     let base = |extra: &[u8]| {
         let mut h = blake3::Hasher::new();
         h.update(CACHE_VERSION.as_bytes());
-        h.update(job.encoder_name.as_bytes());
-        h.update(format!("{:?}", job.params).as_bytes());
-        if job.params.profile == kdcp_j2k::Profile::Cinema4K {
+        if let Some(i) = &job.imf {
+            let settings = (i.samples, i.depth, i.colour, i.params);
+            h.update(format!("imf 1 {settings:?}").as_bytes());
+        } else {
+            h.update(job.encoder_name.as_bytes());
+            h.update(format!("{:?}", job.params).as_bytes());
+        }
+        if job.imf.is_none() && job.params.profile == kdcp_j2k::Profile::Cinema4K {
             h.update(b"2 guard bits"); // 4K frames cached before 2026-12-31 have 1
         }
         h.update(format!("{container:?}").as_bytes());
@@ -155,7 +217,10 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
             key_base.update(&image_settings);
             Some(PieceVideo {
                 settings,
-                converter: XyzConverter::new(&v.colour),
+                converter: match &job.imf {
+                    None => Converter::Dcp(XyzConverter::new(&v.colour)),
+                    Some(i) => Converter::Imf(MasterConverter::new(&v.colour, &i.primaries())),
+                },
                 key_base,
                 used_frames: ex
                     .frames
@@ -597,7 +662,7 @@ fn encode(
     fade: f32,
     burn: &[(usize, f32)],
 ) -> anyhow::Result<Vec<u8>> {
-    let burn_into = |rgb: &mut kdcp_image::RgbF32Image| {
+    let burn_into = |rgb: &mut RgbF32Image| {
         if let Some(b) = job.burn {
             for &(i, opacity) in burn {
                 let (lines, size) = b.lines(i);
@@ -606,11 +671,14 @@ fn encode(
         }
     };
     let xyz = match image {
-        None if burn.is_empty() => Xyz12Image::new(container.0, container.1),
+        None if burn.is_empty() && job.imf.is_none() => Xyz12Image::new(container.0, container.1),
         None => {
             // Black with subtitles; black R'G'B' converts to X'Y'Z' code 0 like an empty frame.
-            let mut rgb = kdcp_image::RgbF32Image::new(container.0, container.1);
+            let mut rgb = RgbF32Image::new(container.0, container.1);
             burn_into(&mut rgb);
+            if let Some(imf) = &job.imf {
+                return imf.encode(&rgb);
+            }
             black_converter().convert_f32(&rgb)
         }
         Some((img, pi)) => {
@@ -620,7 +688,13 @@ fn encode(
                 rgb.data_mut().iter_mut().for_each(|v| *v *= fade);
             }
             burn_into(&mut rgb);
-            pv.converter.convert_f32(&rgb)
+            match &pv.converter {
+                Converter::Dcp(c) => c.convert_f32(&rgb),
+                Converter::Imf(c) => {
+                    c.convert(&mut rgb);
+                    return job.imf.as_ref().expect("an IMF").encode(&rgb);
+                }
+            }
         }
     };
     Ok(job.encoder.encode(&xyz, &job.params)?)
@@ -639,7 +713,7 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
     let mut next = 0u64;
     let mut last: Vec<u8> = Vec::new();
     let mut reels = Vec::new();
-    let mut current: Option<(TrackFileWriter, PictureReel)> = None;
+    let mut current: Option<(PictureFile, PictureReel)> = None;
     let (mut encoded, mut cached, mut copied) = (0u64, 0u64, 0u64);
     let (mut bytes, mut peak_frame_bytes) = (0u64, 0u64);
     let start = Instant::now();
@@ -676,16 +750,31 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
                     .expect("reels cover the timeline");
                 let id = Uuid::new_v4();
                 let file_name = format!("j2c_{id}.mxf");
-                let w = TrackFileWriter::create(
-                    &job.dir.join(&file_name),
-                    Essence::Picture(PictureInfo { edit_rate: fps }),
-                    WriterOptions {
-                        asset_id: id,
-                        key: job.key.clone(),
-                        interop: job.film.dcp.standard == Standard::Interop,
-                        ..WriterOptions::default()
-                    },
-                )?;
+                let path = job.dir.join(&file_name);
+                let w = match &job.imf {
+                    None => PictureFile::Dcp(Box::new(TrackFileWriter::create(
+                        &path,
+                        Essence::Picture(PictureInfo { edit_rate: fps }),
+                        WriterOptions {
+                            asset_id: id,
+                            key: job.key.clone(),
+                            interop: job.film.dcp.standard == Standard::Interop,
+                            ..WriterOptions::default()
+                        },
+                    )?)),
+                    Some(i) => PictureFile::Imf(Box::new(ImfTrackFileWriter::create(
+                        &path,
+                        ImfEssence::Picture {
+                            edit_rate: i.edit_rate,
+                            samples: i.samples,
+                            colour: i.colour,
+                        },
+                        ImfWriterOptions {
+                            asset_id: id,
+                            ..ImfWriterOptions::default()
+                        },
+                    )?)),
+                };
                 let frames = job.reels[reel].end - job.reels[reel].start;
                 current = Some((
                     w,
@@ -697,13 +786,19 @@ fn writer(job: &VideoJob, done_rx: &Receiver<Done>) -> anyhow::Result<VideoResul
                 ));
             }
             let (w, _) = current.as_mut().expect("open reel");
-            w.write_frame(&last)?;
+            match w {
+                PictureFile::Dcp(w) => w.write_frame(&last)?,
+                PictureFile::Imf(w) => w.write(&last)?,
+            }
             bytes += last.len() as u64;
             peak_frame_bytes = peak_frame_bytes.max(last.len() as u64);
             next += 1;
             if job.reels.iter().any(|r| r.end == next) {
                 let (w, reel) = current.take().expect("open reel");
-                w.finish()?;
+                match w {
+                    PictureFile::Dcp(w) => w.finish()?,
+                    PictureFile::Imf(w) => w.finish()?,
+                };
                 reels.push(reel);
             }
             let secs = start.elapsed().as_secs_f64();

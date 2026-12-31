@@ -19,6 +19,7 @@ rayon.workspace = true
 
 [dev-dependencies]
 kdcp-playback.workspace = true
+kdcp-imf.workspace = true
 kdcp-kdm.workspace = true
 base64.workspace = true
 roxmltree.workspace = true

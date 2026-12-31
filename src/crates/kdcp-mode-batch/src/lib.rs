@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{RichText, vec2};
 use kdcp_engine::{JobId, JobSpec, JobState, JobStatus};
+use kdcp_project::OutputFormat;
 use kdcp_ui::{AppContext, Mode, ModeId, NavRequest, Tokens};
 
 #[derive(Default)]
@@ -14,6 +15,8 @@ pub struct BatchMode {
     /// Template for "add many files": a file from the templates folder, or none.
     template: Option<PathBuf>,
     parent: Option<PathBuf>,
+    /// What the new projects make (none: as the template has it).
+    output_format: Option<OutputFormat>,
     message: Option<String>,
 }
 
@@ -69,6 +72,7 @@ impl BatchMode {
                 media: f.clone(),
                 template: self.template.clone(),
                 parent: parent.clone(),
+                output_format: self.output_format,
             });
         }
         self.message = Some(format!("Queued {} file(s), one DCP each.", files.len()));
@@ -105,6 +109,20 @@ impl BatchMode {
                         ui.selectable_value(&mut self.template, Some(path.clone()), name);
                     }
                 });
+            let output = |f| match f {
+                None => "Output: as the template",
+                Some(OutputFormat::Dcp) => "Output: DCP",
+                Some(OutputFormat::Imf) => "Output: IMF",
+            };
+            egui::ComboBox::from_id_salt("batch-output")
+                .selected_text(output(self.output_format))
+                .show_ui(ui, |ui| {
+                    for f in [None, Some(OutputFormat::Dcp), Some(OutputFormat::Imf)] {
+                        ui.selectable_value(&mut self.output_format, f, output(f));
+                    }
+                })
+                .response
+                .on_hover_text("For the files you add here. Projects make what their DCP tab says");
             let parent_label = self
                 .parent
                 .as_ref()
@@ -378,6 +396,7 @@ impl BatchMode {
                 media,
                 template,
                 parent,
+                output_format,
             } => {
                 line(ui, "Media", media.display().to_string());
                 line(
@@ -388,13 +407,16 @@ impl BatchMode {
                         .map_or("none (short)".into(), |p| p.display().to_string()),
                 );
                 line(ui, "New project in", parent.display().to_string());
+                if let Some(f) = output_format {
+                    line(ui, "Output", format!("{f:?}").to_uppercase());
+                }
             }
         }
         match &job.state {
             JobState::Done { output, summary } => {
                 line(ui, "Result", summary.clone());
                 if let Some(o) = output {
-                    line(ui, "DCP", o.display().to_string());
+                    line(ui, "Output", o.display().to_string());
                 }
             }
             JobState::Failed { error } => {

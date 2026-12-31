@@ -85,6 +85,9 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
     let noop = |_: Progress| {};
     let progress: &(dyn Fn(Progress) + Sync) = opts.progress.unwrap_or(&noop);
 
+    if film.is_imf() {
+        return crate::imf::make_imf(film, opts);
+    }
     if film.reference.is_some() {
         return crate::vf::make_vf(film, opts);
     }
@@ -192,7 +195,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
 
     // 3. Subtitles: burn-in for the picture, tracks written after the sound.
     let texts = crate::text::load(pfilm, &playlist)?;
-    let burn = crate::text::BurnIn::new(&texts, fps);
+    let burn = crate::text::BurnIn::new(&texts, &playlist);
     let has_tracks = texts.iter().any(|t| !t.burn_in);
     if has_tracks && film.dcp.standard == Standard::Interop && film.dcp.encrypted {
         bail!("Interop subtitle tracks can't be encrypted: burn the subtitles in, or use SMPTE");
@@ -234,6 +237,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         progress,
         burn: burn.as_ref(),
         reencode: film.dcp.reencode,
+        imf: None,
     };
     let video = match &eyes {
         None => write_picture(&picture_job)?,
@@ -453,8 +457,8 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         frames: len,
         reels: reels.len(),
         encoded: video.encoded,
-        picture_mean_mbps: mbps(video.bytes, len, fps),
-        picture_peak_mbps: mbps(video.peak_frame_bytes, 1, fps),
+        picture_mean_mbps: mbps(video.bytes, len, fps.fps() as f64),
+        picture_peak_mbps: mbps(video.peak_frame_bytes, 1, fps.fps() as f64),
         cached: video.cached,
         copied: video.copied,
         elapsed: start.elapsed(),
@@ -542,25 +546,20 @@ fn parse_key(e: &KeyEntry) -> anyhow::Result<ContentKey> {
 }
 
 /// Bit rate in Mbit/s of `bytes` spread over `frames` frames at `fps`.
-fn mbps(bytes: u64, frames: u64, fps: kdcp_core::FrameRate) -> f64 {
-    bytes as f64 * 8.0 * fps.fps() as f64 / frames.max(1) as f64 / 1e6
+pub(crate) fn mbps(bytes: u64, frames: u64, fps: f64) -> f64 {
+    bytes as f64 * 8.0 * fps / frames.max(1) as f64 / 1e6
 }
 
 #[cfg(test)]
 mod mbps_tests {
     use super::mbps;
-    use kdcp_core::FrameRate;
 
     #[test]
     fn bit_rate_of_a_frame_budget() {
         // 1,302,083 bytes per frame at 24 fps is the DCI limit, 250 Mbit/s.
-        assert!((mbps(1_302_083, 1, FrameRate::FPS_24) - 250.0).abs() < 0.001);
+        assert!((mbps(1_302_083, 1, 24.0) - 250.0).abs() < 0.001);
         // The mean over 10 frames of 500,000 bytes at 25 fps.
-        assert!((mbps(5_000_000, 10, FrameRate::FPS_25) - 100.0).abs() < 0.001);
-        assert_eq!(
-            mbps(0, 0, FrameRate::FPS_24),
-            0.0,
-            "no frames: no division by zero"
-        );
+        assert!((mbps(5_000_000, 10, 25.0) - 100.0).abs() < 0.001);
+        assert_eq!(mbps(0, 0, 24.0), 0.0, "no frames: no division by zero");
     }
 }

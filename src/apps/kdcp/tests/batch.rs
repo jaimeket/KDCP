@@ -75,10 +75,31 @@ fn import_and_make_uses_the_template_and_makes_a_valid_dcp() {
             media: m.clone(),
             template: Some(template.clone()),
             parent: parent.clone(),
+            output_format: None,
         });
     }
-    wait_done(&engine, 2);
-    for j in engine.jobs() {
+    // The same template, as an IMF.
+    engine.submit(JobSpec::ImportAndMake {
+        media: media[0].clone(),
+        template: Some(template.clone()),
+        parent: dir.path().join("masters"),
+        output_format: Some(kdcp_project::OutputFormat::Imf),
+    });
+    wait_done(&engine, 3);
+    let (imf, dcps): (Vec<_>, Vec<_>) = engine.jobs().into_iter().partition(
+        |j| matches!(&j.spec, JobSpec::ImportAndMake { output_format, .. } if output_format.is_some()),
+    );
+    let JobState::Done {
+        output: Some(imf), ..
+    } = &imf[0].state
+    else {
+        panic!("{:?}", imf[0].state)
+    };
+    let report = kdcp_pipeline::check_imf(imf, &[], true)
+        .expect("an IMF")
+        .unwrap();
+    assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    for j in dcps {
         let JobState::Done {
             output: Some(dcp), ..
         } = &j.state

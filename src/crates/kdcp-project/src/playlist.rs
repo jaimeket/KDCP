@@ -16,7 +16,7 @@ use kdcp_core::{FrameRate, Rational};
 
 use crate::{ContentType, Film, ReelMode};
 
-/// How content at `source` fps maps onto a DCP at `dcp` fps.
+/// How content at `source` fps maps onto a DCP (or IMF) at `dcp` fps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameRateChange {
     pub source: f64,
@@ -31,9 +31,10 @@ pub struct FrameRateChange {
 }
 
 impl FrameRateChange {
-    pub fn new(source: Rational, dcp: FrameRate) -> Self {
+    /// `dcp` is the output's exact rate, [`Film::edit_rate`].
+    pub fn new(source: Rational, dcp: Rational) -> Self {
         let s = source.to_f64().max(1e-6);
-        let d = dcp.fps() as f64;
+        let d = dcp.to_f64();
         let skip = (s / 2.0 - d).abs() < (s - d).abs();
         let repeat = if !skip && d / s >= 1.5 {
             (d / s).round() as u32
@@ -51,8 +52,8 @@ impl FrameRateChange {
     }
 
     /// No change at all.
-    pub fn identity(dcp: FrameRate) -> Self {
-        let d = dcp.fps() as f64;
+    pub fn identity(dcp: Rational) -> Self {
+        let d = dcp.to_f64();
         FrameRateChange {
             source: d,
             dcp: d,
@@ -86,7 +87,8 @@ impl FrameRateChange {
         if self.skip {
             return Some(format!(
                 "{:.3} fps content: every other frame is dropped for {} fps",
-                self.source, self.dcp
+                self.source,
+                Self::rate(self.dcp)
             ));
         }
         if self.repeat > 1 {
@@ -102,9 +104,14 @@ impl FrameRateChange {
                 self.source,
                 if pct > 0.0 { "faster" } else { "slower" },
                 pct.abs(),
-                self.dcp
+                Self::rate(self.dcp)
             )
         })
+    }
+
+    /// `24`, `23.976`.
+    fn rate(fps: f64) -> f64 {
+        (fps * 1000.0).round() / 1000.0
     }
 }
 
@@ -139,9 +146,13 @@ impl Piece {
 /// The film's content on the DCP timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playlist {
+    /// The whole-number rate (timecode counts in it).
     pub frame_rate: FrameRate,
+    /// The exact rate, [`Film::edit_rate`]: what times and sound are computed with.
+    pub edit_rate: Rational,
     pub pieces: Vec<Piece>,
-    /// Total DCP length in frames (end of the last piece).
+    /// Total length in frames: the end of the last piece, or up to four frames later where
+    /// only every fifth frame ends on a sound sample (29.97 and 59.94 fps).
     pub length: u64,
 }
 
@@ -150,6 +161,7 @@ impl Playlist {
     /// video nor audio, is left out.
     pub fn new(film: &Film) -> Playlist {
         let fps = film.frame_rate();
+        let edit_rate = film.edit_rate();
         let mut pieces = Vec::new();
         let mut next = 0u64;
         for (i, c) in film.content.iter().enumerate() {
@@ -160,9 +172,9 @@ impl Playlist {
             }
             let frc = match c.frame_rate() {
                 Some(r) if has_video && ex.kind != ContentType::Still => {
-                    FrameRateChange::new(r, fps)
+                    FrameRateChange::new(r, edit_rate)
                 }
-                _ => FrameRateChange::identity(fps),
+                _ => FrameRateChange::identity(edit_rate),
             };
             let t = &c.timing;
             let length = match (ex.kind, &ex.video) {
@@ -170,7 +182,7 @@ impl Playlist {
                 // Subtitles: up to the last one's end (DCP frames), trims in DCP frames.
                 (ContentType::Subtitles, _) => {
                     let total =
-                        (ex.duration_seconds.unwrap_or(0.0) * fps.fps() as f64).ceil() as u64;
+                        (ex.duration_seconds.unwrap_or(0.0) * edit_rate.to_f64()).ceil() as u64;
                     total.saturating_sub(t.trim_start + t.trim_end)
                 }
                 (_, Some(v)) if has_video => {
@@ -179,7 +191,7 @@ impl Playlist {
                 // Audio only: duration in DCP frames, trims in DCP frames too.
                 _ => {
                     let total =
-                        (ex.duration_seconds.unwrap_or(0.0) * fps.fps() as f64).floor() as u64;
+                        (ex.duration_seconds.unwrap_or(0.0) * edit_rate.to_f64()).floor() as u64;
                     total.saturating_sub(t.trim_start + t.trim_end)
                 }
             };
@@ -207,12 +219,18 @@ impl Playlist {
                 kind: ex.kind,
             });
         }
-        let length = pieces.iter().map(Piece::end).max().unwrap_or(0);
+        let end = pieces.iter().map(Piece::end).max().unwrap_or(0);
         Playlist {
             frame_rate: fps,
+            edit_rate,
             pieces,
-            length,
+            length: end.next_multiple_of(cut_step(edit_rate)),
         }
+    }
+
+    /// Black frames added at the end (see [`Playlist::length`]).
+    pub fn padding(&self) -> u64 {
+        self.length - self.pieces.iter().map(Piece::end).max().unwrap_or(0)
     }
 
     /// The video piece shown at DCP frame `frame` (the latest in the list wins) and the content
@@ -249,6 +267,8 @@ impl Playlist {
                 (1..len.div_ceil(frames)).map(|i| i * frames).collect()
             }
         };
+        let step = cut_step(self.edit_rate);
+        cuts.iter_mut().for_each(|c| *c -= *c % step);
         cuts.retain(|&c| c > 0 && c < len);
         cuts.sort_unstable();
         cuts.dedup();
@@ -264,6 +284,15 @@ impl Playlist {
     }
 }
 
+/// Reels and the film can only end every so many frames: where a whole number of 48 kHz sound
+/// samples does. A frame has 2002 at 23.976 fps, but 1601.6 at 29.97 and 800.8 at 59.94.
+fn cut_step(rate: Rational) -> u64 {
+    let r = rate.to_f64();
+    let samples = |frames: f64| frames * 48_000.0 / r;
+    let whole = |x: f64| (x - x.round()).abs() < 1e-6;
+    if whole(samples(1.0)) { 1 } else { 5 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,9 +304,9 @@ mod tests {
 
     #[test]
     fn frame_rate_changes_match_dcp_o_matic() {
-        let f24 = FrameRate::FPS_24;
-        let f25 = FrameRate::new(25).unwrap();
-        let f30 = FrameRate::new(30).unwrap();
+        let f24 = r(24, 1);
+        let f25 = r(25, 1);
+        let f30 = r(30, 1);
         let c = FrameRateChange::new(r(25, 1), f24);
         assert!(!c.skip && c.repeat == 1 && (c.speed_up - 0.96).abs() < 1e-12);
         let c = FrameRateChange::new(r(24000, 1001), f24);

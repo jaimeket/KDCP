@@ -45,15 +45,21 @@ enum Index {
     Variable(Vec<u64>),
 }
 
-/// A local set: its key and properties keyed by property UL.
-struct Set {
-    key: Ul,
-    props: HashMap<Ul, Vec<u8>>,
+/// A set of header metadata: its key, and its properties by UL in file order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetadataSet {
+    pub key: Ul,
+    pub props: Vec<(Ul, Vec<u8>)>,
 }
 
-impl Set {
-    fn get(&self, ul: &Ul) -> Option<&[u8]> {
-        self.props.get(ul).map(Vec::as_slice)
+type Set = MetadataSet;
+
+impl MetadataSet {
+    pub fn get(&self, ul: &Ul) -> Option<&[u8]> {
+        self.props
+            .iter()
+            .find(|p| p.0 == *ul)
+            .map(|p| p.1.as_slice())
     }
     fn u32(&self, ul: &Ul) -> Option<u32> {
         self.get(ul)
@@ -70,8 +76,12 @@ pub struct TrackFile {
     duration: u64,
     stereo: bool,
     key_id: Option<Uuid>,
-    essence_start: u64,
+    /// Where the essence stream is in the file: (stream offset, file offset) of each part.
+    parts: Vec<(u64, u64)>,
+    /// Sound in one KLV (IMF): the index counts samples, not blocks.
+    clip: bool,
     index: Index,
+    descriptor_sets: Vec<MetadataSet>,
     product: String,
     channel_assignment: Option<Ul>,
     mca: Option<McaLabels>,
@@ -116,29 +126,45 @@ impl TrackFile {
             .iter()
             .map(|e| (u32::from_be_bytes([e[0], e[1], e[2], e[3]]), be_u64(e, 4)))
             .collect();
-        let body_pos = rip[..rip.len() - 4]
-            .as_chunks::<12>()
-            .0
+        // Body partitions (BodySID 1) and index tables: in the footer, or for IMF files in
+        // partitions between the essence.
+        let mut parts = Vec::new();
+        let mut index_buf = Vec::new();
+        let mut positions: Vec<u64> = rip_pairs
             .iter()
-            .find(|e| u32::from_be_bytes([e[0], e[1], e[2], e[3]]) == 1)
-            .map(|e| be_u64(e, 4))
-            .ok_or_else(|| bad("no body partition in the RIP"))?;
-        // Interop files have no body partition: BodySID 1 is the header partition and the
-        // essence follows its metadata.
-        let essence_start = if body_pos == 0 {
-            pack_len + header_bytes
-        } else {
-            let (_, body_pack) = read_klv_at(&mut file, body_pos)?;
-            body_pos + 20 + body_pack.len() as u64
+            .filter(|r| r.0 <= 1)
+            .map(|r| r.1)
+            .chain([footer_pos])
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        for at in positions {
+            let (_, pack) = read_klv_at(&mut file, at)?;
+            if pack.len() < 64 {
+                return Err(bad("bad partition pack"));
+            }
+            let after = at + 20 + pack.len() as u64;
+            let (header, index) = (be_u64(&pack, 32), be_u64(&pack, 40));
+            if index > 0 {
+                let start = index_buf.len();
+                index_buf.resize(start + index as usize, 0);
+                file.seek(SeekFrom::Start(after + header))?;
+                file.read_exact(&mut index_buf[start..])?;
+            }
+            // Interop files have no body partition: BodySID 1 is the header partition and the
+            // essence follows its metadata.
+            if be_u32(&pack, 60) == 1 {
+                parts.push((be_u64(&pack, 52), after + header + index));
+            }
+        }
+        let Some(&(_, essence_start)) = parts.first() else {
+            return Err(bad("no body partition in the RIP"));
         };
-
-        // Footer partition → index table segments.
-        let (_, footer_pack) = read_klv_at(&mut file, footer_pos)?;
-        let index_bytes = be_u64(&footer_pack, 40);
-        let mut index_buf = vec![0u8; index_bytes as usize];
-        file.seek(SeekFrom::Start(footer_pos + 20 + footer_pack.len() as u64))?;
-        file.read_exact(&mut index_buf)?;
         let index = parse_index(&index_buf)?;
+        let mut essence_key = [0u8; 16];
+        file.seek(SeekFrom::Start(essence_start))?;
+        file.read_exact(&mut essence_key)?;
+        let clip = essence_key == ul::ESSENCE_WAVE_CLIP;
 
         // Interpret the metadata.
         let find = |k: &Ul| sets.iter().find(|s| s.key == *k);
@@ -147,65 +173,66 @@ impl TrackFile {
             .get(&prop_ul(klv::props::PACKAGE_UID))
             .and_then(klv::umid_material)
             .ok_or_else(|| bad("file package has no UMID"))?;
-        let (descriptor, desc_set) = if let Some(d) = find(&ul::RGBA_DESCRIPTOR) {
-            let rsiz = find(&ul::J2K_SUBDESCRIPTOR)
-                .and_then(|s| s.get(&dynamic::J2K_RSIZE))
-                .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            let width = d.u32(&prop_ul(klv::props::STORED_WIDTH)).unwrap_or(0);
-            let height = d.u32(&prop_ul(klv::props::STORED_HEIGHT)).unwrap_or(0);
-            (
-                Descriptor::Picture {
-                    width,
-                    height,
-                    rsiz,
-                },
-                d,
-            )
-        } else if let Some(d) = find(&ul::WAVE_DESCRIPTOR) {
-            let rate = d
-                .u32(&prop_ul(klv::props::AUDIO_SAMPLING_RATE))
-                .unwrap_or(0);
-            let channels = d.u32(&prop_ul(klv::props::CHANNEL_COUNT)).unwrap_or(0);
-            let bits = d.u32(&prop_ul(klv::props::QUANTIZATION_BITS)).unwrap_or(0);
-            (
-                Descriptor::Sound {
-                    sample_rate: rate,
-                    channels,
-                    bits,
-                },
-                d,
-            )
-        } else if let Some(d) = find(&ul::TIMED_TEXT_DESCRIPTOR) {
-            let text = |u: &Ul| d.get(u).map(decode_utf16).unwrap_or_default();
-            let resource_id = d
-                .get(&dynamic::TT_RESOURCE_ID)
-                .and_then(|b| Uuid::from_slice(b).ok())
-                .unwrap_or_default();
-            let resources: Vec<(Uuid, String)> = sets
-                .iter()
-                .filter(|s| s.key == ul::TIMED_TEXT_RESOURCE)
-                .filter_map(|s| {
-                    let id = Uuid::from_slice(s.get(&dynamic::TT_ANCILLARY_ID)?).ok()?;
-                    Some((
-                        id,
-                        s.get(&dynamic::TT_MIME_TYPE)
-                            .map(decode_utf16)
-                            .unwrap_or_default(),
-                    ))
-                })
-                .collect();
-            (
-                Descriptor::TimedText {
-                    resource_id,
-                    namespace: text(&dynamic::TT_NAMESPACE),
-                    language: text(&dynamic::TT_LANGUAGES),
-                    resources,
-                },
-                d,
-            )
-        } else {
-            return Err(bad("no picture, sound or timed-text descriptor"));
-        };
+        let (descriptor, desc_set) =
+            if let Some(d) = find(&ul::RGBA_DESCRIPTOR).or_else(|| find(&ul::CDCI_DESCRIPTOR)) {
+                let rsiz = find(&ul::J2K_SUBDESCRIPTOR)
+                    .and_then(|s| s.get(&dynamic::J2K_RSIZE))
+                    .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                let width = d.u32(&prop_ul(klv::props::STORED_WIDTH)).unwrap_or(0);
+                let height = d.u32(&prop_ul(klv::props::STORED_HEIGHT)).unwrap_or(0);
+                (
+                    Descriptor::Picture {
+                        width,
+                        height,
+                        rsiz,
+                    },
+                    d,
+                )
+            } else if let Some(d) = find(&ul::WAVE_DESCRIPTOR) {
+                let rate = d
+                    .u32(&prop_ul(klv::props::AUDIO_SAMPLING_RATE))
+                    .unwrap_or(0);
+                let channels = d.u32(&prop_ul(klv::props::CHANNEL_COUNT)).unwrap_or(0);
+                let bits = d.u32(&prop_ul(klv::props::QUANTIZATION_BITS)).unwrap_or(0);
+                (
+                    Descriptor::Sound {
+                        sample_rate: rate,
+                        channels,
+                        bits,
+                    },
+                    d,
+                )
+            } else if let Some(d) = find(&ul::TIMED_TEXT_DESCRIPTOR) {
+                let text = |u: &Ul| d.get(u).map(decode_utf16).unwrap_or_default();
+                let resource_id = d
+                    .get(&dynamic::TT_RESOURCE_ID)
+                    .and_then(|b| Uuid::from_slice(b).ok())
+                    .unwrap_or_default();
+                let resources: Vec<(Uuid, String)> = sets
+                    .iter()
+                    .filter(|s| s.key == ul::TIMED_TEXT_RESOURCE)
+                    .filter_map(|s| {
+                        let id = Uuid::from_slice(s.get(&dynamic::TT_ANCILLARY_ID)?).ok()?;
+                        Some((
+                            id,
+                            s.get(&dynamic::TT_MIME_TYPE)
+                                .map(decode_utf16)
+                                .unwrap_or_default(),
+                        ))
+                    })
+                    .collect();
+                (
+                    Descriptor::TimedText {
+                        resource_id,
+                        namespace: text(&dynamic::TT_NAMESPACE),
+                        language: text(&dynamic::TT_LANGUAGES),
+                        resources,
+                    },
+                    d,
+                )
+            } else {
+                return Err(bad("no picture, sound or timed-text descriptor"));
+            };
         let resource_streams: Vec<(Uuid, u32)> = sets
             .iter()
             .filter(|s| s.key == ul::TIMED_TEXT_RESOURCE)
@@ -251,8 +278,10 @@ impl TrackFile {
             duration,
             stereo,
             key_id,
-            essence_start,
+            parts,
+            clip,
             index,
+            descriptor_sets: descriptor_sets(&sets, desc_set),
             product,
             channel_assignment,
             mca: mca_labels(&sets),
@@ -298,6 +327,31 @@ impl TrackFile {
             .unwrap_or(0) as u64;
         decrypt_triplet(&value, key, self.asset_id, index + 2)
             .ok_or(Error::Integrity { frame: index + 1 })
+    }
+
+    /// IMF sound: `count` samples of every channel, from sample `first`.
+    pub fn read_samples(&mut self, first: u64, count: u64) -> Result<Vec<u8>> {
+        let Index::Constant(unit) = self.index else {
+            return Err(Error::Invalid("not clip-wrapped sound".into()));
+        };
+        if !self.clip || first + count > self.duration {
+            return Err(Error::FrameOutOfRange(first + count));
+        }
+        let start = self.parts[0].1;
+        let mut head = [0u8; 9];
+        self.file.seek(SeekFrom::Start(start + 16))?;
+        self.file.read_exact(&mut head)?;
+        let (_, ber) = read_ber(&head).ok_or_else(|| Error::Invalid("bad BER".into()))?;
+        self.file
+            .seek(SeekFrom::Start(start + 16 + ber as u64 + first * unit))?;
+        let mut out = vec![0u8; (count * unit) as usize];
+        self.file.read_exact(&mut out)?;
+        Ok(out)
+    }
+
+    /// The essence descriptor as the file states it, followed by its sub-descriptors.
+    pub fn descriptor_sets(&self) -> &[MetadataSet] {
+        &self.descriptor_sets
     }
 
     pub fn descriptor(&self) -> &Descriptor {
@@ -349,6 +403,9 @@ impl TrackFile {
 
     /// Reads one eye of edit unit `n`; `right` is ignored for 2D files.
     pub fn read_eye(&mut self, n: u64, right: bool, key: Option<&[u8; 16]>) -> Result<Vec<u8>> {
+        if self.clip {
+            return self.read_samples(n, 1);
+        }
         if n >= self.duration {
             return Err(Error::FrameOutOfRange(n));
         }
@@ -358,7 +415,14 @@ impl TrackFile {
                 *offsets.get(n as usize).ok_or(Error::FrameOutOfRange(n))?
             }
         };
-        let mut at = self.essence_start + offset;
+        let (stream, start) = self
+            .parts
+            .iter()
+            .rev()
+            .find(|p| p.0 <= offset)
+            .copied()
+            .ok_or(Error::FrameOutOfRange(n))?;
+        let mut at = start + (offset - stream);
         let right = right && self.stereo;
         if right {
             // The right eye's KLV follows the left eye's.
@@ -453,13 +517,13 @@ fn parse_sets(meta: &[u8]) -> Result<Vec<Set>> {
                 );
             }
         } else if key[4] == 0x02 && key[5] == 0x53 {
-            let mut props = HashMap::new();
+            let mut props = Vec::new();
             let mut p = 0;
             while p + 4 <= value.len() {
                 let tag = u16::from_be_bytes([value[p], value[p + 1]]);
                 let l = u16::from_be_bytes([value[p + 2], value[p + 3]]) as usize;
                 if let (Some(ul), Some(v)) = (primer.get(&tag), value.get(p + 4..p + 4 + l)) {
-                    props.insert(*ul, v.to_vec());
+                    props.push((*ul, v.to_vec()));
                 }
                 p += 4 + l;
             }
@@ -468,6 +532,24 @@ fn parse_sets(meta: &[u8]) -> Result<Vec<Set>> {
         pos = end;
     }
     Ok(sets)
+}
+
+/// The essence descriptor and the sets its SubDescriptors property names, in that order.
+fn descriptor_sets(sets: &[Set], main: &Set) -> Vec<Set> {
+    let instance = prop_ul(klv::props::INSTANCE_UID);
+    let subs = main
+        .get(&dynamic::SUB_DESCRIPTORS)
+        .and_then(|b| b.get(8..))
+        .unwrap_or_default();
+    std::iter::once(main)
+        .chain(
+            subs.as_chunks::<16>()
+                .0
+                .iter()
+                .filter_map(|id| sets.iter().find(|s| s.get(&instance) == Some(id))),
+        )
+        .cloned()
+        .collect()
 }
 
 /// The MCA label sets of a sound file's header.
@@ -509,7 +591,7 @@ fn mca_labels(sets: &[Set]) -> Option<McaLabels> {
     })
 }
 
-/// Index segments use only static tags, so they're parsed by tag directly.
+/// Index segments use only static tags, so they're parsed by tag directly. Segments come in order.
 fn parse_index(buf: &[u8]) -> Result<Index> {
     let mut offsets = Vec::new();
     let mut constant = None;
