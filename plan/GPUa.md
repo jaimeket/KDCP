@@ -1,5 +1,9 @@
 # GPUa: Phase 2.5 working log (fast JPEG2000 encoder)
 
+> **2026-12-11: round 4 planned, the Metal front end (plan.md Phase 14).** It's the one part of
+> the encode never tried on the GPU (old step 2.5d). Tier-1 on the GPU stays closed on the M1
+> (R3.3). Start with M1, the ceiling probe: if a free front end doesn't give +15%, stop.
+
 > **2026-12-09: speed round 3 under way.** R3.0 baseline done after a reboot (2K 38.0 fps =
 > 2.12× OpenJPEG, 4K 14.1 = 2.6×). R3.1.1 done (+1.5–3% Tier-1). The rest of the NEON work was
 > dropped (user decision). R3.1.4 measured and replaced by a Standard early-stop margin of 0.7:
@@ -46,7 +50,7 @@
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
 | 2.5c Native CPU encoder: speed | **closed 2026-10-10 at 2.0× (2K) / 2.25× (4K)** | Native is the default encoder; round 2 done in Phase 8 (see "Phase 8 speed round 2 log") |
-| 2.5d GPU front end (ICT/DWT/quant) | not started | |
+| 2.5d GPU front end (ICT/DWT/quant) | **planned as plan.md Phase 14 (2026-12-11)** | Metal test of resize + colour + ICT + DWT + quantise on the GPU, with go/no-go gates; log it below as "Round 4 log: Metal front end" |
 | 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |

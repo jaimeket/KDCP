@@ -9,8 +9,9 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17. Open work is in Phase 11
-(sound inputs, **current focus** since 2026-12-09), Phase 10 and Phase 9 (other platforms), §8.
+**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
+inputs) on 2026-12-10. Open work, in order: Phase 14 (Metal acceleration test, **next**), Phase 12
+(editing existing DCPs), Phase 13 (parity with easyDCP), then Phase 10 and Phase 9 (other platforms), §8.
 
 ---
 
@@ -22,8 +23,9 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
    `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
    `ketkino.md` (Ketkino's plan).
 2. Phases 0–8 and 11 are closed (1.0, the bitrate-control work of 2026-10-16/17, and sound
-   inputs). New work comes from Phase 12 (current focus, ordered), then Phase 13 (parity with
-   easyDCP, ordered), then Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
+   inputs). New work comes from Phase 14 (Metal acceleration test, next, time-boxed with
+   go/no-go gates), then Phase 12 (ordered), then Phase 13 (parity with easyDCP, ordered), then
+   Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
    next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
@@ -545,6 +547,8 @@ rustup update stable                                      # done: rustc 1.99
 /opt/homebrew/bin/brew install libxmlsec1 mediainfo sox cmake    # done (Phase 2 oracles)
 ```
 **Oracle tools for tests (installed 2026-10-08, all outside the repo):**
+- **Netflix Photon 5.0.1** (Apache 2.0, needs Java) in `~/.local/kdcp-tools/photon`, run through
+  the wrapper `~/.local/kdcp-tools/bin/kdcp-photon <folder>`: checks IMF packages.
 - **asdcplib 2.13.3**, built from source at `~/.local/kdcp-tools/src/asdcplib`
   (`cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITHOUT_XML=ON` against Homebrew openssl@3),
   installed to `~/.local/kdcp-tools/bin` (asdcp-wrap, asdcp-unwrap, asdcp-info, klvwalk…).
@@ -877,6 +881,7 @@ progress log (§14) keeps the dated details. Phase 9 (other platforms) is unchan
   - A cooperative kernel (one SIMD group per code block, MQ coder sequential), flag words in
     threadgroup memory, GPU ICT/DWT.
   - Benchmark on Pro/Max/Ultra GPUs; enable only when its self-benchmark beats the CPU.
+  - **The GPU front end (ICT/DWT and the colour/resize before it) is Phase 14** (2026-12-11).
   - Then the old 2.5f/2.5g items: frames in flight, auto stage placement, `--encoder` flag and
     Preferences "Encoder: Auto / GPU / CPU / OpenJPEG", oracle tests per encoder, and
     `cargo xtask bench-encoders` for bigger Macs.
@@ -1111,7 +1116,7 @@ Tasks, in order:
       their ST 428-12 channel. Listening to 5.1 and 7.1 in the Player is in §10, still to do
       by hand. K7's sound formats are ticked in `plan/ketkino.md`.
 
-### Phase 12 — Editing existing DCPs (created 2026-12-10; **current focus**)
+### Phase 12 — Editing existing DCPs (created 2026-12-10; after Phase 14's Metal test)
 Change a finished DCP without its source: re-encode it at another bit rate or resolution,
 decrypt or encrypt it, trim it, split or join its reels, and add, replace or remove its
 subtitles. The output is always a new DCP. The user chose this on 2026-12-10, after Phase 11
@@ -1160,34 +1165,34 @@ re-wraps and re-keys.
   could share), it goes into `ketkinoChanges.md` per §0.9.
 
 **Tasks**
-- [ ] **E0. Fixtures and acceptance.** Build a test set with testkit: plain and encrypted
+- [x] **E0. Fixtures and acceptance.** Build a test set with testkit: plain and encrypted
       SMPTE DCPs, 2K and 4K, 1, 2 and 3 reels, 5.1 and 7.1 sound, subtitles in SMPTE and
       Interop, a 3D DCP, a VF over an OV, and a DKDM/KDM for each encrypted one. Write the
       acceptance helper every later task uses: our verifier, ClairMeta and dcpverify clean;
       `kdcp verify` with the KDM; frame-exact checks, where untouched frames are byte-identical
       to the source; sound sample-exact. Survey what `kdcp edit` and `kdcp merge` refuse today.
-- [ ] **E1. Decrypt.** `kdcp edit <dcp> -o <out> --kdm k.xml --decrypt`. Check the KDM's CPL id
+- [x] **E1. Decrypt.** `kdcp edit <dcp> -o <out> --kdm k.xml --decrypt`. Check the KDM's CPL id
       and validity window and that every key id is present (name any that are missing). Write
       plain track files frame by frame, without decoding; HMACs and MICs are checked on read and
       dropped from the output. The output passes every verifier, its frames match the source's
       decrypted bytes, and the CPL loses its KeyIds.
-- [ ] **E2. Encrypt and re-key.** `--encrypt` on a plain DCP. `--rekey` (new keys) on an
+- [x] **E2. Encrypt and re-key.** `--encrypt` on a plain DCP. `--rekey` (new keys) on an
       encrypted one with its KDM. Both make new keys and a DKDM for our certificate; the KDM
       mode accepts the result. Round trip: plain → encrypt → decrypt is byte-identical to the
       source frames. The output opens in our Player with a KDM and, opt-in (`--ignored`), in
       DCP-o-matic Player.
-- [ ] **E3. Trim.** `--trim-start <tc|frames>` and `--trim-end`, on the composition timeline,
+- [x] **E3. Trim.** `--trim-start <tc|frames>` and `--trim-end`, on the composition timeline,
       across reels: a reel trimmed to nothing is dropped, and a reel shorter than 1 s is refused
       with the reason. CPL-only by default when nothing else changes; `--rewrite` writes new
       track files. Markers move with the trim: FFOC/LFOC and FFEC/FFMC are recomputed, and a
       marker cut off by the trim is dropped with a note. Subtitles are cut and re-timed. Works
       on encrypted DCPs without a KDM in the CPL-only form.
-- [ ] **E4. Reels: split and join.** `--split-at <tc>…` and `--join <a>-<b>`, plus `--reels
+- [x] **E4. Reels: split and join.** `--split-at <tc>…` and `--join <a>-<b>`, plus `--reels
       by-length=20m`. Frames are copied into new MXFs for picture, sound and subtitles
       (subtitle events split or merged at the boundary, with their times rebased). Sound is
       split on the frame boundary, sample-exact, with no click: it is the same samples, only
       re-wrapped. Needs the KDM when the DCP is encrypted, and writes new keys.
-- [ ] **E5. Re-encode the picture.** `--bandwidth <Mbit/s>`, `--quality standard|high|maximum`,
+- [x] **E5. Re-encode the picture.** `--bandwidth <Mbit/s>`, `--quality standard|high|maximum`,
       and `--resolution 2k|4k`. Decode J2K → XYZ 12-bit → resize (the container sizes map Flat
       1998↔3996, Scope 2048×858↔4096×1716, Full 2048↔4096) → encode with our rate control. The
       frame cache is keyed on the source frame hash and the settings, so a cancelled job
@@ -1199,16 +1204,16 @@ re-wraps and re-keys.
       - the new bit rate is within the rate control's usual margin;
       - every verifier is clean;
       - speed is noted against `kdcp make` from the source (the decode is extra).
-- [ ] **E6. Subtitles.** `--add-subs file.srt|.ass|.xml --lang es`, `--replace-subs`,
+- [x] **E6. Subtitles.** `--add-subs file.srt|.ass|.xml --lang es`, `--replace-subs`,
       `--remove-subs <lang|track>`. Split by reel and written as ST 428-7 MXF (SMPTE) or XML
       (Interop), with fonts. Encrypted when the DCP is, which needs its KDM for the content key
       id, or new keys. The ISDCF name's subtitle field and the CPL metadata are updated. Burned-in
       subtitles are not offered here: they need E5 plus the burn-in pass, which is a later item.
-- [ ] **E7. 3D, VF and Interop.** All of E1–E6 on a stereo DCP (both eyes, frame-exact) and on an
+- [x] **E7. 3D, VF and Interop.** All of E1–E6 on a stereo DCP (both eyes, frame-exact) and on an
       Interop DCP. On a VF: edit the VF's own tracks and keep the OV references, or flatten to
       an OV with `--flatten`, given the OV's folder. Merge (`kdcp merge`) keeps working on
       every result.
-- [ ] **E8. Editor and Batch.** "Open DCP to edit…" in the Editor, as a new project kind
+- [x] **E8. Editor and Batch.** "Open DCP to edit…" in the Editor, as a new project kind
       (`Film::base_dcp`):
       - the reels on the timeline, with trim handles and split/join;
       - the tracks (picture, sound, subtitle languages) with add, replace and remove;
@@ -1218,6 +1223,7 @@ re-wraps and re-keys.
       An edit runs as an engine job with progress, cancel and resume, and can be queued in
       Batch. `kdcp edit` takes all the flags from E1–E7, and `kdcp info` shows what an edit
       project will change. kittest smoke tests for the panel.
+      (Done as `edit.kdcp`, a project file of its own, not `Film::base_dcp`: see §13.)
 - [ ] **E9. Close:** fmt, clippy `-D warnings` and `cargo test --workspace`. One output per
       operation (and per combination of re-encode + trim + subtitles + encrypt) through
       ClairMeta, dcpverify and `kdcp verify`. Manual QA (§10): play an edited encrypted DCP in
@@ -1252,14 +1258,17 @@ encoding.
   band-weight experiment showed none at 5–50 Mbit/s.
 
 **Tasks**
-- [ ] **Q0. Gap audit.** Go through easyDCP Creator+ 4.3.5's manual and changelog, and the
+- [x] **Q0. Gap audit.** Go through easyDCP Creator+ 4.3.5's manual and changelog, and the
       Standalone Transcoder, feature by feature against KDCP after Phase 12. Turn every "Yes |
       No" row of the README's comparison table into a task here or a decision not to build it.
       Collect sample outputs and validators:
       - **IMF:** Netflix Photon, plus easyDCP IMF packages if the demo makes them.
       - **Sign language:** an RDD 52 DCP from easyDCP or DCP-o-matic.
       - **Lossless:** the easyDCP Transcoder's output.
-- [ ] **Q1. Visual weighting.** Implement JPEG2000 visual weighting from ISO/IEC 15444-1
+      - **Done (2026-12-31), from Fraunhofer's and easyDCP's public pages, not the manual.** IMF
+        is not part of Creator+: it is a separate product (IMF Studio). Creator+ also lists Atmos
+        and DTS:X packaging and rates up to 120 fps, which KDCP has no task for.
+- [x] **Q1. Visual weighting.** Implement JPEG2000 visual weighting from ISO/IEC 15444-1
       (Annex J, CSF-based weights per subband) for a stated viewing distance, as easyDCP
       offers it ("improves quality at low bit rates").
       - **Setting:** `dcp.visual_weighting = off | cinema | <distance in picture heights>`, in the
@@ -1268,7 +1277,9 @@ encoding.
         animation), against plain MSE rate control: VMAF, MS-SSIM, and a blind A/B on the
         Player in a dark room.
       - **Default:** off unless it measurably wins. Either way, `dcpverify` must stay clean.
-- [ ] **Q2. Lossless, 12-bit and 4:2:2 JPEG2000** (easyDCP's Transcoder modes):
+      - **Done (2026-12-31)** except the blind A/B in a dark room, which needs a person. Off by
+        default: it only gains on grain.
+- [x] **Q2. Lossless, 12-bit and 4:2:2 JPEG2000** (easyDCP's Transcoder modes):
       - **Lossless:** reversible 5/3 wavelet and RCT, with no rate control. Not DCI-compliant,
         so it is only for archival masters and IMF; the DCP path refuses it with the reason.
       - **Bit depth and sampling:** 12-bit (and 10-bit) RGB or YCbCr output, and 4:2:2
@@ -1278,7 +1289,8 @@ encoding.
         IMF.
       - **Acceptance:** lossless decodes bit-exact through OpenJPEG; 12-bit and 4:2:2 decode
         correctly through OpenJPEG and Kakadu-free oracles; speed is noted against the DCI path.
-- [ ] **Q3. IMF output** (SMPTE ST 2067), Application 2E first:
+      - **Done (2026-12-31)** for IMF. Exporting a loose J2K sequence isn't built.
+- [x] **Q3. IMF output** (SMPTE ST 2067), Application 2E first:
       - **Package:** a CPL with segments and sequences, an OPL, and the PKL and ASSETMAP.
       - **Track files:** J2K picture track files (ST 2067-5 / -21) using Q2's lossless or
         high-bit-rate profiles, PCM sound (ST 2067-2, including MCA), and IMSC1 timed text from
@@ -1292,7 +1304,8 @@ encoding.
         - a package round-trips through `kdcp info`;
         - optionally, an IMF player (for example easyDCP Player+ or DaVinci Resolve, if
           available) opens it.
-- [ ] **Q4. Sign language video track** (ISDCF RDD 52):
+      - **Done (2026-12-31).** SDR only. Not checked in an IMF player.
+- [x] **Q4. Sign language video track** (ISDCF RDD 52):
       - **What it is:** a VP9 video of the signer, carried in DCP sound channel 15
         (`DcpChannel::SignLanguage`) and packed into the PCM per RDD 52, with its padding and
         timing rules.
@@ -1309,12 +1322,134 @@ encoding.
         a picture-in-picture.
       - **Acceptance:** dcpverify (libdcp checks sign-language tracks) and ClairMeta are clean,
         and DCP-o-matic Player and ours show the video.
-- [ ] **Q5. Close:**
+      - **Done (2026-12-31)** with existing VP9 files. It is a film setting, not a content type.
+        Not checked: DCP-o-matic Player, and ISDCF's own encoder and decoder scripts.
+- [x] **Q5. Close:**
       - fmt, clippy `-D warnings` and `cargo test --workspace` in both workspaces;
       - an oracle run for each feature;
       - the README's comparison table updated, with every row KDCP now matches marked;
       - a §14 entry with the measurements (Q1 visual-weighting results, Q2 lossless sizes and
         speed, Q3 Photon output).
+
+### Phase 14 — Metal acceleration test (created 2026-12-11; **next, before Phase 12 E0**)
+A time-boxed test of whether Apple's GPU (Metal) can speed up `kdcp make`. The user asked for it
+on 2026-12-11 after the NEON work of round 3 gave nothing. It is a **test with a go/no-go gate**,
+not a commitment to ship: if the gate fails, the numbers go into GPUa.md and the phase closes.
+
+**What has already been tried on Metal** (wgpu runs on Metal, so these *were* Metal tests; read
+GPUa.md before starting):
+- **GPU Tier-1, one thread per code block** (2026-10-08): byte-identical, but 7.4 fps against
+  16+ on the CPU. Splitting blocks between the GPU and CPU was slower than the CPU alone.
+- **Cooperative GPU Tier-1 / MQ on the GPU** (R3.3, 2026-12-09): no-go on the M1. The MQ floor
+  alone is 64–83 ms per 2K frame, against ~16 ms of all-core CPU Tier-1.
+- **Do not reopen Tier-1 on the GPU in this phase.** It stays closed on the M1 until
+  `gpu_mq_probe` is run on a Pro/Max Mac (GPUa.md R3.3).
+
+**What has never been tried: the front end on the GPU** (old step 2.5d; GPUa.md R3.2 "then, on
+the GPU"):
+- One 2K frame on one thread (`bench_frontend`, after R3.2) takes 112.8 ms:
+  - crop, resize, place and colour: about 24 ms;
+  - ICT and DWT, inside the encoder: about 10 ms;
+  - Tier-1, rate control and T2: the rest.
+- So **about 30% of a 2K frame's CPU time** could move to the GPU, and **about 40% of a 4K
+  frame's** (resize 27, place 9, colour 44, DWT 37 ms).
+- Pipeline workers are CPU-bound, so CPU time freed goes to Tier-1. The ceiling is **about 1.4×
+  at 2K and 1.7× at 4K** if the GPU did that work for free. Expect a fraction of that.
+- **The frame is already on the GPU:** Ketkino decodes through VideoToolbox and converts
+  YUV→RGB on the GPU (`kdcp-media/src/ketkino.rs`, `KDCP_GPU`). It then reads the frame back
+  and the CPU does the rest.
+- **GPU load is no longer the obstacle.** R3.3 measured only 2–3% CPU slowdown with the GPU
+  busy. The 2026-10 hybrid was hurt by GPU Tier-1, not by GPU load in general.
+
+**Decisions** (record changes in §13):
+- **wgpu first, native Metal only if measured to pay.** wgpu (WGSL) is already in the tree. It
+  shares Ketkino's device (`GpuConverter::from_device`) and takes VideoToolbox frames without a
+  copy (`MetalImporter`). Native Metal (MSL through `objc2-metal`) is tried only if M2 shows
+  wgpu's buffer copies or readback cost more than the kernels. It would give shared-storage
+  buffers with no copy on unified memory, and SIMD-group operations. It also needs an `unsafe`
+  exception like `ketkino-hw`, which is the user's call.
+- **Output is not byte-identical to the CPU path.** The GPU sums floats in a different order,
+  so a few quantised coefficients can differ by one step. Accept on quality instead:
+  - PSNR within 0.02 dB of the CPU path;
+  - size within 0.5%;
+  - zero findings from dcpverify, ClairMeta and our verifier;
+  - every frame decodes in OpenJPEG.
+- **Behind a switch, off by default** (`KDCP_J2K_FRONTEND=gpu|cpu`), until M4 passes the gate.
+- **Every timing follows the benchmark rules:** `vm_stat` Swapouts flat during the run (reboot
+  if the machine is swapping), interleaved A/B pairs, 3 runs, OpenJPEG in the same session
+  (GPUa.md "Resume here" item 5).
+
+**Tasks** (stop at any failed gate; log every number in GPUa.md, under a new "Round 4 log:
+Metal front end"):
+- [ ] **M0. Baseline.** On a freshly booted machine, with swap checked:
+      - `bench_frontend` (1 thread) and `bench_encoders` at 2K and 4K;
+      - real `kdcp make`, 60 s of Tears of Steel, at 2K Scope 150 Mbit/s and 4K Scope
+        250 Mbit/s, Standard and Maximum.
+
+      Re-derive the share of CPU time the GPU could take over, and the ceiling, from these
+      numbers.
+- [ ] **M1. Ceiling probe (go/no-go before any shader work).** Add a test-only switch that feeds
+      the encoder ready-quantised coefficients precomputed in RAM, so the front end costs the
+      worker nothing. Run the real `make` with it.
+      - This is the best any GPU front end can do.
+      - **Gate:** under +15% at both 2K and 4K, stop here: log it and close the phase as a
+        no-go.
+- [ ] **M2. Kernel probe (one frame, no pipeline).** A new `kdcp-j2k` module `gpu::frontend`,
+      behind the existing `gpu` feature. In WGSL:
+      - the crop and Lanczos3 resize (port of our own CPU resize from R3.2) and placement in the
+        container;
+      - RGB→XYZ, gamma 2.6 and 12-bit (DCDM, matching `kdcp-image/src/colour.rs`);
+      - the ICT, the 9/7 lifting DWT (all levels; 2K 5 levels, 4K 6), and quantisation with
+        our QCD step sizes;
+      - read back only the quantised code-block data, laid out as the encoder's gather expects.
+
+      Add an encoder entry point that takes quantised coefficients and skips its own ICT, DWT
+      and quantisation. A new example, `bench_gpu_frontend`, compares this path with the CPU one
+      on ToS frames and reports:
+      - the coefficient mismatches (count and largest);
+      - the decoded PSNR difference;
+      - GPU ms per frame;
+      - the CPU time the submitting thread spends (encoding, waiting, readback).
+
+      **Gate:** the GPU takes at most 50 ms per 4K frame (the GPU must keep up with about
+      20 fps), and the CPU spends at most 20% of the CPU front end's time per frame on
+      submission and readback.
+      If readback or copies cost more than the kernels, test native Metal shared buffers here
+      (see Decisions) before failing the gate.
+- [ ] **M3. Pipeline integration (behind `KDCP_J2K_FRONTEND=gpu`).**
+      - **Hardware-decoded sources:** the VideoToolbox surface goes through `MetalImporter` into
+        the GPU front end, on Ketkino's wgpu device, with no readback of RGB.
+      - **Software-decoded sources and still images:** upload once, then the same path.
+      - **Frames in flight:** keep 2–3 frames on the GPU so its latency overlaps the CPU's
+        Tier-1. The CPU workers do only gather, Tier-1, rate control and T2.
+      - **Burnt-in subtitles:** composite on the GPU, or fall back to the CPU front end for
+        those frames. Choose whichever is simpler, and say which.
+      - **Encode cache keys:** must include the front-end kind, because the output differs.
+      - **Fallback:** if there is no adapter, or any GPU error, use the CPU front end for the
+        rest of the job, with a log line. A job never fails because of the GPU.
+- [ ] **M4. Measure and decide.** Real `kdcp make`, as in M0, run as A/B pairs. Also run a
+      **sustained 5-minute make** with `powermetrics` running, to see thermal throttling when the
+      GPU and CPU are both loaded (this matters on a fanless Mac). Then the oracles: dcpverify,
+      ClairMeta, our verifier, OpenJPEG decode of every frame, and the PSNR and size limits from
+      Decisions.
+      - **Gate to keep it:** at least +10% on real `make` at both 2K and 4K, sustained, with every
+        oracle clean.
+      - **If it passes:** make it the default when an adapter exists and a quick self-benchmark
+        at start agrees, and keep `KDCP_J2K_FRONTEND=cpu` as the way out. Add "Front end:
+        Auto / GPU / CPU" to Preferences.
+      - **If it fails:** leave the code behind the switch, like `GpuEncoder`, and record why.
+- [ ] **M5. Close:**
+      - fmt, clippy `-D warnings` and `cargo test --workspace`, with the `gpu` feature on and
+        off;
+      - a new test: the GPU front end against the CPU front end within the quality limits, which
+        skips when there is no adapter;
+      - GPUa.md: the round 4 log, the Status table (2.5d) and "Resume here" updated;
+      - §2.4 and the README's speed numbers updated if the default changed;
+      - a §14 entry with the gate results.
+
+**Possible next Metal test, not part of this phase:** the Player's XYZ→RGB display conversion on
+a wgpu shader (Phase 10, Player; about 8 ms per 2K frame on the CPU today). It's lower risk and
+lower payoff, so it's worth doing if M2's kernels work out.
 
 ---
 
@@ -1447,6 +1582,26 @@ encoding.
 | 2026-12-10 | New Phase 12, editing existing DCPs (re-encode, decrypt/encrypt, trim, reels, subtitles, Editor UI), is the current focus; Phase 11 closed | User decision after Phase 11; the Phase 10 "Editing existing DCPs" items move there |
 
 | 2026-12-10 | New Phase 13, parity with easyDCP Creator+: visual weighting, lossless/12-bit/4:2:2, IMF output, sign language video (RDD 52); editing existing DCPs stays Phase 12. Reverses "IMF and non-DCI outputs: decided against" (2026-10-17) and "sign language: not built" | User decision: be on par with easyDCP on every row of the comparison |
+
+| 2026-12-11 | New Phase 14, a time-boxed Metal acceleration test of the encode front end (resize, colour, ICT, DWT, quantise on the GPU; Tier-1 stays on the CPU), run before Phase 12 with go/no-go gates (M1 ceiling ≥ +15%, M4 real make ≥ +10% at 2K and 4K) | User request after NEON gave nothing; the front end is the only part of the encode never tried on the GPU, while GPU Tier-1 is closed on the M1 (R3.3) |
+| 2026-12-31 | Phase 12 is built before Phase 14 (the Metal test), which is still to do | User asked for Phases 12 and 13, to be on par with easyDCP |
+| 2026-12-31 | An edit project is `edit.kdcp`, a saved `EditJob`, not a `Film` with a `base_dcp` | An edit shares almost nothing with a film (no content, fit or sound map); the same struct drives the CLI, the queue and the Editor |
+| 2026-12-31 | Every edit position (trim, split, marker) is a frame of the source composition, and `--join` counts source reels; new subtitle files are timed from the start of the edited one | A position means the same alone or combined; a new subtitle file is made against the finished cut |
+| 2026-12-31 | An edit is written to a hidden folder next to the output and moved into place when it is complete | A failed or cancelled edit never leaves half a DCP or destroys the one it replaces; the re-encoded frames stay there to resume |
+| 2026-12-31 | Compositions with closed captions or AuxData (Atmos) are refused by `kdcp edit` | Our CPL model can't carry them, and they used to be lost without a word |
+| 2026-12-31 | Rewritten encrypted tracks get new keys, linked ones keep theirs; the DKDM next to the result has every key | A key must not cover two different files |
+| 2026-12-31 | 4K codestreams have 2 guard bits (2K keeps 1) | Bv2.1 asks for it; dcpverify flagged every 4K DCP we made |
+| 2026-12-31 | Frames before time zero are decoded but never shown, from the first read on; frame cache version v3 | Edit lists of trimmed MOV/MP4 files hide them; showing them put the picture ahead of the sound |
+| 2026-12-31 | Visual weighting is off by default | VMAF gained 0.1–0.9 on grain at 25–100 Mbit/s, nothing on clean footage or animation |
+| 2026-12-31 | Sign language video is a film setting (`sign_language`: file and language), not a content type | It covers the whole DCP, has fixed rules, and nothing on the timeline (fit, trims, gain) applies to it |
+| 2026-12-31 | A sign language block's header part is the WebM start (EBML, Segment, Info, Tracks) and its segment part one cluster, with running times | Works for decoders that join both parts and for those that send the header once, as ISDCF's reference decoder does |
+| 2026-12-31 | KDMs for a DCP with sign language video always carry DCI's "no audio marks above channel 12" flag; our DKDMs carry it too | Marks would corrupt the data; ISDCF Doc 13 requires the flag |
+| 2026-12-31 | `kdcp-j2k` writes IMF's reversible profiles with sublevel 0 only | SMPTE has essence labels for no other sublevel |
+| 2026-12-31 | IMF is an output format of the film (`output_format`, with its own `imf` settings), not another project type | Content, timeline, sound mapping and subtitles are the same; only size, colour, coding and packaging differ |
+| 2026-12-31 | IMF timelines run at the exact rate (24000/1001…); at 29.97 and 59.94 the end is padded with black, and segments cut, on every fifth frame | A frame has 1601.6 samples there, and a segment has to end on a whole one |
+| 2026-12-31 | The CPL names Application 2E of 2016, or of 2020 for Rec. 709 at 12 bits | Only the 2020 edition allows that combination; players know the 2016 one best |
+| 2026-12-31 | Rec. 709 video goes into a Rec. 709 IMF unchanged; other conversions use gamma 2.4 (BT.1886), unlike the DCP path's camera curve | Lossless masters must keep the source's values, and IMF viewers show gamma 2.4 |
+| 2026-12-31 | IMF has no HDR, encryption, signing, 3D or subtitle fades | HDR needs PQ/HLG handling and mastering metadata in the whole colour path; encryption is not part of App 2E deliveries; IMSC1 has no fades |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -2179,3 +2334,38 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   no extra frames after a hole before the last picture. `cargo xtask ci`: all checks passed, 257
   tests passed, 0 failed, 8 ignored. Handover note at the top of `ketkinoChanges.md`, which takes no
   new entries.
+- 2026-12-11 — **Plan: Phase 14, Metal acceleration test** (next, before Phase 12 E0). We checked
+  what is already tried on Metal: GPU Tier-1 (2026-10 spike) and MQ on the GPU (R3.3), both
+  no-go on the M1. The GPU front end (old 2.5d: resize, colour, ICT, DWT, quantise) was never
+  tried, and is about 30% (2K) / 40% (4K) of a frame's CPU time. Tasks M0 baseline, M1 ceiling
+  probe (gate +15%), M2 WGSL kernel probe (native Metal only if copies dominate), M3 pipeline
+  behind `KDCP_J2K_FRONTEND=gpu`, M4 measure (gate +10% real make, sustained), M5 close. Nothing
+  built yet.
+- 2026-12-31 — **Phase 12, E0–E8 done; E9 open** — `kdcp edit`, the Editor and Batch edit existing
+  DCPs. Full suite then: 292 passed, 0 failed, 8 ignored. On 5 s of Tears of Steel (M1): 4K→2K
+  re-encode 11.8 fps, same-size 2K about 25 fps; PSNR against a direct make 54.0 dB and 69.0 dB. A
+  combined edit and its trim and decryption pass our verifier, ClairMeta and dcpverify, except that a
+  blind trim of an encrypted DCP leaves timed text longer than its reel (the CLI says so).
+  - **Bug fixed:** frames hidden by a MOV/MP4 edit list were shown, putting the picture about 0.5 s
+    ahead of the sound. DCPs made earlier from trimmed or stream-copied clips may be affected.
+  - **Left for E9:** an edited encrypted DCP in DCP-o-matic Player (needs a person).
+- 2026-12-31 — **Phase 13, Q0, Q1 and Q4 done** (Q2, Q3, Q5 open). Q1: VMAF off/cinema/3 heights on
+  grain: 25 Mbit/s 95.77/96.05/96.19, 50: 96.94/97.34/97.86, 100: 98.72/98.85/99.02; clean footage and
+  animation equal. Q4: a 6 s VP9 file comes back from a 25 fps DCP bit-exact, also after a trim;
+  ClairMeta and dcpverify are clean; FFmpeg decodes a block taken from the middle.
+- 2026-12-31 — **Phase 13, Q2, Q3 and Q5 done.** Tests: KDCP 324 passed, 1 failed, 8 ignored (the
+  failure is the real-time playback test, run beside others with 7 GB of swap in use; alone it passed
+  twice); Ketkino 799 passed, 0 failed, 36 ignored. fmt and clippy clean in both.
+  - **Q2:** lossless is bit-exact through OpenJPEG at 8–16 bits, 4:4:4 and 4:2:2. Tears of Steel
+    1920×800, 24 frames, M1: lossless 12-bit 4:4:4 16 fps at 565 Mbit/s, 10-bit 4:2:2 28 fps at 332;
+    the DCI path at Maximum 27 fps at 249.
+  - **Q3:** Photon 5.0.1 reports no errors (24, 23.976 and 29.97 fps, one and two segments, 4:2:2 and
+    RGB, Rec. 709 and 2020, lossy and lossless); a supplemental package alone gets only its "not
+    available for validation" warnings. asdcplib unwraps every track file to the bytes that went in.
+    On 5 s of Tears of Steel, a lossless 4:2:2 IMF matches FFmpeg's decode of the source at 72–73 dB
+    (luma), its sound equals the DCP's byte for byte, and ttconv reads the IMSC1 text back exactly.
+    HD speeds with swap in use: 4:2:2 30–33 fps, RGB 12-bit 16–18 fps.
+  - **Not checked:** an IMF player; the symbols `sgHI`/`sgVIN` and content kinds `HI`/`VIN` of the
+    separate accessibility tracks (Photon accepts them, but no public source confirmed them).
+  - **Left for a person:** visual weighting blind A/B; sign language and an edited encrypted DCP in
+    DCP-o-matic Player; the VP9 encoder decision (Q4).
