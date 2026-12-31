@@ -13,6 +13,7 @@ kdcp-image.workspace = true
 kdcp-audio.workspace = true
 kdcp-j2k.workspace = true
 kdcp-mxf.workspace = true
+kdcp-media.workspace = true
 kdcp-dcp.workspace = true
 kdcp-kdm.workspace = true
 kdcp-crypto.workspace = true

@@ -54,6 +54,7 @@ pub struct KdmMode {
     formulation: Formulation,
     no_forensic_picture: bool,
     no_forensic_audio: bool,
+    protect_data_channels: bool,
     out_dir: Option<PathBuf>,
     /// `out_dir` is the default `<project>/KDMs`, not a user choice.
     out_dir_default: bool,
@@ -84,6 +85,7 @@ impl Default for KdmMode {
             formulation: Formulation::default(),
             no_forensic_picture: false,
             no_forensic_audio: false,
+            protect_data_channels: false,
             out_dir: None,
             out_dir_default: false,
             template: output::DEFAULT_TEMPLATE.to_string(),
@@ -308,6 +310,7 @@ impl KdmMode {
             formulation: self.formulation,
             disable_forensic_picture: self.no_forensic_picture,
             disable_forensic_audio: self.no_forensic_audio,
+            protect_data_channels: self.protect_data_channels,
         };
         let mut files = Vec::new();
         for (row, recipient, window) in self.plan() {
@@ -791,6 +794,15 @@ impl KdmMode {
             ui.checkbox(
                 &mut self.no_forensic_audio,
                 "Disable forensic marking of the audio",
+            );
+            ui.checkbox(
+                &mut self.protect_data_channels,
+                "No audio marks above channel 12",
+            )
+            .on_hover_text(
+                "For DCPs with motion data, a sync signal or sign language video in channels 13 to \
+                 15, which marks would damage. Always on when KDCP knows the DCP has sign \
+                 language video",
             );
         });
         if !ok {

@@ -245,6 +245,7 @@ fn encrypted_dcp_needs_and_accepts_a_kdm() {
                 content_authenticator: None,
                 disable_forensic_picture: false,
                 disable_forensic_audio: false,
+                protect_data_channels: false,
                 formulation: kdcp_kdm::Formulation::default(),
                 trusted_devices: &[],
             },

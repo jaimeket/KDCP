@@ -9,6 +9,7 @@ use kdcp_dcp::Standard;
 use kdcp_dcp::cpl::Cpl;
 use kdcp_dcp::reader::Dcp;
 use kdcp_kdm::KdmKey;
+use kdcp_media::sign_language;
 use kdcp_mxf::{Descriptor, TrackFile};
 use kdcp_subs::Subtitles;
 
@@ -89,6 +90,7 @@ pub struct Composition {
     pub height: u32,
     pub sample_rate: u32,
     pub channels: u32,
+    sign_language: Option<String>,
     reels: Vec<Reel>,
     keys: RwLock<HashMap<Uuid, [u8; 16]>>,
     /// Subtitles in composition seconds, loaded lazily once keys are available.
@@ -118,6 +120,7 @@ impl Composition {
         let mut start = 0;
         let (mut width, mut height, mut sample_rate, mut channels) = (0, 0, 48_000, 0);
         let mut fps = 24;
+        let mut labelled = false;
         for r in &cpl.reels {
             let Some(p) = &r.picture else {
                 return Err(Error::Open(
@@ -148,6 +151,11 @@ impl Composition {
                     {
                         (sample_rate, channels) = (*sr, *ch);
                     }
+                    labelled |= tf.mca().is_some_and(|m| {
+                        m.channels.iter().any(|(_, l, _)| {
+                            l.dictionary_id == kdcp_mxf::mca::McaChannel::Slvs.dictionary_id()
+                        })
+                    });
                     Some((Mutex::new(tf), s.entry_point, s.key_id))
                 }
                 None => None,
@@ -171,7 +179,14 @@ impl Composition {
             });
             start += len;
         }
+        let sign_language = cpl
+            .metadata
+            .as_ref()
+            .and_then(|m| m.sign_language.clone())
+            .or(labelled.then(|| "und".into()))
+            .filter(|_| channels as usize > sign_language::CHANNEL);
         Ok(Composition {
+            sign_language,
             standard: dcp.standard,
             fps,
             frames: start,
@@ -250,31 +265,61 @@ impl Composition {
             .map_err(|e| Error::Read(frame, e.to_string()))
     }
 
-    /// One frame of sound as f32 samples, interleaved, `channels` per sample frame.
-    /// `None` when the reel has no sound.
-    pub fn sound_frame(&self, frame: u64) -> Result<Option<Vec<f32>>> {
+    /// One frame of sound as stored: 24-bit little-endian samples, interleaved.
+    fn sound_bytes(&self, frame: u64) -> Result<Option<Vec<u8>>> {
         let reel = self.locate(frame)?;
         let Some((tf, entry, key_id)) = &reel.sound else {
             return Ok(None);
         };
         let key = self.key(*key_id)?;
-        let bytes = tf
-            .lock()
+        tf.lock()
             .unwrap_or_else(|e| e.into_inner())
             .read_frame(entry + frame - reel.start, key.as_ref())
-            .map_err(|e| Error::Read(frame, e.to_string()))?;
-        Ok(Some(
-            bytes
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|b| {
-                    // 24-bit little endian, sign-extended.
-                    let v = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
-                    v as f32 / 8_388_608.0
-                })
-                .collect(),
-        ))
+            .map(Some)
+            .map_err(|e| Error::Read(frame, e.to_string()))
+    }
+
+    /// One frame of sound as f32 samples, interleaved, `channels` per sample frame.
+    /// `None` when the reel has no sound. Sign language video isn't sound: its channel is silent
+    /// here (see [`data_channel`](Self::data_channel)).
+    pub fn sound_frame(&self, frame: u64) -> Result<Option<Vec<f32>>> {
+        let Some(bytes) = self.sound_bytes(frame)? else {
+            return Ok(None);
+        };
+        let mut samples: Vec<f32> = bytes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|b| {
+                // 24-bit little endian, sign-extended.
+                let v = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
+                v as f32 / 8_388_608.0
+            })
+            .collect();
+        if self.sign_language.is_some() {
+            for s in samples.chunks_exact_mut(self.channels as usize) {
+                s[sign_language::CHANNEL] = 0.0;
+            }
+        }
+        Ok(Some(samples))
+    }
+
+    /// The raw bytes of sound channel `channel` (0-based) in one frame.
+    pub fn data_channel(&self, frame: u64, channel: usize) -> Result<Vec<u8>> {
+        let n = self.channels as usize;
+        let bytes = self.sound_bytes(frame)?.unwrap_or_default();
+        Ok(bytes
+            .chunks_exact(3 * n.max(1))
+            .filter_map(|s| s.get(3 * channel..3 * channel + 3))
+            .flatten()
+            .copied()
+            .collect())
+    }
+
+    /// The language tag of the sign language video in channel 15, if the composition has one
+    /// (`und` when only the sound file's labels say so).
+    pub fn sign_language(&self) -> Option<&str> {
+        self.sign_language.as_deref()
     }
 
     /// The composition's subtitles, in composition seconds (empty if none or the keys are

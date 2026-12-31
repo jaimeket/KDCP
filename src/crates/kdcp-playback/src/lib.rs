@@ -18,6 +18,7 @@ mod audio;
 mod composition;
 mod display;
 pub mod qc;
+mod sign;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,6 +32,7 @@ use kdcp_subs::{Burner, Subtitles};
 pub use audio::{AudioMode, downmix};
 pub use composition::{Composition, CplInfo, list_cpls};
 pub use display::{Display, DisplayConverter};
+pub use sign::{SignPicture, SignView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

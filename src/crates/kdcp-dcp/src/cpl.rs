@@ -118,6 +118,9 @@ impl Reel {
     }
 }
 
+/// Scope of the extension metadata that announces sign language video (ISDCF Document 13).
+pub(crate) const SIGN_LANGUAGE_SCOPE: &str = "http://isdcf.com/2017/10/SignLanguageVideo";
+
 /// ST 429-16 / RDD 52 (Bv2.1) composition metadata, written in the first reel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompositionMetadata {
@@ -135,6 +138,9 @@ pub struct CompositionMetadata {
     pub stored_area: (u32, u32),
     pub active_area: (u32, u32),
     pub subtitle_languages: Vec<String>,
+    /// RFC 5646 tag of the sign language video in sound channel 15 (ISDCF Document 13).
+    #[serde(default)]
+    pub sign_language: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -345,8 +351,19 @@ impl Cpl {
             .leaf("meta:Value", "SMPTE-RDD-52:2020-Bv2.1")
             .close("meta:Property")
             .close("meta:PropertyList")
-            .close("meta:ExtensionMetadata")
-            .close("meta:ExtensionMetadataList")
+            .close("meta:ExtensionMetadata");
+        if let Some(language) = &m.sign_language {
+            w.open("meta:ExtensionMetadata", &[("scope", SIGN_LANGUAGE_SCOPE)])
+                .leaf("meta:Name", "Sign Language Video")
+                .open("meta:PropertyList", &[])
+                .open("meta:Property", &[])
+                .leaf("meta:Name", "Language Tag")
+                .leaf("meta:Value", language)
+                .close("meta:Property")
+                .close("meta:PropertyList")
+                .close("meta:ExtensionMetadata");
+        }
+        w.close("meta:ExtensionMetadataList")
             .close("meta:CompositionMetadataAsset");
     }
 }

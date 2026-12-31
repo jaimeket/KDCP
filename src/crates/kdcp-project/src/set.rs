@@ -65,6 +65,15 @@ fn shorthand(path: &str, raw: &str) -> Result<Option<Value>> {
             serde_json::json!({ "path": raw, "cpl": null })
         }));
     }
+    // `sign_language=<VP9 file>` adds the video; `sign_language.language=fsl` names the language;
+    // `sign_language=none` takes it off.
+    if path == "sign_language" && !raw.starts_with('{') {
+        return Ok(Some(if raw.eq_ignore_ascii_case("none") {
+            Value::Null
+        } else {
+            serde_json::to_value(crate::SignLanguage::new(raw)).expect("SignLanguage serialises")
+        }));
+    }
     if path.ends_with("video.fit") && !raw.starts_with('{') {
         let v = match raw.to_ascii_lowercase().as_str() {
             "fit" => serde_json::json!({"mode": "fit"}),
@@ -161,6 +170,12 @@ mod tests {
         assert_eq!(c.audio.gain_db, -3.5);
         assert!(c.video.frame_rate_override.is_some());
         assert_eq!(get(&f, "dcp.container").unwrap(), "scope");
+        apply(&mut f, "sign_language=sign.webm").unwrap();
+        apply(&mut f, "sign_language.language=fsl").unwrap();
+        let s = f.sign_language.clone().unwrap();
+        assert_eq!((s.path.to_str(), &*s.language), (Some("sign.webm"), "fsl"));
+        apply(&mut f, "sign_language=none").unwrap();
+        assert_eq!(f.sign_language, None);
     }
 
     #[test]

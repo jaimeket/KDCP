@@ -5,6 +5,7 @@
 
 mod ketkino;
 mod sequence;
+pub mod sign_language;
 
 use std::path::{Path, PathBuf};
 

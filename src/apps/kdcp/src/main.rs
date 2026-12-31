@@ -216,6 +216,10 @@ enum Command {
         no_forensic_picture: bool,
         #[arg(long)]
         no_forensic_audio: bool,
+        /// No audio marks above channel 12, where motion data and sign language video live
+        /// (automatic when the DCP says it has sign language video).
+        #[arg(long)]
+        protect_data_channels: bool,
         /// A .xml file (one KDM) or a folder.
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -391,6 +395,7 @@ fn main() -> anyhow::Result<()> {
             formulation,
             no_forensic_picture,
             no_forensic_audio,
+            protect_data_channels,
             output,
             template,
             folder_per_cinema,
@@ -407,6 +412,7 @@ fn main() -> anyhow::Result<()> {
             formulation,
             no_forensic_picture,
             no_forensic_audio,
+            protect_data_channels,
             output,
             template,
             folder_per_cinema,

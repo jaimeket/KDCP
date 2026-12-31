@@ -182,6 +182,7 @@ pub fn build_test_dcp_as(
             stored_area: (1998, 1080),
             active_area: (1998, 1080),
             subtitle_languages: vec![],
+            sign_language: None,
         }),
     };
     let tracks = [

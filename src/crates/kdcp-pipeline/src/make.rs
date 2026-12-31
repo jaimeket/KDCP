@@ -161,6 +161,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             bail!("marker {label} at frame {offset} is past the end ({len} frames)");
         }
     }
+    let sign_warnings = crate::audio::check_sign_language(film, len)?;
     let fps = playlist.frame_rate;
     let reels = playlist.reels(film);
     let params = match film.dcp.resolution {
@@ -257,7 +258,9 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         &opts.cancel,
         progress,
     )?;
-    let (warnings, concealed_audio_seconds) = crate::audio::sound_warnings(pfilm, &sound_stats)?;
+    let (mut warnings, concealed_audio_seconds) =
+        crate::audio::sound_warnings(pfilm, &sound_stats)?;
+    warnings.extend(sign_warnings);
 
     let text = crate::text::write_tracks(
         pfilm,
@@ -368,6 +371,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             stored_area: container,
             active_area: container,
             subtitle_languages: subtitle_language.into_iter().collect(),
+            sign_language: film.sign_language.as_ref().map(|s| s.language.clone()),
         }),
     };
     let tracks: Vec<TrackFileEntry> = video

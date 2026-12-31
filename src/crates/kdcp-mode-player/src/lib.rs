@@ -17,7 +17,8 @@ use kdcp_dcp::verify::Report;
 use kdcp_engine::{Command, CommandResult};
 use kdcp_kdm::Kdm;
 use kdcp_playback::{
-    Composition, CplInfo, Display, Options, Playback, Quality, list_cpls, open_dcp,
+    Composition, CplInfo, Display, Options, Playback, Quality, SignPicture, SignView, list_cpls,
+    open_dcp,
 };
 use kdcp_ui::{AppContext, Mode, ModeId, NavRequest};
 
@@ -40,6 +41,10 @@ pub struct PlayerMode {
     selected: Option<usize>,
     playback: Option<Playback>,
     texture: Option<TextureHandle>,
+    /// The composition's sign language video, and the picture of it on screen.
+    sign: Option<SignView>,
+    sign_texture: Option<TextureHandle>,
+    sign_shown: Option<Arc<SignPicture>>,
     player_cert: Option<Signer>,
     kdm_status: Option<Result<String, String>>,
     verify_rx: Receiver<(PathBuf, Report)>,
@@ -50,6 +55,7 @@ pub struct PlayerMode {
     quality: Quality,
     display: Display,
     subtitles: bool,
+    show_sign: bool,
     looping: bool,
     one_to_one: bool,
     fullscreen: bool,
@@ -71,6 +77,9 @@ impl Default for PlayerMode {
             selected: None,
             playback: None,
             texture: None,
+            sign: None,
+            sign_texture: None,
+            sign_shown: None,
             player_cert: None,
             kdm_status: None,
             verify_rx,
@@ -81,6 +90,7 @@ impl Default for PlayerMode {
             quality: Quality::Auto,
             display: Display::Rec709,
             subtitles: true,
+            show_sign: true,
             looping: false,
             one_to_one: false,
             fullscreen: false,
@@ -96,6 +106,21 @@ fn merge(base: &mut Dcp, other: Dcp) {
     base.assets.extend(other.assets);
     base.pkls.extend(other.pkls);
     base.cpls.extend(other.cpls);
+}
+
+/// Draws the signer in the lower right corner of `picture`, a third of its height.
+fn paint_sign(painter: &egui::Painter, tex: &TextureHandle, picture: egui::Rect) {
+    let h = picture.height() / 3.0;
+    let size = vec2(h * tex.size_vec2().x / tex.size_vec2().y.max(1.0), h);
+    let margin = picture.height() * 0.03;
+    let rect =
+        egui::Rect::from_min_size(picture.right_bottom() - size - vec2(margin, margin), size);
+    painter.image(
+        tex.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
 }
 
 impl PlayerMode {
@@ -143,6 +168,7 @@ impl PlayerMode {
         let Some(dcp) = merged else { return };
         self.playback = None;
         self.texture = None;
+        self.clear_sign();
         self.cpls = list_cpls(&dcp);
         self.dcp = Some(dcp);
         self.folders = folders;
@@ -153,13 +179,15 @@ impl PlayerMode {
     }
 
     fn select(&mut self, index: usize, ctx: &mut AppContext) {
-        let Some(dcp) = &self.dcp else { return };
         self.playback = None;
         self.texture = None;
+        self.clear_sign();
+        let Some(dcp) = &self.dcp else { return };
         self.selected = Some(index);
         match Composition::open(dcp, index) {
             Ok(comp) => {
                 let comp = Arc::new(comp);
+                self.sign = SignView::new(comp.clone());
                 let mut pb = Playback::new(comp, self.options());
                 pb.seek(0);
                 self.playback = Some(pb);
@@ -224,6 +252,9 @@ impl PlayerMode {
         self.kdm_status = Some(result);
         if let Some(p) = &self.playback {
             p.keys_changed();
+            if let Some(v) = &self.sign {
+                v.reload();
+            }
         }
     }
 
@@ -405,6 +436,49 @@ impl PlayerMode {
         }
     }
 
+    fn clear_sign(&mut self) {
+        (self.sign, self.sign_texture, self.sign_shown) = (None, None, None);
+    }
+
+    /// Takes the signer's picture for the frame on screen.
+    fn update_sign(&mut self, ctx: &egui::Context) {
+        let (Some(v), Some(p)) = (&self.sign, &self.playback) else {
+            return;
+        };
+        let picture = self
+            .show_sign
+            .then(|| v.picture(p.current().map_or(p.position(), |f| f.index)))
+            .flatten();
+        let same = match (&picture, &self.sign_shown) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(p) = &picture {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [p.width as usize, p.height as usize],
+                &p.rgba,
+            );
+            match &mut self.sign_texture {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => {
+                    self.sign_texture =
+                        Some(ctx.load_texture("kdcp-sign", img, TextureOptions::LINEAR));
+                }
+            }
+        }
+        self.sign_shown = picture;
+    }
+
+    /// The signer to draw over the picture, if there is one now.
+    fn sign_picture(&self) -> Option<TextureHandle> {
+        self.sign_shown.as_ref()?;
+        self.sign_texture.clone()
+    }
+
     fn handle_drops(&mut self, ui: &egui::Ui, ctx: &mut AppContext) {
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
@@ -456,6 +530,7 @@ impl PlayerMode {
             return;
         }
         let tex = self.texture.clone();
+        let sign = self.sign_picture();
         let mut close = false;
         let aspect = self
             .playback
@@ -489,6 +564,9 @@ impl PlayerMode {
                                 ),
                                 egui::Color32::WHITE,
                             );
+                            if let Some(s) = &sign {
+                                paint_sign(ui.painter(), s, rect);
+                            }
                         }
                     });
                 if ui.input(|i| {
@@ -526,6 +604,7 @@ impl Mode for PlayerMode {
         if let Some(f) = fresh {
             self.show(ui.ctx(), &f);
         }
+        self.update_sign(ui.ctx());
         if let Some(p) = &mut self.playback
             && was_playing
             && !p.is_playing()
@@ -851,6 +930,7 @@ impl PlayerMode {
 
     fn centre(&mut self, ui: &mut egui::Ui, ctx: &mut AppContext) {
         let t = ctx.tokens;
+        let sign = self.sign_picture();
         let Some(pb) = &mut self.playback else {
             kdcp_ui::mode::empty_state(ui, ctx, "Player", "Open a DCP to play it.");
             return;
@@ -879,6 +959,9 @@ impl PlayerMode {
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
+            if let Some(s) = &sign {
+                paint_sign(&ui.painter().with_clip_rect(area), s, rect);
+            }
         }
         if let Some(e) = pb.error() {
             let msg = if e.contains("KDM") {

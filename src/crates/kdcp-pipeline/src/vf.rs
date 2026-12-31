@@ -108,6 +108,13 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         (None, None)
     };
     crate::audio::check_audio_streams(&film)?;
+    if film.sign_language.is_some() && !new_audio {
+        bail!(
+            "sign language video goes into the sound track, so a VF with one needs its own sound: \
+             add the film's sound to this project"
+        );
+    }
+    let sign_warnings = crate::audio::check_sign_language(&film, len)?;
     let sound = if new_audio {
         Some(write_sound(
             &film,
@@ -122,7 +129,11 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         None
     };
     let (warnings, concealed_audio_seconds) = match &sound {
-        Some((_, stats)) => crate::audio::sound_warnings(&film, stats)?,
+        Some((_, stats)) => {
+            let (mut w, concealed) = crate::audio::sound_warnings(&film, stats)?;
+            w.extend(sign_warnings);
+            (w, concealed)
+        }
         None => (Vec::new(), 0.0),
     };
     let sound = sound.map(|(reels, _)| reels);
@@ -196,6 +207,12 @@ pub(crate) fn make_vf(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp
         metadata: ov_cpl.metadata.clone().map(|mut meta| {
             meta.id = Uuid::new_v4();
             meta.version_number = md.version_number.max(meta.version_number);
+            if sound.is_some() {
+                let mca = crate::audio::mca_for(&film);
+                meta.main_sound_configuration = mca.soundfield.cpl_configuration(&mca.channels);
+                meta.main_sound_sample_rate = film.audio.sample_rate;
+                meta.sign_language = film.sign_language.as_ref().map(|s| s.language.clone());
+            }
             if let Some(l) = &language {
                 meta.subtitle_languages = vec![l.clone()];
             }

@@ -266,6 +266,14 @@ fn composition_metadata(n: Node) -> Option<CompositionMetadata> {
         subtitle_languages: text(n, "MainSubtitleLanguageList")
             .map(|t| t.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default(),
+        sign_language: children(n, "ExtensionMetadataList")
+            .flat_map(|l| children(l, "ExtensionMetadata"))
+            .filter(|e| e.attribute("scope") == Some(crate::cpl::SIGN_LANGUAGE_SCOPE))
+            .filter_map(|e| child(e, "PropertyList"))
+            .flat_map(|l| children(l, "Property"))
+            .find(|p| text(*p, "Name").map(str::trim) == Some("Language Tag"))
+            .and_then(|p| text(p, "Value"))
+            .map(|t| t.trim().to_string()),
     })
 }
 

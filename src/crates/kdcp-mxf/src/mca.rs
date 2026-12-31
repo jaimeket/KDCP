@@ -2,7 +2,7 @@
 
 use crate::ul::Ul;
 
-/// A DCP audio channel label (MCA tag symbol `ch<symbol>`).
+/// A DCP audio channel label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum McaChannel {
     L,
@@ -17,6 +17,8 @@ pub enum McaChannel {
     Rrs,
     Hi,
     Vin,
+    /// Sign language video data, not sound (ISDCF Document 13).
+    Slvs,
 }
 
 impl McaChannel {
@@ -35,6 +37,7 @@ impl McaChannel {
             McaChannel::Rrs => ("Rrs", "Right Rear Surround", 0x0a),
             McaChannel::Hi => ("HI", "Hearing Impaired", 0x0e),
             McaChannel::Vin => ("VIN", "Visually Impaired-Narrative", 0x0f),
+            McaChannel::Slvs => ("SLVS", "Sign Language Video Stream", 0),
         }
     }
 
@@ -46,7 +49,21 @@ impl McaChannel {
         self.traits().1
     }
 
+    /// The MCA tag symbol: `ch<symbol>`, but plain `SLVS` for sign language video.
+    pub fn tag_symbol(self) -> String {
+        match self {
+            McaChannel::Slvs => self.symbol().into(),
+            _ => format!("ch{}", self.symbol()),
+        }
+    }
+
     pub fn dictionary_id(self) -> Ul {
+        if self == McaChannel::Slvs {
+            return [
+                0x06, 0x0e, 0x2b, 0x34, 0x04, 0x01, 0x01, 0x0d, 0x0d, 0x0f, 0x03, 0x02, 0x01, 0x01,
+                0, 0,
+            ];
+        }
         let mut ul = [
             0x06, 0x0e, 0x2b, 0x34, 0x04, 0x01, 0x01, 0x0d, 0x03, 0x02, 0x01, 0, 0, 0, 0, 0,
         ];
@@ -232,8 +249,11 @@ impl From<Mca> for McaLabels {
                 .enumerate()
                 .filter_map(|(i, c)| c.map(|c| (i as u32 + 1, c)))
                 .map(|(n, c)| {
-                    let symbol = format!("ch{}", c.symbol());
-                    (n, label(c.dictionary_id(), symbol, c.name()), Some(0))
+                    (
+                        n,
+                        label(c.dictionary_id(), c.tag_symbol(), c.name()),
+                        Some(0),
+                    )
                 })
                 .collect(),
         }

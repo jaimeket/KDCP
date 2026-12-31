@@ -20,7 +20,7 @@ use crate::{
 /// Where chroma sits when converting to RGB. FFmpeg's swscale (what DCPs were made with until
 /// now) assumes it sits between luma pairs; MPEG-2, H.264 and HEVC specify the left sample.
 /// `Centre` keeps output continuous with those DCPs. `KDCP_CHROMA=left` picks the spec's.
-fn chroma_siting() -> ChromaSiting {
+pub(crate) fn chroma_siting() -> ChromaSiting {
     match std::env::var("KDCP_CHROMA").as_deref() {
         Ok("left") => ChromaSiting::Left,
         _ => ChromaSiting::Centre,
@@ -297,24 +297,28 @@ impl KetkinoSource {
     }
 
     fn rgb16(&self, f: &ketkino_core::VideoFrame, opts: &ConvertOptions) -> Result<Rgb16Image> {
-        let rgb = self.to_rgb(f, opts)?;
-        let planes = rgb
-            .cpu_planes()
-            .ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
-        let (w, h) = (rgb.width as usize, rgb.height as usize);
-        let plane = &planes.0[0];
-        let mut data = Vec::with_capacity(w * h * 3);
-        for y in 0..h {
-            let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
-            data.extend(
-                row.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| u16::from_le_bytes(*b)),
-            );
-        }
-        Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))
+        rgb48_image(&self.to_rgb(f, opts)?)
     }
+}
+
+/// Copies an `Rgb48` frame in memory into an image.
+pub(crate) fn rgb48_image(rgb: &ketkino_core::VideoFrame) -> Result<Rgb16Image> {
+    let planes = rgb
+        .cpu_planes()
+        .ok_or_else(|| Error::Decode("converted frame isn't in memory".into()))?;
+    let (w, h) = (rgb.width as usize, rgb.height as usize);
+    let plane = &planes.0[0];
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        let row = &plane.data[y * plane.stride..y * plane.stride + w * 6];
+        data.extend(
+            row.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b)),
+        );
+    }
+    Rgb16Image::from_vec(rgb.width, rgb.height, data).map_err(|e| Error::Decode(e.to_string()))
 }
 
 impl MediaSource for KetkinoSource {

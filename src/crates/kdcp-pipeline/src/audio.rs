@@ -9,8 +9,9 @@ use std::path::Path;
 use anyhow::{Context, anyhow};
 use kdcp_audio::{ChannelMap, Resampler, db_to_gain, pack_24le};
 use kdcp_core::Uuid;
+use kdcp_media::sign_language::{self, SignLanguageVideo};
 use kdcp_media::{MediaSource, StreamSelection};
-use kdcp_mxf::mca::{Mca, Soundfield};
+use kdcp_mxf::mca::{Mca, McaChannel, Soundfield};
 use kdcp_mxf::{ContentKey, Essence, SoundInfo, TrackFileWriter, WriterOptions};
 use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film};
@@ -42,7 +43,131 @@ pub(crate) fn mca_for(film: &Film) -> Mca {
     } else {
         Soundfield::FiveOne
     };
-    Mca::standard(field, film.audio.channels as usize, &film.audio.language)
+    let mut mca = Mca::standard(field, film.audio.channels as usize, &film.audio.language);
+    if film.sign_language.is_some()
+        && let Some(c) = mca.channels.get_mut(sign_language::CHANNEL)
+    {
+        *c = Some(McaChannel::Slvs);
+    }
+    mca
+}
+
+/// The shape of an RFC 5646 tag (not whether its parts are registered).
+fn is_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let word = |p: &str| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric());
+    parts
+        .next()
+        .is_some_and(|p| word(p) && p.len() >= 2 && p.bytes().all(|b| b.is_ascii_alphabetic()))
+        && parts.all(word)
+}
+
+/// Fails when the film's sign language video can't go into this DCP: the settings (ISDCF
+/// Document 13) and the whole file are checked, so a make stops here and not halfway. Returns
+/// warnings.
+pub(crate) fn check_sign_language(film: &Film, frames: u64) -> anyhow::Result<Vec<String>> {
+    let Some(sign) = &film.sign_language else {
+        return Ok(Vec::new());
+    };
+    let need = |ok: bool, what: &str| {
+        if ok {
+            Ok(())
+        } else {
+            Err(anyhow!("sign language video needs {what}"))
+        }
+    };
+    need(
+        film.dcp.standard == kdcp_dcp::Standard::Smpte && film.dcp.compat.wild_audio,
+        "a SMPTE DCP with MCA labels (dcp.standard=smpte, dcp.compat.wild_audio=true)",
+    )?;
+    need(
+        film.audio.channels == sign_language::TRACK_CHANNELS,
+        "16 sound channels (audio.channels=16); it uses channel 15",
+    )?;
+    need(
+        film.audio.sample_rate == sign_language::SAMPLE_RATE,
+        "48 kHz sound (audio.sample_rate=48000)",
+    )?;
+    need(
+        is_language_tag(&sign.language),
+        &format!(
+            "an RFC 5646 language tag such as ase (American) or bfi (British), not \"{}\"",
+            sign.language
+        ),
+    )?;
+    for c in film.content.iter().filter(|c| c.audio.use_audio) {
+        let m = &c.audio.mapping;
+        if m.outputs() > sign_language::CHANNEL
+            && (0..m.inputs()).any(|i| m.get(i, sign_language::CHANNEL) != 0.0)
+        {
+            return Err(anyhow!(
+                "{}: its sound is mapped to channel 15, which holds the sign language video. \
+                 Take channel 15 out of its mapping",
+                c.path.display()
+            ));
+        }
+    }
+    let video = SignLanguageVideo::open(&sign.path)?;
+    let dcp = frames as f64 / film.frame_rate().fps() as f64;
+    let seconds = video.seconds();
+    let name = sign.path.display();
+    Ok(if seconds > dcp + 0.5 {
+        vec![format!(
+            "{name}: the sign language video lasts {seconds:.1} s and the DCP {dcp:.1} s; its end \
+             is cut off"
+        )]
+    } else if seconds < dcp - 0.5 {
+        vec![format!(
+            "{name}: the sign language video lasts {seconds:.1} s and the DCP {dcp:.1} s; the rest \
+             has none"
+        )]
+    } else {
+        Vec::new()
+    })
+}
+
+/// Puts the sign language blocks into channel 15, sample by sample.
+struct SignChannel {
+    video: SignLanguageVideo,
+    block: Vec<u8>,
+    used: usize,
+    /// Bytes left in the channel to the end of the DCP.
+    left: usize,
+    ended: bool,
+}
+
+impl SignChannel {
+    /// Overwrites channel 15 of `pcm` (interleaved 24-bit samples).
+    fn fill(&mut self, pcm: &mut [u8], channels: usize) -> anyhow::Result<()> {
+        for sample in pcm.chunks_exact_mut(channels * 3) {
+            if self.used == self.block.len() && !self.ended {
+                self.used = 0;
+                // A block that the DCP's end cuts can still be decoded when the cut only takes
+                // its padding; one that loses data is of no use to a decoder.
+                self.block = match self.video.next_block()? {
+                    Some(b) if data_len(&b) <= self.left => b,
+                    _ => {
+                        self.ended = true;
+                        Vec::new()
+                    }
+                };
+            }
+            let at = sign_language::CHANNEL * 3;
+            let bytes = self
+                .block
+                .get(self.used..self.used + 3)
+                .unwrap_or(&[0, 0, 0]);
+            sample[at..at + 3].copy_from_slice(bytes);
+            self.used = (self.used + 3).min(self.block.len());
+            self.left = self.left.saturating_sub(3);
+        }
+        Ok(())
+    }
+}
+
+/// Length of a block without its padding.
+fn data_len(block: &[u8]) -> usize {
+    block.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)
 }
 
 /// Fails when content whose audio is used has a stream we can't decode (found at examine), so a
@@ -126,6 +251,16 @@ pub(crate) fn write_sound(
         .ok_or_else(|| anyhow!("{rate} Hz doesn't divide into {} fps frames", fps.fps()))?
         as usize;
     let channels = film.audio.channels as usize;
+    let mut sign = match &film.sign_language {
+        Some(s) => Some(SignChannel {
+            video: SignLanguageVideo::open(&s.path)?,
+            block: Vec::new(),
+            used: 0,
+            left: playlist.length as usize * spf * 3,
+            ended: false,
+        }),
+        None => None,
+    };
     let mca = mca_for(film);
     // Interop has no MCA labels (they are a Bv2.1 / SMPTE feature).
     let interop = film.dcp.standard == kdcp_dcp::Standard::Interop;
@@ -176,7 +311,11 @@ pub(crate) fn write_sound(
                     stats.push(s.stats());
                 }
             }
-            w.write_frame(&pack_24le(&block))?;
+            let mut pcm = pack_24le(&block);
+            if let Some(s) = &mut sign {
+                s.fill(&mut pcm, channels)?;
+            }
+            w.write_frame(&pcm)?;
             if f % 24 == 0 || f + 1 == playlist.length {
                 progress(Progress {
                     stage: Stage::Audio,

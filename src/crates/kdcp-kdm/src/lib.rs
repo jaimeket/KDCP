@@ -35,6 +35,12 @@ const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const KEY_TYPE_SCOPE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#kdm-key-type";
 const MESSAGE_TYPE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#kdm-key-type";
 const FORENSIC_PICTURE: &str = "http://www.smpte-ra.org/430-1/2006/KDM#mrkflg-picture-disable";
+/// DCI "selective audio FM mark flag": channels above 12 carry data (motion, sync, sign language
+/// video), which a mark would corrupt; sound channels are still marked.
+const FORENSIC_AUDIO_ABOVE: &str =
+    "http://www.dcimovies.com/430-1/2006/KDM#mrkflg-audio-disable-above-channel-";
+const LAST_SOUND_CHANNEL: u8 = 12;
+const SIGN_LANGUAGE_CHANNEL: u8 = 15;
 const FORENSIC_AUDIO: &str = "http://www.smpte-ra.org/430-1/2006/KDM#mrkflg-audio-disable";
 const STRUCTURE_ID: [u8; 16] = [
     0xf1, 0xdc, 0x12, 0x44, 0x60, 0x16, 0x9a, 0x0e, 0x85, 0xbc, 0x30, 0x06, 0x42, 0xf8, 0x66, 0xab,
@@ -139,6 +145,9 @@ pub struct KdmRequest<'a> {
     pub content_authenticator: Option<String>,
     pub disable_forensic_picture: bool,
     pub disable_forensic_audio: bool,
+    /// Keep forensic marks out of the data channels (13 to 16). Needed when channel 15 holds
+    /// sign language video.
+    pub protect_data_channels: bool,
     pub formulation: Formulation,
     /// Base64 thumbprints of the screen's other trusted devices (used by
     /// [`Formulation::MultipleModifiedTransitional1`]).
@@ -215,6 +224,11 @@ pub fn build(req: &KdmRequest, signer: &Signer) -> Result<String> {
     if req.disable_forensic_audio && flags_ok {
         forensic.push_str(&format!(
             "          <ForensicMarkFlag>{FORENSIC_AUDIO}</ForensicMarkFlag>\n"
+        ));
+    }
+    if req.protect_data_channels && flags_ok {
+        forensic.push_str(&format!(
+            "          <ForensicMarkFlag>{FORENSIC_AUDIO_ABOVE}{LAST_SOUND_CHANNEL:02}</ForensicMarkFlag>\n"
         ));
     }
     let forensic = if forensic.is_empty() {
@@ -295,6 +309,9 @@ pub struct Kdm {
     pub key_ids: Vec<(String, Uuid)>,
     pub forensic_picture_disabled: bool,
     pub forensic_audio_disabled: bool,
+    /// Audio is not marked above a channel at or below 14: sign language video in channel 15
+    /// survives.
+    pub protects_data_channels: bool,
     /// The KDM signer's leaf certificate (from the signature's KeyInfo).
     pub signer: Certificate,
     cipher_values: Vec<Vec<u8>>,
@@ -393,6 +410,11 @@ impl Kdm {
             key_ids,
             forensic_picture_disabled: flags.iter().any(|f| f == FORENSIC_PICTURE),
             forensic_audio_disabled: flags.iter().any(|f| f == FORENSIC_AUDIO),
+            protects_data_channels: flags.iter().any(|f| {
+                f.strip_prefix(FORENSIC_AUDIO_ABOVE)
+                    .and_then(|n| n.parse::<u8>().ok())
+                    .is_some_and(|n| n < SIGN_LANGUAGE_CHANNEL)
+            }),
             signer: chain.leaf().clone(),
             cipher_values,
         })
@@ -457,10 +479,12 @@ impl Kdm {
 
 /// A delegated KDM (DKDM): the same format as a KDM, addressed to our own decryption
 /// certificate and valid for years, from which real KDMs are made later ([`rekey`]).
+/// `protect_data_channels` is kept in it as a reminder for those KDMs.
 pub fn build_dkdm(
     cpl_id: Uuid,
     content_title: &str,
     keys: &[KdmKey],
+    protect_data_channels: bool,
     own_decryption: &Certificate,
     signer: &Signer,
     now: Timestamp,
@@ -478,6 +502,7 @@ pub fn build_dkdm(
             content_authenticator: None,
             disable_forensic_picture: false,
             disable_forensic_audio: false,
+            protect_data_channels,
             formulation: Formulation::ModifiedTransitional1,
             trusted_devices: &[],
         },
@@ -515,6 +540,7 @@ pub fn rekey(
             content_authenticator: req.content_authenticator.clone(),
             disable_forensic_picture: req.disable_forensic_picture,
             disable_forensic_audio: req.disable_forensic_audio,
+            protect_data_channels: req.protect_data_channels,
             formulation: req.formulation,
             trusted_devices: req.trusted_devices,
         },
@@ -564,6 +590,7 @@ mod tests {
                 content_authenticator: None,
                 disable_forensic_picture: true,
                 disable_forensic_audio: false,
+                protect_data_channels: true,
                 formulation: Formulation::default(),
                 trusted_devices: &[],
             },
@@ -584,6 +611,7 @@ mod tests {
         );
         assert_eq!(kdm.key_ids.len(), 2);
         assert!(kdm.forensic_picture_disabled && !kdm.forensic_audio_disabled);
+        assert!(kdm.protects_data_channels && xml.contains("disable-above-channel-12<"));
         assert_eq!(kdm.signer, *signer.chain.leaf());
         let got = kdm.decrypt(&player.key).unwrap();
         assert_eq!(got, ks);
@@ -648,6 +676,7 @@ mod tests {
             content_authenticator: None,
             disable_forensic_picture: true,
             disable_forensic_audio: true,
+            protect_data_channels: true,
             formulation: f,
             trusted_devices: devices,
         }
@@ -679,6 +708,7 @@ mod tests {
             assert_eq!(kdm.authorised_thumbprints, devices, "{f:?}");
             assert_eq!(kdm.forensic_picture_disabled, flags, "{f:?}");
             assert_eq!(kdm.forensic_audio_disabled, flags, "{f:?}");
+            assert_eq!(kdm.protects_data_channels, flags, "{f:?}");
             assert_eq!(kdm.decrypt(&player.key).unwrap(), ks);
         }
         // DCI Any accepts any recipient certificate.
@@ -704,7 +734,7 @@ mod tests {
         let (_, screen) = chains();
         let (cpl, ks) = (Uuid::new_v4(), keys());
         let now = Timestamp::from_utc(2026, 10, 5, 0, 0, 0);
-        let dkdm = build_dkdm(cpl, "Film", &ks, own.chain.leaf(), &signer, now).unwrap();
+        let dkdm = build_dkdm(cpl, "Film", &ks, false, own.chain.leaf(), &signer, now).unwrap();
         let mut req = request(
             &[],
             screen.chain.leaf(),

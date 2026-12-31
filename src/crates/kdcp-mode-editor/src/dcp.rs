@@ -317,6 +317,42 @@ fn audio(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
         text(ui, &mut film.audio.language, 70.0)
     })
     .on_hover_text("RFC 5646, e.g. en, fr, es-419 (also the MCA label language)");
+    section(ui, t, "Sign language video");
+    let mut remove = false;
+    match &mut film.sign_language {
+        None => {
+            if ui
+                .button("Add video…")
+                .on_hover_text(
+                    "A VP9 file of the interpreter, 480×640 at 24 fps and 1 Mbit/s at most, that \
+                     starts with the DCP. It goes into sound channel 15 (ISDCF Document 13), so \
+                     the DCP gets 16 channels at 48 kHz",
+                )
+                .clicked()
+                && let Some(f) = kdcp_ui::files::choose_files("Choose the sign language video")
+                    .into_iter()
+                    .next()
+            {
+                film.sign_language = Some(kdcp_project::SignLanguage::new(f));
+                (film.audio.channels, film.audio.sample_rate) = (16, 48_000);
+            }
+        }
+        Some(s) => {
+            row(ui, t, "File", |ui| {
+                let name = s.path.file_name().unwrap_or(s.path.as_os_str());
+                ui.label(name.to_string_lossy())
+                    .on_hover_text(s.path.display().to_string());
+                remove = ui.button("Remove").clicked();
+            });
+            row(ui, t, "Sign language", |ui| text(ui, &mut s.language, 70.0)).on_hover_text(
+                "RFC 5646, e.g. ase (American), bfi (British), fsl (French), ssp (Spanish), gsg \
+                 (German)",
+            );
+        }
+    }
+    if remove {
+        film.sign_language = None;
+    }
 }
 
 fn markers(ui: &mut egui::Ui, t: &Tokens, film: &mut Film, length: u64) {

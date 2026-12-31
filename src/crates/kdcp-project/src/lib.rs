@@ -67,6 +67,32 @@ pub struct Film {
     /// Make a version file (VF) of this original instead of encoding picture: the CPL refers
     /// to the OV's picture (and sound) assets, and only the new content is written.
     pub reference: Option<Reference>,
+    /// A video of a sign language interpreter, carried in sound channel 15.
+    pub sign_language: Option<SignLanguage>,
+}
+
+/// Sign language video (ISDCF Document 13).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignLanguage {
+    /// A VP9 file: 480×640, 24 fps, 1 Mbit/s at most, starting with the DCP.
+    pub path: PathBuf,
+    /// RFC 5646 tag of the sign language, e.g. `ase` (American), `bfi` (British) or
+    /// `fsl` (French).
+    #[serde(default = "default_sign_language")]
+    pub language: String,
+}
+
+fn default_sign_language() -> String {
+    "ase".into()
+}
+
+impl SignLanguage {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        SignLanguage {
+            path: path.into(),
+            language: default_sign_language(),
+        }
+    }
 }
 
 /// The original-version DCP a VF refers to.
@@ -91,6 +117,7 @@ impl Default for Film {
             content: Vec::new(),
             output: None,
             reference: None,
+            sign_language: None,
         }
     }
 }
@@ -976,6 +1003,7 @@ impl Film {
         Film {
             content: Vec::new(),
             output: None,
+            sign_language: None,
             ..self.clone()
         }
     }

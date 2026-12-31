@@ -3047,6 +3047,7 @@ dependencies = [
  "kdcp-image",
  "kdcp-j2k",
  "kdcp-kdm",
+ "kdcp-media",
  "kdcp-mxf",
  "kdcp-subs",
  "kdcp-testkit",

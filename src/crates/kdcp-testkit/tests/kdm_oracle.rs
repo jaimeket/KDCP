@@ -28,6 +28,7 @@ fn kdm() -> (String, kdcp_crypto::Signer, kdcp_crypto::Signer, Uuid) {
             content_authenticator: None,
             disable_forensic_picture: false,
             disable_forensic_audio: false,
+            protect_data_channels: true,
             formulation: kdcp_kdm::Formulation::default(),
             trusted_devices: &[],
         },

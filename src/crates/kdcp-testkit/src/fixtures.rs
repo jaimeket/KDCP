@@ -267,6 +267,7 @@ pub fn build_fixture(dir: &Path, f: &Fixture, signer: &Signer) -> anyhow::Result
             } else {
                 vec!["fr".into()]
             },
+            sign_language: None,
         }),
     };
     package(dir, f.standard, &mut cpl, &tracks, signer)?;

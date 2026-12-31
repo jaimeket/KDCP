@@ -58,7 +58,8 @@ impl Lab {
             .collect();
         let now = Timestamp::now();
         let leaf = self.own.chain.leaf();
-        let xml = kdcp_kdm::build_dkdm(b.cpl.id, "F", &keys, leaf, &self.signer, now).unwrap();
+        let xml =
+            kdcp_kdm::build_dkdm(b.cpl.id, "F", &keys, false, leaf, &self.signer, now).unwrap();
         let path = self.path("dkdm.xml");
         std::fs::write(&path, xml).unwrap();
         kdm::open_kdm(&path, &self.own, b.cpl.id, now).unwrap()

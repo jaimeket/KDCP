@@ -1472,6 +1472,7 @@ impl<'a> Edit<'a> {
                 cpl.id,
                 &cpl.content_title,
                 &keys,
+                crate::kdm::has_sign_language(cpl),
                 own,
                 signer,
                 now,

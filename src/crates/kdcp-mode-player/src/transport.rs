@@ -134,6 +134,9 @@ pub fn bar(p: &mut PlayerMode, ui: &mut egui::Ui, t: &Tokens, comp: &Composition
         if ui.checkbox(&mut p.subtitles, "Subtitles").changed() {
             pb.set_subtitles(p.subtitles);
         }
+        if comp.sign_language().is_some() {
+            ui.checkbox(&mut p.show_sign, "Sign language");
+        }
         let s = pb.stats();
         let colour = if s.dropped > 0 {
             t.warning

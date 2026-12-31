@@ -398,6 +398,17 @@ added sound_71.ts: sound
 - Competitive features: JPEG2000 copy modes, `kdcp merge`, subtitle fades and the `kdcp subs`
   converter, server compatibility switches, and trimmed track files.
 
+**Phase 13, in progress: parity with easyDCP Creator+ (December 2026)**
+- **Visual weighting:** `dcp.visual_weighting=cinema`, or a distance in picture heights. On a
+  grainy scan at 25–100 Mbit/s it gained 0.1–0.9 VMAF; clean footage and animation showed no
+  difference.
+- **Sign language video** (ISDCF Document 13): `kdcp set <project> sign_language=<file.webm>`, then
+  `sign_language.language=<tag>`, with `audio.channels=16`.
+  - The file is checked first: VP9, 480×640, 24 fps, 1 Mbit/s, a key frame every 2 seconds. An
+    error comes with an `ffmpeg` command that makes a suitable one.
+  - The Player shows the signer over the picture, trims keep it in sync, and its KDMs keep
+    forensic marks out of the channel.
+
 **Encoder speed, round 3 (December 2026)**
 - Our own Lanczos3 resize, and a faster colour conversion: **real makes +11% (2K) and +10%
   (4K)**.
@@ -531,7 +542,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Constant-quality rate control** | Yes (Standard/High/Maximum) | Yes | No (fills the bandwidth) |
 | **Higher than 250 Mbit/s** | Opt-in, up to 500 | Yes | Advanced setting |
 | **Lossless, 12-bit, 4:2:2** | No | Yes (Standalone Transcoder) | No |
-| **Visual weighting** | No (no measurable gain) | Yes | No |
+| **Visual weighting** | Yes, by viewing distance (off by default) | Yes | No |
 | **Fit in %, aspect locked, live readouts** | **Yes** | Scale settings | Fit to container / custom size |
 | **SMPTE / Interop** | Both | Both | Both |
 | **3D** | Yes | Yes | Yes |
@@ -547,11 +558,11 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Upmixer (stereo → 5.1)** | No (planned) | No | Yes |
 | **Atmos / IAB passthrough** | No | Yes (aux data) | Yes |
 | **Closed captions (CCAP)** | No | Yes | Yes |
-| **Sign language video (RDD 52)** | No | Yes | Not checked |
+| **Sign language video (ISDCF Doc 13)** | Yes, from a VP9 file (no VP9 encoder) | Yes | Not checked |
 | **Subtitles: SRT/ASS/XML in, burn-in, fades** | Yes | Yes | Yes |
 | **VF / OV** | Yes, also encrypted | Yes | Yes |
 | **Edit an existing DCP without the source** | **Yes:** trim, reels, encryption, re-encode, subtitles, metadata, merge | Yes (full editing) | Re-make with the DCP as content, combiner |
-| **IMF output** | No (out of scope) | Yes | No |
+| **IMF output** | No (planned) | No (a separate product, IMF Studio) | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
 | **Speed, 60 s of 2K real footage** | **50 s** (Standard, Oct 2026) | 60 s (Oct 2026) | 5.5× slower than KDCP at 150 Mbit/s (measured) |
 
@@ -567,7 +578,8 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 - Other platforms.
 - GPU and network rendering.
 - Atmos/IAB and CCAP tracks.
-- Lossless and 12-bit output, IMF, visual weighting and sign-language video (Phase 13).
+- Lossless, 12-bit 4:4:4/4:2:2 masters and IMF (Phase 13).
+- Sign language video needs a VP9 file made elsewhere.
 
 ---
 
@@ -576,11 +588,10 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 The plan is in [plan/plan.md](plan/plan.md) §8.
 
 **Phase 13: parity with easyDCP Creator+.**
-- **Visual weighting:** JPEG2000 CSF weights for a viewing distance, as an option.
 - **Lossless, 12-bit and 4:2:2 JPEG2000:** for masters and IMF, not for DCPs.
 - **IMF output** (SMPTE ST 2067, Application 2E), checked with Netflix Photon.
-- **Sign language video track** (RDD 52). It is VP9 in sound channel 15; how to encode the VP9
-  is still an open question.
+- **A VP9 encoder for sign language video:** still an open question. The track itself is built,
+  from a VP9 file.
 
 These close every "behind" row in the comparison table except Atmos/DTS:X aux
 data, CCAP and GPU encoding.

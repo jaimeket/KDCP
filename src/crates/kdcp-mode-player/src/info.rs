@@ -72,6 +72,9 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, comp: &Composition, info: &CplInfo) {
         if !m.subtitle_languages.is_empty() {
             line(ui, "Subtitles", m.subtitle_languages.join(", "));
         }
+        if let Some(l) = comp.sign_language() {
+            line(ui, "Sign language", l.to_string());
+        }
         line(ui, "Territory", m.release_territory.clone());
     }
     if let Some(markers) = comp.cpl.reels.first().and_then(|r| r.markers.as_ref()) {
