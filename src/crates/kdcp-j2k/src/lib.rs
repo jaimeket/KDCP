@@ -13,6 +13,7 @@ mod openjpeg;
 mod params;
 
 pub use kdcp_image::Xyz12Image;
+pub use native::master::{Chroma, Coding, MasterParams, PlanarImage, encode_master, imf_rsiz};
 pub use openjpeg::OpenJpeg;
 pub use params::{J2kParams, MAX_BITRATE_MBPS, MAX_HIGHER_BITRATE_MBPS, Profile, Quality};
 
@@ -26,6 +27,8 @@ pub enum Error {
         height: u32,
         profile: Profile,
     },
+    #[error("this picture can't be encoded: {0}")]
+    BadImage(String),
     #[error("not a JPEG2000 codestream: {0}")]
     BadCodestream(String),
 }

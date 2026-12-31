@@ -9,7 +9,7 @@ use std::ptr;
 
 use openjpeg_sys as opj;
 
-use crate::{Error, J2kDecoder, J2kEncoder, J2kParams, Result, Xyz12Image};
+use crate::{Chroma, Error, J2kDecoder, J2kEncoder, J2kParams, PlanarImage, Result, Xyz12Image};
 
 /// The OpenJPEG JPEG2000 codec. Stateless and cheap; share one across threads.
 #[derive(Clone, Copy, Debug, Default)]
@@ -178,7 +178,8 @@ unsafe extern "C" fn sink_seek(n: i64, user: *mut c_void) -> i32 {
 // ---------------------------------------------------------------------------------------------
 // Decoding
 
-unsafe fn decode(codestream: &[u8], reduce: u8) -> Result<Xyz12Image> {
+/// Decodes to OpenJPEG's own image: three components, each with data.
+unsafe fn decode_image(codestream: &[u8], reduce: u8) -> Result<ImageGuard> {
     let mut messages = Messages::default();
     let codec = CodecGuard(unsafe { opj::opj_create_decompress(opj::CODEC_FORMAT::OPJ_CODEC_J2K) });
     if codec.0.is_null() {
@@ -230,11 +231,20 @@ unsafe fn decode(codestream: &[u8], reduce: u8) -> Result<Xyz12Image> {
             )));
         }
         let comps = std::slice::from_raw_parts((*img.0).comps, 3);
+        if comps.iter().any(|c| c.data.is_null()) {
+            return Err(Error::BadCodestream("a component has no data".into()));
+        }
+    }
+    Ok(img)
+}
+
+unsafe fn decode(codestream: &[u8], reduce: u8) -> Result<Xyz12Image> {
+    let img = unsafe { decode_image(codestream, reduce)? };
+    // SAFETY: `decode_image` checked for three components with data, `w × h` samples each.
+    unsafe {
+        let comps = std::slice::from_raw_parts((*img.0).comps, 3);
         let (w, h) = (comps[0].w, comps[0].h);
-        if comps
-            .iter()
-            .any(|c| c.w != w || c.h != h || c.data.is_null())
-        {
+        if comps.iter().any(|c| c.w != w || c.h != h) {
             return Err(Error::BadCodestream("components differ in size".into()));
         }
         let n = w as usize * h as usize;
@@ -246,6 +256,46 @@ unsafe fn decode(codestream: &[u8], reduce: u8) -> Result<Xyz12Image> {
             }
         }
         Ok(out)
+    }
+}
+
+impl OpenJpeg {
+    /// Decodes a master: any bit depth up to 16, 4:4:4 or 4:2:2, samples as they are.
+    pub fn decode_planar(&self, codestream: &[u8]) -> Result<PlanarImage> {
+        // SAFETY: as for `decode`.
+        unsafe {
+            let img = decode_image(codestream, 0)?;
+            let comps = std::slice::from_raw_parts((*img.0).comps, 3);
+            let (w, h, depth) = (comps[0].w, comps[0].h, comps[0].prec);
+            let chroma = match (comps[1].dx, comps[1].dy) {
+                (1, 1) => Chroma::Full,
+                (2, 1) => Chroma::Half,
+                (x, y) => {
+                    return Err(Error::BadCodestream(format!(
+                        "sub-sampling {x}×{y} isn't supported"
+                    )));
+                }
+            };
+            let mut out = PlanarImage {
+                width: w,
+                height: h,
+                depth: depth as u8,
+                chroma,
+                planes: Default::default(),
+            };
+            let max = (1i32 << depth.min(16)) - 1;
+            for (c, comp) in comps.iter().enumerate() {
+                if comp.w != out.plane_width(c) || comp.h != h || comp.prec != depth || depth > 16 {
+                    return Err(Error::BadCodestream("components don't match".into()));
+                }
+                let n = comp.w as usize * comp.h as usize;
+                out.planes[c] = std::slice::from_raw_parts(comp.data, n)
+                    .iter()
+                    .map(|v| (*v).clamp(0, max) as u16)
+                    .collect();
+            }
+            Ok(out)
+        }
     }
 }
 

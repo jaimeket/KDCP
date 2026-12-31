@@ -16,7 +16,7 @@ fn guard_bits(profile: Profile) -> u32 {
         Profile::Cinema4K => 2,
     }
 }
-const CB_EXP: u32 = 5; // 32×32 code-blocks
+pub(super) const CB_EXP: u32 = 5; // 32×32 code-blocks
 
 /// Our own pure-Rust JPEG2000 Part 1 encoder (DCI cinema profiles).
 ///
@@ -135,17 +135,17 @@ impl NativeEncoder {
 }
 
 /// A coded block plus where it sits, for rate control and packet assembly.
-struct Block {
-    comp: usize,
-    res: usize,
-    band: usize,
+pub(super) struct Block {
+    pub comp: usize,
+    pub res: usize,
+    pub band: usize,
     /// Precinct index within the resolution.
-    precinct: usize,
+    pub precinct: usize,
     /// Position in its precinct-band grid (raster index) and that grid's size.
-    grid_index: usize,
-    coded: CodedBlock,
-    zero_bitplanes: i32,
-    weight: f64,
+    pub grid_index: usize,
+    pub coded: CodedBlock,
+    pub zero_bitplanes: i32,
+    pub weight: f64,
 }
 
 impl J2kEncoder for NativeEncoder {
@@ -302,19 +302,19 @@ fn encode_frame_estimated(
 /// produced while in cache instead of in a separate pass over the whole frame.
 pub(crate) struct Job<'a> {
     /// The component's transformed plane, from the block's top-left sample on.
-    src: &'a [f32],
-    stride: usize,
-    delta: f32,
+    pub(super) src: &'a [f32],
+    pub(super) stride: usize,
+    pub(super) delta: f32,
     pub w: usize,
     pub h: usize,
     pub orient: super::layout::Orient,
     pub weight: f64,
-    comp: usize,
-    res: usize,
-    band: usize,
-    precinct: usize,
-    grid_index: usize,
-    mb: i32,
+    pub(super) comp: usize,
+    pub(super) res: usize,
+    pub(super) band: usize,
+    pub(super) precinct: usize,
+    pub(super) grid_index: usize,
+    pub(super) mb: i32,
 }
 
 /// Codes more of a block that stopped early, down to a new early-stop λ (see the recoding
@@ -458,7 +458,7 @@ pub(crate) fn encode_frame_with(
                 let parts = assemble_tile_parts(
                     &blocks,
                     &choice,
-                    &res,
+                    &[&res, &res, &res],
                     &progressions(levels, params.profile),
                 );
                 stream = codestream(w as u32, h as u32, params.profile, levels, &res, &parts);
@@ -583,7 +583,7 @@ pub(crate) fn encode_frame_with(
 }
 
 /// Top-left of a band inside the Mallat-layout plane.
-fn band_origin(band: &Band, res: &[Resolution], levels: u32) -> (usize, usize) {
+pub(super) fn band_origin(band: &Band, res: &[Resolution], levels: u32) -> (usize, usize) {
     use super::layout::Orient::*;
     // Band at decomposition level n lives in the quadrant of the level-(n−1) LL image.
     let n = band.level;
@@ -605,7 +605,11 @@ fn band_origin(band: &Band, res: &[Resolution], levels: u32) -> (usize, usize) {
 }
 
 /// Precinct indices and their region within `band`, row-major by precinct.
-fn precinct_regions(res: &Resolution, band: &Band, r: u32) -> Vec<(usize, super::layout::Rect)> {
+pub(super) fn precinct_regions(
+    res: &Resolution,
+    band: &Band,
+    r: u32,
+) -> Vec<(usize, super::layout::Rect)> {
     let mut out = Vec::new();
     for py in 0..res.ph {
         for px in 0..res.pw {
@@ -618,13 +622,16 @@ fn precinct_regions(res: &Resolution, band: &Band, r: u32) -> Vec<(usize, super:
     out
 }
 
+/// The irreversible colour transform (G.2): R, G and B weights of Y, Cb and Cr.
+pub(super) const ICT: [(f32, f32, f32); 3] = [
+    (0.299, 0.587, 0.114),
+    (-0.168_75, -0.331_26, 0.5),
+    (0.5, -0.418_69, -0.081_31),
+];
+
 /// Component `c` (Y, Cb or Cr) of one row of the DC-shifted irreversible colour transform.
 fn ict_row(pixels: &[[u16; 3]], c: usize, out: &mut [f32]) {
-    let (kr, kg, kb) = match c {
-        0 => (0.299, 0.587, 0.114),
-        1 => (-0.168_75, -0.331_26, 0.5),
-        _ => (0.5, -0.418_69, -0.081_31),
-    };
+    let (kr, kg, kb) = ICT[c];
     for (o, px) in out.iter_mut().zip(pixels) {
         let r = px[0] as f32 - 2048.0;
         let g = px[1] as f32 - 2048.0;
@@ -634,7 +641,7 @@ fn ict_row(pixels: &[[u16; 3]], c: usize, out: &mut [f32]) {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct HullPoint {
+pub(super) struct HullPoint {
     passes: u32,
     rate: usize,
     /// Slope (distortion reduction per byte) from the previous hull point.
@@ -642,7 +649,7 @@ struct HullPoint {
 }
 
 /// Lower convex hull of a block's rate–distortion points.
-fn hull(b: &CodedBlock, weight: f64) -> Vec<HullPoint> {
+pub(super) fn hull(b: &CodedBlock, weight: f64) -> Vec<HullPoint> {
     let mut pts: Vec<(u32, usize, f64)> = vec![(0, 0, 0.0)];
     let mut d = 0.0;
     for (i, p) in b.passes.iter().enumerate() {
@@ -680,7 +687,11 @@ fn slope(a: (u32, usize, f64), b: (u32, usize, f64)) -> f64 {
 
 /// Truncation point for each block at the given per-component λ: the last hull point whose
 /// slope is still ≥ λ.
-fn choose(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) -> Vec<(u32, usize)> {
+pub(super) fn choose(
+    blocks: &[Block],
+    hulls: &[Vec<HullPoint>],
+    lambda: &[f64],
+) -> Vec<(u32, usize)> {
     blocks
         .iter()
         .zip(hulls)
@@ -704,14 +715,14 @@ fn selected_bytes(blocks: &[Block], hulls: &[Vec<HullPoint>], lambda: &[f64]) ->
 /// decreasing slope with running byte totals. Because a block's hull slopes decrease, the bytes
 /// selected at λ are the total over points with slope ≥ λ: a binary search per bisection step
 /// instead of walking every block.
-struct FlatHulls {
+pub(super) struct FlatHulls {
     slope: Vec<f64>,
     /// `total[i]`: bytes of the first `i` points.
     total: Vec<usize>,
 }
 
 impl FlatHulls {
-    fn new(hulls: &[Vec<HullPoint>]) -> Self {
+    pub(super) fn new(hulls: &[Vec<HullPoint>]) -> Self {
         Self::from_hulls(hulls.iter())
     }
 
@@ -740,13 +751,13 @@ impl FlatHulls {
         }
     }
 
-    fn bytes_at(&self, lambda: f64) -> usize {
+    pub(super) fn bytes_at(&self, lambda: f64) -> usize {
         self.total[self.slope.partition_point(|&s| s >= lambda)]
     }
 }
 
 /// Smallest λ (largest selection) whose estimated size fits `budget`, by bisection on log λ.
-fn bisect(size: impl Fn(f64) -> usize, budget: usize) -> f64 {
+pub(super) fn bisect(size: impl Fn(f64) -> usize, budget: usize) -> f64 {
     let (mut lo, mut hi) = (-40.0f64, 60.0f64); // log2 λ
     for _ in 0..60 {
         let mid = (lo + hi) / 2.0;
@@ -760,7 +771,7 @@ fn bisect(size: impl Fn(f64) -> usize, budget: usize) -> f64 {
 }
 
 /// Rough size of markers and empty packet headers, reserved before bisection.
-fn headers_overhead(res: &[Resolution]) -> usize {
+pub(super) fn headers_overhead(res: &[Resolution]) -> usize {
     let packets: u32 = res.iter().map(|r| r.pw * r.ph).sum::<u32>() * 3;
     256 + packets as usize * 2
 }
@@ -776,14 +787,13 @@ fn progressions(levels: u32, profile: Profile) -> Vec<std::ops::Range<usize>> {
 }
 
 /// One tile-part per (progression, component): the component's packets for those resolutions
-/// in CPRL order.
-fn assemble_tile_parts(
+/// in CPRL order. `res` is each component's geometry.
+pub(super) fn assemble_tile_parts(
     blocks: &[Block],
     choice: &[(u32, usize)],
-    res: &[Resolution],
+    res: &[&[Resolution]; 3],
     progressions: &[std::ops::Range<usize>],
 ) -> Vec<Vec<u8>> {
-    let levels = res.len() as u32 - 1;
     // Blocks of each (component, resolution, band, precinct), found once instead of scanning
     // every block for every packet.
     let mut index: std::collections::HashMap<(usize, usize, usize, usize), Vec<usize>> =
@@ -794,13 +804,15 @@ fn assemble_tile_parts(
             .or_default()
             .push(i);
     }
-    let order = cprl_order(res, levels);
+    // With subsampled components, a component's precincts are visited in the order of its own
+    // grid: every step scales by the same factor.
+    let orders = res.map(|r| cprl_order(r, r.len() as u32 - 1));
     let mut parts = Vec::new();
     for range in progressions {
         for c in 0..3 {
             let mut part = Vec::new();
-            for &(r, p) in order.iter().filter(|(r, _)| range.contains(r)) {
-                let resolution = &res[r];
+            for &(r, p) in orders[c].iter().filter(|(r, _)| range.contains(r)) {
+                let resolution = &res[c][r];
                 let mut bands = Vec::new();
                 for (b, band) in resolution.bands.iter().enumerate() {
                     let region = resolution.precinct_in_band(

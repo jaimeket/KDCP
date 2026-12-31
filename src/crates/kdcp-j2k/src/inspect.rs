@@ -15,6 +15,8 @@ pub struct CodestreamInfo {
     /// Bit depth of each component (12 for DCI).
     pub precision: Vec<u8>,
     pub signed: Vec<bool>,
+    /// Sub-sampling of each component, (across, down).
+    pub subsampling: Vec<(u8, u8)>,
     pub tiles_x: u32,
     pub tiles_y: u32,
     /// 0 LRCP, 1 RLCP, 2 RPCL, 3 PCRL, 4 CPRL.
@@ -86,10 +88,16 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
     let components = u16_at(s + 34)?;
     let mut precision = Vec::new();
     let mut signed = Vec::new();
+    let mut subsampling = Vec::new();
     for i in 0..components as usize {
         let ssiz = *cs.get(s + 36 + i * 3).ok_or_else(|| bad("truncated SIZ"))?;
         precision.push((ssiz & 0x7F) + 1);
         signed.push(ssiz & 0x80 != 0);
+        let step = |n: usize| cs.get(s + 36 + i * 3 + n).copied();
+        subsampling.push((
+            step(1).ok_or_else(|| bad("truncated SIZ"))?,
+            step(2).ok_or_else(|| bad("truncated SIZ"))?,
+        ));
     }
 
     // COD: Scod, then SGcod (progression, layers, MCT), then SPcod (levels, xcb, ycb, style, wavelet).
@@ -101,6 +109,7 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
         components,
         precision,
         signed,
+        subsampling,
         tiles_x: width.div_ceil(tile_w.max(1)),
         tiles_y: height.div_ceil(tile_h.max(1)),
         progression: byte(c + 1)?,

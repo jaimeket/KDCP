@@ -1,8 +1,10 @@
 //! Our own pure-Rust JPEG2000 Part 1 encoder (Phase 2.5). See GPUa.md.
 
 pub mod dwt;
+mod dwt53;
 pub(crate) mod encoder;
 pub mod layout;
+pub mod master;
 pub mod mq;
 pub mod quant;
 pub mod t1;
