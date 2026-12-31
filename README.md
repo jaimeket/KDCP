@@ -444,7 +444,7 @@ added sound_71.ts: sound
 - The picture is the same to within 0.005 dB, not byte for byte.
 - On by default when a short test finds the GPU faster. Preferences › Front end, or
   `KDCP_J2K_FRONTEND=cpu`, turns it off. Fades, burnt-in subtitles and IMFs use the CPU.
-- Makes, exports, the Player and the Editor's preview now stop themselves when the computer is
+- Makes, exports, examining, the Player and the Editor's preview now stop themselves when the computer is
   running out of memory. If one can't stop, KDCP closes; while the Editor is on screen, unsaved
   changes are first copied to a `Recovered` folder in the project.
 - **Fixed:** in some H.264 and HEVC files, a make that started part-way in could use the wrong

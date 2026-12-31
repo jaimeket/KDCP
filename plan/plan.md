@@ -2454,6 +2454,7 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
 - 2026-12-31 — **Memory guard in the Player, the Editor's previews and screener export** (§13). When it trips,
   playback stops, its decoders and frames are freed, and the reason is shown; play, or "Try again", starts anew.
   - Tested with simulated swap: Player and preview stop and start again; unsaved changes are copied.
-  - **Not covered:** examining files, `kdcp edit`'s picture encoding, verifying. The recovery copy is only made
+  - Examining files is guarded too: it stops between sound streams.
+  - **Not covered:** `kdcp edit`'s picture encoding, verifying. The recovery copy is only made
     while the Editor is on screen.
   - **Not checked:** a real runaway, and the messages on screen.

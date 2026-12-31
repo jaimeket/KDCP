@@ -5,11 +5,24 @@ use std::path::Path;
 use crate::j2k_source::{J2K_COLOUR, J2kSource};
 use anyhow::Context;
 use kdcp_core::Rational;
+use kdcp_core::memory::MemoryGuard;
 use kdcp_media::{IMAGE_EXTENSIONS, MediaBackend, MediaInfo, StreamSelection};
 use kdcp_project::{Content, ContentType, Examined, ExaminedAudio, ExaminedVideo};
 
 /// Probes a file, image-sequence folder or still image.
 pub fn examine(path: &Path) -> anyhow::Result<Examined> {
+    examine_guarded(path, &MemoryGuard::start())
+}
+
+fn examine_guarded(path: &Path, memory: &MemoryGuard) -> anyhow::Result<Examined> {
+    let result = examine_steps(path, memory);
+    match memory.tripped() {
+        Some(why) if result.is_err() => anyhow::bail!("{}: {why}", path.display()),
+        _ => result,
+    }
+}
+
+fn examine_steps(path: &Path, memory: &MemoryGuard) -> anyhow::Result<Examined> {
     if let Some(src) = J2kSource::open(path)? {
         let rate = src.rate.unwrap_or(Rational::integer(24));
         let frames = src.frames();
@@ -93,6 +106,9 @@ pub fn examine(path: &Path) -> anyhow::Result<Examined> {
     // Decode the first frame of every audio stream, so a codec or profile we can't decode is
     // found now, not as a failed (or silent) sound track at the end of a long make.
     for (n, a) in ex.audio.iter_mut().enumerate() {
+        if memory.tripped().is_some() {
+            anyhow::bail!("out of memory"); // `examine_guarded` says why
+        }
         let sel = StreamSelection {
             video: false,
             audio: Some(n),
@@ -204,7 +220,38 @@ fn from_info(info: &MediaInfo, kind: ContentType) -> Examined {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_count;
+    use super::*;
+
+    /// Runaway swap stops the examination with the reason; without it the same file is fine.
+    #[test]
+    fn stops_when_memory_runs_out() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        // 0.1 s of silence: 48 kHz, mono, 16 bits.
+        let data = vec![0u8; 9600];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(48000u32.to_le_bytes());
+        wav.extend(96000u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        std::fs::write(&path, wav).unwrap();
+
+        let calm = MemoryGuard::simulated(|| 0);
+        assert_eq!(examine_guarded(&path, &calm).unwrap().audio.len(), 1);
+
+        let reads = AtomicU64::new(0);
+        let runaway =
+            MemoryGuard::simulated(move || reads.fetch_add(1, Ordering::Relaxed) * (9 << 30));
+        while runaway.tripped().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let e = examine_guarded(&path, &runaway).unwrap_err().to_string();
+        assert!(e.contains("running out of memory"), "{e}");
+    }
 
     #[test]
     fn edit_list_pre_roll_is_not_counted() {
