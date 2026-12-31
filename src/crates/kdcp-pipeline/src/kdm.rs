@@ -143,6 +143,23 @@ pub fn dkdm_source(path: &Path, own: &Signer, now: Timestamp) -> anyhow::Result<
     })
 }
 
+/// The keys a KDM (or DKDM) for composition `cpl` gives `own`: it must be addressed to our
+/// certificate, be for this composition and be valid now.
+pub fn open_kdm(
+    path: &Path,
+    own: &Signer,
+    cpl: Uuid,
+    now: Timestamp,
+) -> anyhow::Result<Vec<KdmKey>> {
+    let xml = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
+    let open = || -> kdcp_kdm::Result<Vec<KdmKey>> {
+        let kdm = Kdm::parse(&xml)?;
+        kdm.validate(own.chain.leaf(), Some(cpl), now)?;
+        kdm.decrypt(&own.key)
+    };
+    open().with_context(|| format!("{}", path.display()))
+}
+
 /// One KDM recipient.
 #[derive(Clone, Debug)]
 pub struct Recipient {

@@ -54,7 +54,7 @@ pub enum DescriptorInfo {
         channels: u32,
         bits: u32,
         channel_assignment: Option<Ul>,
-        mca: Option<crate::mca::Mca>,
+        mca: Option<crate::mca::McaLabels>,
     },
 }
 
@@ -529,18 +529,23 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
             mca,
         } => {
             let block_align = channels * bits.div_ceil(8);
-            // MCA: one soundfield group set plus one set per labelled channel.
-            let group_id = id();
-            let group_link = id();
-            let labelled: Vec<(u32, crate::mca::McaChannel, Uuid)> = mca
+            // MCA: one set per soundfield group plus one per labelled channel. Each group is
+            // (instance id, link id).
+            let groups: Vec<(Uuid, Uuid)> = match mca {
+                Some(m) => m.soundfields.iter().map(|_| (id(), id())).collect(),
+                None => Vec::new(),
+            };
+            let labelled: Vec<Uuid> = mca
                 .iter()
-                .flat_map(|m| m.channels.iter().enumerate())
-                .filter_map(|(i, c)| c.map(|c| (i as u32 + 1, c, id())))
+                .flat_map(|m| m.channels.iter())
+                .map(|_| id())
                 .collect();
             let mut s = LocalSet::new(ul::WAVE_DESCRIPTOR, descriptor_id, &mut primer);
             if mca.is_some() {
-                let subs: Vec<Uuid> = std::iter::once(group_id)
-                    .chain(labelled.iter().map(|l| l.2))
+                let subs: Vec<Uuid> = groups
+                    .iter()
+                    .map(|g| g.0)
+                    .chain(labelled.iter().copied())
                     .collect();
                 s.prop(&mut primer, Prop::Dynamic(sub_descriptors_ul), &refs(&subs));
             }
@@ -562,47 +567,36 @@ pub fn build(info: &HeaderInfo, ids: &dyn IdGen) -> Vec<u8> {
 
             if let Some(m) = mca {
                 let d = Prop::Dynamic;
-                let language = m.language.as_bytes();
-                let mut s = LocalSet::new(ul::SOUNDFIELD_GROUP_LABEL, group_id, &mut primer);
-                s.prop(
-                    &mut primer,
-                    d(dynamic::MCA_LABEL_DICTIONARY_ID),
-                    &m.soundfield.dictionary_id(),
-                )
-                .prop(&mut primer, d(dynamic::MCA_LINK_ID), group_link.as_bytes())
-                .prop(
-                    &mut primer,
-                    d(dynamic::MCA_TAG_SYMBOL),
-                    &utf16(&format!("sg{}", m.soundfield.symbol())),
-                )
-                .prop(
-                    &mut primer,
-                    d(dynamic::MCA_TAG_NAME),
-                    &utf16(m.soundfield.name()),
-                )
-                .prop(&mut primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), language);
-                s.finish(&mut sets);
-                for (channel_id, ch, instance) in &labelled {
+                for (label, (instance, link)) in m.soundfields.iter().zip(&groups) {
+                    let mut s = LocalSet::new(ul::SOUNDFIELD_GROUP_LABEL, *instance, &mut primer);
+                    mca_label(&mut s, &mut primer, label, link);
+                    if let Some(l) = &label.language {
+                        s.prop(
+                            &mut primer,
+                            d(dynamic::RFC5646_SPOKEN_LANGUAGE),
+                            l.as_bytes(),
+                        );
+                    }
+                    s.finish(&mut sets);
+                }
+                for ((channel, label, group), instance) in m.channels.iter().zip(&labelled) {
                     let mut s = LocalSet::new(ul::AUDIO_CHANNEL_LABEL, *instance, &mut primer);
-                    s.prop(
-                        &mut primer,
-                        d(dynamic::MCA_LABEL_DICTIONARY_ID),
-                        &ch.dictionary_id(),
-                    )
-                    .prop(&mut primer, d(dynamic::MCA_LINK_ID), id().as_bytes())
-                    .prop(
-                        &mut primer,
-                        d(dynamic::MCA_TAG_SYMBOL),
-                        &utf16(&format!("ch{}", ch.symbol())),
-                    )
-                    .prop(&mut primer, d(dynamic::MCA_TAG_NAME), &utf16(ch.name()))
-                    .prop(&mut primer, d(dynamic::MCA_CHANNEL_ID), &u32v(*channel_id))
-                    .prop(&mut primer, d(dynamic::RFC5646_SPOKEN_LANGUAGE), language)
-                    .prop(
-                        &mut primer,
-                        d(dynamic::SOUNDFIELD_GROUP_LINK_ID),
-                        group_link.as_bytes(),
-                    );
+                    mca_label(&mut s, &mut primer, label, &id());
+                    s.prop(&mut primer, d(dynamic::MCA_CHANNEL_ID), &u32v(*channel));
+                    if let Some(l) = &label.language {
+                        s.prop(
+                            &mut primer,
+                            d(dynamic::RFC5646_SPOKEN_LANGUAGE),
+                            l.as_bytes(),
+                        );
+                    }
+                    if let Some((_, link)) = group.and_then(|g| groups.get(g)) {
+                        s.prop(
+                            &mut primer,
+                            d(dynamic::SOUNDFIELD_GROUP_LINK_ID),
+                            link.as_bytes(),
+                        );
+                    }
                     s.finish(&mut sets);
                 }
             }
@@ -766,4 +760,16 @@ fn product_version(v: &str) -> Vec<u8> {
     }
     out.extend_from_slice(&[0, 0, 0, 1]); // build 0, release "released"
     out
+}
+/// The properties every MCA label set starts with.
+fn mca_label(s: &mut LocalSet, primer: &mut Primer, label: &crate::mca::McaLabel, link: &Uuid) {
+    let d = Prop::Dynamic;
+    s.prop(
+        primer,
+        d(dynamic::MCA_LABEL_DICTIONARY_ID),
+        &label.dictionary_id,
+    )
+    .prop(primer, d(dynamic::MCA_LINK_ID), link.as_bytes())
+    .prop(primer, d(dynamic::MCA_TAG_SYMBOL), &utf16(&label.symbol))
+    .prop(primer, d(dynamic::MCA_TAG_NAME), &utf16(&label.name));
 }

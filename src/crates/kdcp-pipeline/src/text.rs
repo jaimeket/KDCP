@@ -167,9 +167,9 @@ fn interop_language(code: &str) -> String {
     name.to_string()
 }
 
-/// Writes one timed-text MXF per reel for the non-burned subtitles (empty reels get an empty
-/// subtitle list: Bv2.1 wants a subtitle asset in every reel once any reel has one). `None`
-/// when there are no such subtitles.
+/// Writes one timed-text MXF per reel for the non-burned subtitles. `None` when there are no
+/// such subtitles.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_tracks(
     film: &Film,
     texts: &[PlacedText],
@@ -184,25 +184,71 @@ pub(crate) fn write_tracks(
     let Some(first) = tracks.first() else {
         return Ok(None);
     };
-    let language = first.language.clone();
-    let size = first.size;
     let mut all: Vec<Subtitle> = tracks
         .iter()
         .flat_map(|t| t.subs.entries.iter().cloned())
         .collect();
     all.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let all = Subtitles {
-        language: Some(language.clone()),
+    let subs = Subtitles {
+        language: Some(first.language.clone()),
         entries: all,
     };
+    write_subtitles(&TrackSpec {
+        subs: &subs,
+        language: &first.language,
+        size: first.size,
+        reels,
+        fps,
+        dir,
+        key,
+        interop: film.dcp.standard == kdcp_dcp::Standard::Interop,
+        name,
+        annotation: &film.name,
+        issue_date,
+    })
+    .map(Some)
+}
+
+/// A subtitle track to write: `subs` on the DCP timeline, one file per reel.
+pub(crate) struct TrackSpec<'a> {
+    pub subs: &'a Subtitles,
+    pub language: &'a str,
+    pub size: u32,
+    pub reels: &'a [Range<u64>],
+    pub fps: FrameRate,
+    pub dir: &'a Path,
+    pub key: Option<ContentKey>,
+    pub interop: bool,
+    pub name: &'a str,
+    pub annotation: &'a str,
+    pub issue_date: Timestamp,
+}
+
+/// Writes one subtitle file per reel (empty reels get an empty subtitle list: Bv2.1 wants a
+/// subtitle asset in every reel once any reel has one).
+pub(crate) fn write_subtitles(spec: &TrackSpec) -> anyhow::Result<Vec<TextReel>> {
+    let TrackSpec {
+        subs: all,
+        language,
+        size,
+        reels,
+        fps,
+        dir,
+        key,
+        interop,
+        name,
+        annotation,
+        issue_date,
+    } = spec;
+    let (fps, size) = (*fps, *size);
+    let language = language.to_string();
     let f = fps.fps() as f64;
     let font_uuid = Uuid::new_v4();
-    let interop = film.dcp.standard == kdcp_dcp::Standard::Interop;
     let mut out = Vec::new();
     for (i, reel) in reels.iter().enumerate() {
         let (start, len) = (reel.start as f64 / f, (reel.end - reel.start) as f64 / f);
         let in_reel = all.shifted(-start, len);
-        if interop {
+        if *interop {
             // ClairMeta/DCP-o-matic layout: a folder named by the subtitle id holding the XML
             // and its font.
             let id = Uuid::new_v4();
@@ -239,8 +285,8 @@ pub(crate) fn write_tracks(
             &SmpteOptions {
                 id: doc_id,
                 content_title: name,
-                annotation: Some(&film.name),
-                issue_date,
+                annotation: Some(annotation),
+                issue_date: *issue_date,
                 reel_number: i as u32 + 1,
                 language: &language,
                 frame_rate: fps,
@@ -281,5 +327,5 @@ pub(crate) fn write_tracks(
             extra: Vec::new(),
         });
     }
-    Ok(Some(out))
+    Ok(out)
 }

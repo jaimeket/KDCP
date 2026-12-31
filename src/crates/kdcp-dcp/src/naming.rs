@@ -113,6 +113,47 @@ impl IsdcfName {
     }
 }
 
+/// Fields of an existing name to change; `None` leaves a field as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldChanges {
+    pub subtitle_language: Option<String>,
+    pub resolution: Option<String>,
+    /// `OV` or `VF`.
+    pub package: Option<String>,
+}
+
+/// `name` with some ISDCF fields changed. A name that doesn't follow the convention comes back
+/// as it is.
+pub fn update_fields(name: &str, changes: &FieldChanges) -> String {
+    let mut fields: Vec<String> = name.split('_').map(str::to_string).collect();
+    let find = |fields: &[String], wanted: &[&str]| {
+        fields
+            .iter()
+            .rposition(|f| wanted.iter().any(|w| f.eq_ignore_ascii_case(w)))
+    };
+    // The fields up to the language are fixed: Title_Content_Aspect_Language.
+    let is_isdcf = fields.len() >= 8
+        && find(&fields, &["2K", "4K"]).is_some()
+        && fields[3].contains('-')
+        && fields
+            .iter()
+            .any(|f| f.starts_with("SMPTE") || f.starts_with("IOP"));
+    if !is_isdcf {
+        return name.to_string();
+    }
+    if let (Some(r), Some(i)) = (&changes.resolution, find(&fields, &["2K", "4K"])) {
+        fields[i] = r.clone();
+    }
+    if let Some(l) = &changes.subtitle_language {
+        let audio = fields[3].split('-').next().unwrap_or("XX").to_string();
+        fields[3] = format!("{audio}-{l}");
+    }
+    if let (Some(p), Some(i)) = (&changes.package, find(&fields, &["OV", "VF"])) {
+        fields[i] = p.clone();
+    }
+    fields.join("_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +206,21 @@ mod tests {
             "A-VERY-LONG-FI_FTR-1-Temp-3D_F-178_EN-XX_INT_51-HI-VI_2K_KET_20261008_KET_SMPTE_OV"
         );
         assert_eq!(name.warnings().len(), 1);
+    }
+
+    #[test]
+    fn fields_of_an_existing_name_change() {
+        let name = "FILM_FTR-1-3D_F-178_EN-FR-CCAP_US-13_51_4K_KET_20261008_KET_SMPTE-3D_VF";
+        let c = FieldChanges {
+            subtitle_language: Some("ES".into()),
+            resolution: Some("2K".into()),
+            package: Some("OV".into()),
+        };
+        assert_eq!(
+            update_fields(name, &c),
+            "FILM_FTR-1-3D_F-178_EN-ES_US-13_51_2K_KET_20261008_KET_SMPTE-3D_OV"
+        );
+        assert_eq!(update_fields(name, &FieldChanges::default()), name);
+        assert_eq!(update_fields("Some 4K_film", &c), "Some 4K_film");
     }
 }

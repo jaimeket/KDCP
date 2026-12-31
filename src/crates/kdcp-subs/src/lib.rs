@@ -10,12 +10,15 @@ mod ass;
 mod dcsubtitle;
 pub mod render;
 mod smpte;
+mod splice;
 mod srt;
 
 use std::path::Path;
 
 pub use render::{Burner, DEFAULT_FONT};
 pub use smpte::{InteropOptions, SMPTE_SUBTITLE_NS, SmpteOptions, write_interop, write_smpte};
+
+pub use splice::{SpliceOptions, SplicePiece, Spliced, dcp_xml_resources, splice_dcp_xml};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

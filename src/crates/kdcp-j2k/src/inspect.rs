@@ -28,12 +28,15 @@ pub struct CodestreamInfo {
     pub codeblock_style: u8,
     /// True for the irreversible 9/7 wavelet.
     pub irreversible: bool,
+    /// QCD guard bits (Bv2.1: 1 for 2K, 2 for 4K).
+    pub guard_bits: u8,
     pub size_bytes: usize,
 }
 
 const SOC: u16 = 0xFF4F;
 const SIZ: u16 = 0xFF51;
 const COD: u16 = 0xFF52;
+const QCD: u16 = 0xFF5C;
 const SOT: u16 = 0xFF90;
 
 pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
@@ -54,6 +57,7 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
 
     let mut siz = None;
     let mut cod = None;
+    let mut qcd = None;
     let mut pos = 2;
     loop {
         let marker = u16_at(pos)?;
@@ -65,6 +69,7 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
         match marker {
             SIZ => siz = Some(body),
             COD => cod = Some(body),
+            QCD => qcd = Some(body),
             _ => {}
         }
         pos += 2 + len;
@@ -106,6 +111,7 @@ pub fn parse(cs: &[u8]) -> Result<CodestreamInfo> {
         codeblock_height: 1 << (byte(c + 7)? + 2),
         codeblock_style: byte(c + 8)?,
         irreversible: byte(c + 9)? == 0,
+        guard_bits: byte(qcd.ok_or_else(|| bad("no QCD marker"))?)? >> 5,
         size_bytes: cs.len(),
     })
 }

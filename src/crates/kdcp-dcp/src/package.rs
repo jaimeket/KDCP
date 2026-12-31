@@ -81,8 +81,10 @@ pub fn write_package(
             "application/mxf".to_string()
         } else if ext.as_deref() == Some("xml") {
             "text/xml;asdcpKind=Subtitle".to_string()
-        } else if ext.as_deref() == Some("ttf") {
+        } else if matches!(ext.as_deref(), Some("ttf" | "otf")) {
             "application/ttf".to_string()
+        } else if ext.as_deref() == Some("png") {
+            "image/png".to_string()
         } else {
             // asdcplib-style kind, as Interop readers expect.
             let kind = cpl.reels.iter().find_map(|r| {

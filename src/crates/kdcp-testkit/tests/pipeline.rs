@@ -156,10 +156,12 @@ fn edits_a_dcp_without_its_source() {
                 label: "G".into(),
             }]),
             markers: vec![("FFEC".into(), 50), ("LFEC".into(), 90)],
-            remove_markers: vec![],
-            copy: false,
+            ..Default::default()
         },
-        Some(&s),
+        &kdcp_pipeline::edit::EditContext {
+            signer: Some(&s),
+            ..Default::default()
+        },
     )
     .unwrap();
     let before = kdcp_dcp::reader::Dcp::open(&made.dir).unwrap();
@@ -273,6 +275,34 @@ fn encrypted_4k_multi_reel_dcp() {
     assert!(report.is_ok(), "{:#?}", report.findings);
     let keys = kdcp_project::keys::KeyStore::load(&project).unwrap();
     assert_eq!(keys.keys.len(), 2, "picture and sound keys saved");
+    oracles(&made.dir);
+}
+
+#[test]
+fn plain_4k_dcp() {
+    // Unencrypted, so the verifiers see the codestreams (guard bits, tile-parts, POC).
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut film) = film_with_clip(dir.path(), 1.0) else {
+        return;
+    };
+    film.dcp.resolution = Resolution::FourK;
+    film.dcp.bandwidth_mbps = 200;
+    let s = signer();
+    let made = make_dcp(
+        &film,
+        &MakeOptions {
+            output: Some(dir.path().join("out")),
+            signer: Some(&s),
+            ..MakeOptions::default()
+        },
+    )
+    .unwrap();
+    let report = made.report.as_ref().unwrap();
+    assert!(
+        !report.findings.iter().any(|f| f.code == "j2k-guard-bits"),
+        "{:#?}",
+        report.findings
+    );
     oracles(&made.dir);
 }
 

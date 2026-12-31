@@ -70,6 +70,16 @@ pub fn list_cpls(dcp: &Dcp) -> Vec<CplInfo> {
         .collect()
 }
 
+/// One reel's subtitle track.
+struct SubtitleAsset {
+    /// First composition frame of the reel.
+    start: u64,
+    path: std::path::PathBuf,
+    key_id: Option<Uuid>,
+    entry_point: u64,
+    len: u64,
+}
+
 pub struct Composition {
     pub cpl: Cpl,
     pub standard: Standard,
@@ -83,7 +93,7 @@ pub struct Composition {
     keys: RwLock<HashMap<Uuid, [u8; 16]>>,
     /// Subtitles in composition seconds, loaded lazily once keys are available.
     subtitles: Mutex<Option<Subtitles>>,
-    subtitle_assets: Vec<(u64, std::path::PathBuf, Option<Uuid>)>,
+    subtitle_assets: Vec<SubtitleAsset>,
     /// Subtitle files the user loaded on top of the DCP (times from the composition start).
     external: Mutex<Vec<Subtitles>>,
 }
@@ -143,7 +153,13 @@ impl Composition {
                 None => None,
             };
             if let Some(s) = &r.subtitle {
-                subtitle_assets.push((start, path_of(s.id)?, s.key_id));
+                subtitle_assets.push(SubtitleAsset {
+                    start,
+                    path: path_of(s.id)?,
+                    key_id: s.key_id,
+                    entry_point: s.entry_point,
+                    len: s.duration,
+                });
             }
             reels.push(Reel {
                 start,
@@ -269,7 +285,14 @@ impl Composition {
             return s.clone();
         }
         let mut all = Subtitles::default();
-        for (start, path, key_id) in &self.subtitle_assets {
+        for SubtitleAsset {
+            start,
+            path,
+            key_id,
+            entry_point,
+            len,
+        } in &self.subtitle_assets
+        {
             let Ok(key) = self.key(*key_id) else {
                 return Subtitles::default();
             };
@@ -291,9 +314,13 @@ impl Composition {
             let Ok(subs) = Subtitles::parse_dcp_xml(&xml) else {
                 continue;
             };
-            let offset = *start as f64 / self.fps as f64;
+            let seconds = |frames: u64| frames as f64 / self.fps as f64;
             all.language = all.language.or(subs.language.clone());
-            all.entries.extend(subs.shifted(offset, f64::MAX).entries);
+            all.entries.extend(
+                subs.shifted(-seconds(*entry_point), seconds(*len))
+                    .shifted(seconds(*start), f64::MAX)
+                    .entries,
+            );
         }
         for ext in self
             .external

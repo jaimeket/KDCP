@@ -10,6 +10,7 @@ use kdcp_core::Uuid;
 
 use crate::crypto;
 use crate::klv::{self, decode_utf16, read_ber};
+use crate::mca::{McaLabel, McaLabels};
 use crate::ul::{self, Ul, dynamic};
 use crate::{Error, Result};
 
@@ -72,6 +73,8 @@ pub struct TrackFile {
     essence_start: u64,
     index: Index,
     product: String,
+    channel_assignment: Option<Ul>,
+    mca: Option<McaLabels>,
     /// Timed text: resource id → generic stream BodySID; and the RIP (BodySID, offset) pairs.
     resource_streams: Vec<(Uuid, u32)>,
     rip: Vec<(u32, u64)>,
@@ -229,6 +232,9 @@ impl TrackFile {
             .get(&prop_ul(klv::props::CONTAINER_DURATION))
             .filter(|b| b.len() == 8)
             .map_or(0, |b| be_u64(b, 0));
+        let channel_assignment = desc_set
+            .get(&prop_ul(klv::props::CHANNEL_ASSIGNMENT))
+            .and_then(|b| b.try_into().ok());
         let key_id = find(&ul::CRYPTO_CONTEXT)
             .and_then(|c| c.get(&dynamic::CRYPTO_KEY_ID))
             .and_then(|b| Uuid::from_slice(b).ok());
@@ -248,6 +254,8 @@ impl TrackFile {
             essence_start,
             index,
             product,
+            channel_assignment,
+            mca: mca_labels(&sets),
             resource_streams,
             rip: rip_pairs,
         })
@@ -316,6 +324,16 @@ impl TrackFile {
     /// The writing application's product name (Identification set).
     pub fn product(&self) -> &str {
         &self.product
+    }
+
+    /// Sound: the channel configuration label, if stated.
+    pub fn channel_assignment(&self) -> Option<Ul> {
+        self.channel_assignment
+    }
+
+    /// Sound: the Bv2.1 multichannel audio labels, if any.
+    pub fn mca(&self) -> Option<&McaLabels> {
+        self.mca.as_ref()
     }
 
     /// True for an ST 429-10 stereoscopic file (each edit unit is a left/right pair).
@@ -450,6 +468,45 @@ fn parse_sets(meta: &[u8]) -> Result<Vec<Set>> {
         pos = end;
     }
     Ok(sets)
+}
+
+/// The MCA label sets of a sound file's header.
+fn mca_labels(sets: &[Set]) -> Option<McaLabels> {
+    let label = |s: &Set| {
+        let text = |u: &Ul| s.get(u).map(decode_utf16).unwrap_or_default();
+        Some(McaLabel {
+            dictionary_id: s.get(&dynamic::MCA_LABEL_DICTIONARY_ID)?.try_into().ok()?,
+            symbol: text(&dynamic::MCA_TAG_SYMBOL),
+            name: text(&dynamic::MCA_TAG_NAME),
+            language: s.get(&dynamic::RFC5646_SPOKEN_LANGUAGE).map(|b| {
+                String::from_utf8_lossy(b)
+                    .trim_end_matches('\0')
+                    .to_string()
+            }),
+        })
+    };
+    let groups: Vec<(&Set, McaLabel)> = sets
+        .iter()
+        .filter(|s| s.key == ul::SOUNDFIELD_GROUP_LABEL)
+        .filter_map(|s| Some((s, label(s)?)))
+        .collect();
+    let mut channels: Vec<(u32, McaLabel, Option<usize>)> = sets
+        .iter()
+        .filter(|s| s.key == ul::AUDIO_CHANNEL_LABEL)
+        .filter_map(|s| {
+            let group = s.get(&dynamic::SOUNDFIELD_GROUP_LINK_ID).and_then(|link| {
+                groups
+                    .iter()
+                    .position(|(g, _)| g.get(&dynamic::MCA_LINK_ID) == Some(link))
+            });
+            Some((s.u32(&dynamic::MCA_CHANNEL_ID)?, label(s)?, group))
+        })
+        .collect();
+    channels.sort_by_key(|c| c.0);
+    (!groups.is_empty() || !channels.is_empty()).then(|| McaLabels {
+        soundfields: groups.into_iter().map(|g| g.1).collect(),
+        channels,
+    })
 }
 
 /// Index segments use only static tags, so they're parsed by tag directly.

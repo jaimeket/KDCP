@@ -281,7 +281,7 @@ fn mca_sound_matches_asdcplib() {
         sample_rate: 48_000,
         channels: 6,
         channel_assignment: None,
-        mca: Some(Mca::standard(Soundfield::FiveOne, 6, "en")),
+        mca: Some(Mca::standard(Soundfield::FiveOne, 6, "en").into()),
     };
     let mut wr = TrackFileWriter::create(
         &ours,

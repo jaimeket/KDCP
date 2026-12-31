@@ -6,6 +6,7 @@
 //! passes on machines without them (plan §9, oracle tests).
 
 pub mod dcp;
+pub mod fixtures;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

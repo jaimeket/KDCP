@@ -145,7 +145,7 @@ pub(crate) fn write_sound(
                 sample_rate: rate,
                 channels: channels as u32,
                 channel_assignment: layout_51.then_some(kdcp_mxf::ul::CHANNELS_51),
-                mca: labelled.then(|| mca.clone()),
+                mca: labelled.then(|| mca.clone().into()),
             }),
             WriterOptions {
                 asset_id: id,

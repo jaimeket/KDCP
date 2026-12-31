@@ -92,7 +92,7 @@ pub fn build_test_dcp_as(
         sample_rate: 48_000,
         channels: 6,
         channel_assignment: None,
-        mca: (!interop).then_some(mca),
+        mca: (!interop).then_some(mca.into()),
     };
     let opts = WriterOptions {
         asset_id: snd_id,

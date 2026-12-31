@@ -81,7 +81,7 @@ pub struct SoundInfo {
     /// `mca` is set (MCA files always use Wild Track).
     pub channel_assignment: Option<Ul>,
     /// Bv2.1 MCA labels.
-    pub mca: Option<crate::mca::Mca>,
+    pub mca: Option<crate::mca::McaLabels>,
 }
 
 #[derive(Clone)]

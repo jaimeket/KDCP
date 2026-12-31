@@ -131,6 +131,9 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         h.update(CACHE_VERSION.as_bytes());
         h.update(job.encoder_name.as_bytes());
         h.update(format!("{:?}", job.params).as_bytes());
+        if job.params.profile == kdcp_j2k::Profile::Cinema4K {
+            h.update(b"2 guard bits"); // 4K frames cached before 2026-12-31 have 1
+        }
         h.update(format!("{container:?}").as_bytes());
         h.update(extra);
         h

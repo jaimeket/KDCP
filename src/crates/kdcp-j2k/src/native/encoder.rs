@@ -8,7 +8,13 @@ use super::t2::{BlockContribution, encode_packet};
 use crate::{Error, J2kEncoder, J2kParams, Profile, Result, Xyz12Image};
 
 const PRECISION: u32 = 12;
-const GUARD_BITS: u32 = 1;
+/// Guard bits (QCD): RDD 52 (Bv2.1) wants 1 in a 2K codestream and 2 in a 4K one.
+fn guard_bits(profile: Profile) -> u32 {
+    match profile {
+        Profile::Cinema2K => 1,
+        Profile::Cinema4K => 2,
+    }
+}
 const CB_EXP: u32 = 5; // 32×32 code-blocks
 
 /// Our own pure-Rust JPEG2000 Part 1 encoder (DCI cinema profiles).
@@ -372,7 +378,7 @@ pub(crate) fn encode_frame_with(
                 for (b, band) in resolution.bands.iter().enumerate() {
                     let step = Step::for_band(band.level, band.orient, PRECISION);
                     let delta = step.delta(PRECISION);
-                    let mb = step.max_bitplanes(GUARD_BITS) as i32;
+                    let mb = step.max_bitplanes(guard_bits(params.profile)) as i32;
                     let weight =
                         (delta * band_norm(band.level, band.orient) * ICT_NORMS[c]).powi(2);
                     let (ox, oy) = band_origin(band, &res, levels);
@@ -908,7 +914,7 @@ fn codestream(
     let nbands: usize = res.iter().map(|r| r.bands.len()).sum();
     put16(&mut s, 0xFF5C);
     put16(&mut s, 3 + 2 * nbands as u16);
-    s.push(((GUARD_BITS << 5) | 2) as u8);
+    s.push(((guard_bits(profile) << 5) | 2) as u8);
     for r in res {
         for b in &r.bands {
             put16(

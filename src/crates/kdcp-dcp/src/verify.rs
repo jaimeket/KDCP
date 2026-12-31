@@ -563,6 +563,21 @@ fn check_pictures(
                             format!("{} frame {f}: {v}", name(path)),
                         );
                     }
+                    let guard = if profile == Profile::Cinema4K { 2 } else { 1 };
+                    if dcp.standard == crate::Standard::Smpte
+                        && info.guard_bits != guard
+                        && !r.findings.iter().any(|x| x.code == "j2k-guard-bits")
+                    {
+                        r.push(
+                            Severity::Warning,
+                            "j2k-guard-bits",
+                            format!(
+                                "{} frame {f}: {} guard bit(s) (Bv2.1 wants {guard}); it plays, but verifiers report it",
+                                name(path),
+                                info.guard_bits
+                            ),
+                        );
+                    }
                     if options.allow_higher_bitrate && cs.len() > params.max_codestream_bytes() {
                         r.push(
                             Severity::Warning,

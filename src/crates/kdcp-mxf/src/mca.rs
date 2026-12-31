@@ -191,3 +191,51 @@ mod tests {
         );
     }
 }
+
+/// One MCA label as a track file states it, whatever its dictionary entry: labels KDCP has no
+/// name for (D-BOX, sign language, other makers' soundfields) survive a re-wrap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McaLabel {
+    pub dictionary_id: Ul,
+    /// Tag symbol with its prefix, e.g. `sg51`, `chL`.
+    pub symbol: String,
+    pub name: String,
+    /// RFC 5646 spoken language, when stated.
+    pub language: Option<String>,
+}
+
+/// Every MCA label of a sound track file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McaLabels {
+    pub soundfields: Vec<McaLabel>,
+    /// (1-based channel, label, index into `soundfields`).
+    pub channels: Vec<(u32, McaLabel, Option<usize>)>,
+}
+
+impl From<Mca> for McaLabels {
+    fn from(m: Mca) -> Self {
+        let label = |dictionary_id, symbol: String, name: &str| McaLabel {
+            dictionary_id,
+            symbol,
+            name: name.to_string(),
+            language: Some(m.language.clone()),
+        };
+        McaLabels {
+            soundfields: vec![label(
+                m.soundfield.dictionary_id(),
+                format!("sg{}", m.soundfield.symbol()),
+                m.soundfield.name(),
+            )],
+            channels: m
+                .channels
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.map(|c| (i as u32 + 1, c)))
+                .map(|(n, c)| {
+                    let symbol = format!("ch{}", c.symbol());
+                    (n, label(c.dictionary_id(), symbol, c.name()), Some(0))
+                })
+                .collect(),
+        }
+    }
+}

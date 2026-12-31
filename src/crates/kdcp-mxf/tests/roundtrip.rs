@@ -137,3 +137,42 @@ fn sound_round_trip_uses_constant_index() {
     );
     assert_eq!(tf.read_frame(3, None).unwrap(), blocks[3]);
 }
+
+#[test]
+fn sound_labels_read_back_and_survive_a_rewrap() {
+    use kdcp_mxf::mca::{Mca, McaLabel, McaLabels, Soundfield};
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, mca: Option<McaLabels>| {
+        let path = dir.path().join(name);
+        let info = SoundInfo {
+            edit_rate: FrameRate::FPS_24,
+            sample_rate: 48_000,
+            channels: 16,
+            channel_assignment: None,
+            mca,
+        };
+        let mut w =
+            TrackFileWriter::create(&path, Essence::Sound(info), WriterOptions::default()).unwrap();
+        w.write_frame(&vec![0; 2000 * 16 * 3]).unwrap();
+        w.finish().unwrap();
+        TrackFile::open(&path).unwrap()
+    };
+    let mut labels: McaLabels = Mca::standard(Soundfield::SevenOneDs, 16, "es").into();
+    // A label KDCP has no name for.
+    labels.channels.push((
+        15,
+        McaLabel {
+            dictionary_id: [7; 16],
+            symbol: "SLVS".into(),
+            name: "Sign Language Video Stream".into(),
+            language: None,
+        },
+        None,
+    ));
+    let first = write("a.mxf", Some(labels.clone()));
+    assert_eq!(first.mca(), Some(&labels));
+    assert_eq!(first.channel_assignment(), Some(ul::CHANNELS_WILD_TRACK));
+    let again = write("b.mxf", first.mca().cloned());
+    assert_eq!(again.mca(), Some(&labels));
+    assert_eq!(write("c.mxf", None).mca(), None);
+}

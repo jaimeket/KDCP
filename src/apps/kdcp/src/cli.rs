@@ -168,32 +168,12 @@ pub fn set(project: &Path, assignments: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `kdcp make <project> [--output DIR] [--threads N] [--force] [--no-verify]`
-pub fn make(
-    project: &Path,
-    output: Option<PathBuf>,
-    threads: Option<usize>,
-    force: bool,
-    verify: bool,
-) -> anyhow::Result<()> {
-    let film = Film::load(project)?;
-    let project_dir = if project.is_dir() {
-        project.to_path_buf()
-    } else {
-        project.parent().unwrap_or(Path::new(".")).to_path_buf()
-    };
-    let signer = if film.dcp.signed {
-        Some(kdcp_pipeline::certs::load_or_create_signer(
-            &kdcp_pipeline::certs::config_dir(),
-        )?)
-    } else {
-        None
-    };
-    // On a terminal: one line rewritten at most 10× a second. Otherwise (logs, CI): a plain
-    // line per stage and every 10%.
+/// Prints progress to stderr. On a terminal: one line rewritten at most 10× a second. Otherwise
+/// (logs, CI): a plain line per stage and every 10%.
+fn progress_printer() -> impl Fn(Progress) + Sync {
     let tty = std::io::stderr().is_terminal();
     let last = Mutex::new((Instant::now(), None::<Stage>, 0u64));
-    let progress = |p: Progress| {
+    move |p: Progress| {
         let mut l = last.lock().expect("progress lock");
         let decile = p.done * 10 / p.total.max(1);
         let new_stage = l.1 != Some(p.stage);
@@ -231,7 +211,32 @@ pub fn make(
         } else {
             eprintln!("{line}");
         }
+    }
+}
+
+/// `kdcp make <project> [--output DIR] [--threads N] [--force] [--no-verify]`
+pub fn make(
+    project: &Path,
+    output: Option<PathBuf>,
+    threads: Option<usize>,
+    force: bool,
+    verify: bool,
+) -> anyhow::Result<()> {
+    let film = Film::load(project)?;
+    let project_dir = if project.is_dir() {
+        project.to_path_buf()
+    } else {
+        project.parent().unwrap_or(Path::new(".")).to_path_buf()
     };
+    let signer = if film.dcp.signed {
+        Some(kdcp_pipeline::certs::load_or_create_signer(
+            &kdcp_pipeline::certs::config_dir(),
+        )?)
+    } else {
+        None
+    };
+    let tty = std::io::stderr().is_terminal();
+    let progress = progress_printer();
     let made = make_dcp(
         &film,
         &MakeOptions {
@@ -1013,22 +1018,160 @@ table{{border-collapse:collapse}}td,th{{padding:2px 12px 2px 0;text-align:left}}
     h
 }
 
+#[derive(clap::Args)]
 pub struct EditArgs {
     pub dcp: PathBuf,
+    /// Where to write the edited DCP (a new folder).
+    #[arg(long, short)]
     pub output: PathBuf,
+    /// Which composition (index) when the DCP has several.
+    #[arg(long, default_value_t = 0)]
     pub cpl: usize,
+
+    /// New title (ContentTitleText and AnnotationText).
+    #[arg(long, help_heading = "Metadata")]
     pub title: Option<String>,
+    /// New content kind (feature, trailer, test, …).
+    #[arg(long, help_heading = "Metadata")]
     pub kind: Option<String>,
+    /// Replace the ratings: AGENCY=LABEL (repeatable; `--rating none` clears them).
+    #[arg(long, help_heading = "Metadata")]
     pub rating: Vec<String>,
+    /// Set a marker: LABEL=POSITION in the source (repeatable).
+    #[arg(long, help_heading = "Metadata")]
     pub marker: Vec<String>,
+    /// Remove a marker by label (repeatable).
+    #[arg(long, help_heading = "Metadata")]
     pub remove_marker: Vec<String>,
+
+    /// A KDM or DKDM for this machine's certificate (`kdcp certs`), to read an encrypted DCP.
+    #[arg(long, help_heading = "Encryption")]
+    pub kdm: Option<PathBuf>,
+    /// Write a plain DCP.
+    #[arg(long, help_heading = "Encryption", conflicts_with_all = ["encrypt", "rekey"])]
+    pub decrypt: bool,
+    /// Encrypt a plain DCP with new keys, and write their DKDM next to the output.
+    #[arg(long, help_heading = "Encryption", conflicts_with = "rekey")]
+    pub encrypt: bool,
+    /// Give an encrypted DCP new keys, and write their DKDM next to the output.
+    #[arg(long, help_heading = "Encryption")]
+    pub rekey: bool,
+
+    /// Cut this much from the start (frames or timecode).
+    #[arg(long, help_heading = "Length and reels")]
+    pub trim_start: Option<String>,
+    /// Cut this much from the end (frames or timecode).
+    #[arg(long, help_heading = "Length and reels")]
+    pub trim_end: Option<String>,
+    /// Write new track files for trimmed reels instead of only a new CPL.
+    #[arg(long, help_heading = "Length and reels")]
+    pub rewrite: bool,
+    /// Start a new reel at this position (repeatable).
+    #[arg(long, help_heading = "Length and reels")]
+    pub split_at: Vec<String>,
+    /// Join source reels A to B, counted from 1: `--join 1-3` (repeatable).
+    #[arg(long, help_heading = "Length and reels")]
+    pub join: Vec<String>,
+    /// New reel lengths: `by-length=20m` (or `90s`, `2880` frames).
+    #[arg(long, help_heading = "Length and reels")]
+    pub reels: Option<String>,
+
+    /// Encode the picture again with this bit rate limit, in Mbit/s.
+    #[arg(long, help_heading = "Picture (encodes it again)")]
+    pub bandwidth: Option<u32>,
+    /// Encode the picture again: standard, high or maximum.
+    #[arg(long, help_heading = "Picture (encodes it again)")]
+    pub quality: Option<String>,
+    /// Encode the picture again at 2k or 4k.
+    #[arg(long, help_heading = "Picture (encodes it again)")]
+    pub resolution: Option<String>,
+
+    /// Add subtitles (SRT, ASS/SSA or DCP XML), timed from the start of the edited DCP.
+    #[arg(long, help_heading = "Subtitles", conflicts_with_all = ["replace_subs", "remove_subs"])]
+    pub add_subs: Option<PathBuf>,
+    /// The same, in place of the ones the DCP has.
+    #[arg(long, help_heading = "Subtitles", conflicts_with = "remove_subs")]
+    pub replace_subs: Option<PathBuf>,
+    /// Remove the subtitles (only if they are in LANG, when given).
+    #[arg(long, value_name = "LANG", num_args = 0..=1, help_heading = "Subtitles")]
+    pub remove_subs: Option<Option<String>>,
+    /// Language of the new subtitles, e.g. `es` (default: what the file says).
+    #[arg(long, help_heading = "Subtitles")]
+    pub lang: Option<String>,
+    /// Font size of the new subtitles in DCP points (792 = picture height).
+    #[arg(long, default_value_t = 42, help_heading = "Subtitles")]
+    pub subs_size: u32,
+
+    /// For a version file (VF): the folder of the DCP it refers to (repeatable).
+    #[arg(long, value_name = "DCP", help_heading = "Version files")]
+    pub ov: Vec<PathBuf>,
+    /// Bring the assets of the `--ov` DCPs in, making a DCP that stands alone.
+    #[arg(long, requires = "ov", help_heading = "Version files")]
+    pub flatten: bool,
+
+    /// Leave the CPL and PKL unsigned.
+    #[arg(long)]
     pub unsigned: bool,
+    /// Copy the track files instead of hard-linking them.
+    #[arg(long)]
     pub copy: bool,
+    /// Replace the DCP files in an existing output folder.
+    #[arg(long)]
+    pub force: bool,
+    /// Only say what would change.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
-/// `kdcp edit <dcp> -o <out> [--title …] [--kind …] [--rating A=L] [--marker L=N] …`
-pub fn edit(a: EditArgs) -> anyhow::Result<()> {
-    use anyhow::Context;
+/// A position or length: frames (`240`), a duration (`20m`, `90s`), or a timecode
+/// (`HH:MM:SS:FF`, `HH:MM:SS`).
+fn frames(s: &str, fps: u32) -> anyhow::Result<u64> {
+    let bad = || format!("{s:?}: use frames (240), a duration (20m, 90s) or HH:MM:SS:FF");
+    let t = s.trim();
+    let scaled = |n: &str, seconds: f64| -> anyhow::Result<u64> {
+        let v: f64 = n.parse().with_context(bad)?;
+        if !(v.is_finite() && v >= 0.0) {
+            bail!(bad());
+        }
+        Ok((v * seconds * fps as f64).round() as u64)
+    };
+    if let Some(n) = t.strip_suffix('m') {
+        return scaled(n, 60.0);
+    }
+    if let Some(n) = t.strip_suffix('s') {
+        return scaled(n, 1.0);
+    }
+    if !t.contains(':') {
+        return t.parse().with_context(bad);
+    }
+    let parts: Vec<u64> = t
+        .split(':')
+        .map(|p| p.parse().with_context(bad))
+        .collect::<anyhow::Result<_>>()?;
+    let (h, m, sec, f) = match parts[..] {
+        [h, m, s] => (h, m, s, 0),
+        [h, m, s, f] => (h, m, s, f),
+        _ => bail!(bad()),
+    };
+    if m > 59 || sec > 59 || f >= fps as u64 {
+        bail!(bad());
+    }
+    Ok((h * 3600 + m * 60 + sec) * fps as u64 + f)
+}
+
+fn edit_job(a: EditArgs) -> anyhow::Result<kdcp_pipeline::edit::EditJob> {
+    use kdcp_pipeline::edit::{EditJob, EditOptions, Encryption, PictureEdit, SubtitleEdit};
+    let dcp = kdcp_dcp::reader::Dcp::open(&a.dcp)?;
+    let fps = dcp
+        .cpls
+        .get(a.cpl)
+        .with_context(|| format!("the DCP has no composition #{}", a.cpl))?
+        .cpl
+        .reels
+        .iter()
+        .find_map(|r| r.picture.as_ref().map(|p| p.asset.edit_rate.0))
+        .unwrap_or(24);
+    let position = |s: &String| frames(s, fps);
     let content_kind = a
         .kind
         .as_deref()
@@ -1061,24 +1204,67 @@ pub fn edit(a: EditArgs) -> anyhow::Result<()> {
         .marker
         .iter()
         .map(|m| {
-            let (label, frame) = m
+            let (label, at) = m
                 .split_once('=')
-                .with_context(|| format!("marker {m:?}: use LABEL=FRAME"))?;
-            Ok((label.to_ascii_uppercase(), frame.parse::<u64>()?))
+                .with_context(|| format!("marker {m:?}: use LABEL=POSITION"))?;
+            Ok((label.to_ascii_uppercase(), frames(at, fps)?))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let signer = if a.unsigned {
-        None
-    } else {
-        Some(kdcp_pipeline::certs::load_or_create_signer(
-            &kdcp_pipeline::certs::config_dir(),
-        )?)
+    let join = a
+        .join
+        .iter()
+        .map(|j| {
+            j.split_once('-')
+                .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+                .with_context(|| format!("join {j:?}: use FIRST-LAST, e.g. 1-3"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let reel_frames = a
+        .reels
+        .as_deref()
+        .map(|r| {
+            let len = r
+                .strip_prefix("by-length=")
+                .with_context(|| format!("reels {r:?}: use by-length=20m"))?;
+            frames(len, fps)
+        })
+        .transpose()?;
+    let setting = |name: &str, v: Option<&str>| -> anyhow::Result<Option<serde_json::Value>> {
+        let Some(v) = v else { return Ok(None) };
+        let known: &[&str] = match name {
+            "quality" => &["standard", "high", "maximum"],
+            _ => &["2k", "4k"],
+        };
+        let v = v.to_ascii_lowercase();
+        if !known.contains(&v.as_str()) {
+            bail!("{name} {v:?}: use {}", known.join(", "));
+        }
+        Ok(Some(serde_json::Value::String(v)))
     };
-    let done = kdcp_pipeline::edit::edit_dcp(
-        &a.dcp,
-        a.cpl,
-        &a.output,
-        &kdcp_pipeline::edit::EditOptions {
+    let quality = setting("quality", a.quality.as_deref())?;
+    let resolution = setting("resolution", a.resolution.as_deref())?;
+    let picture = if a.bandwidth.is_some() || quality.is_some() || resolution.is_some() {
+        Some(PictureEdit {
+            bandwidth_mbps: a.bandwidth,
+            quality: quality.map(serde_json::from_value).transpose()?,
+            resolution: resolution.map(serde_json::from_value).transpose()?,
+        })
+    } else {
+        None
+    };
+    let replace = a.replace_subs.is_some();
+    let subtitles = match (a.add_subs.or(a.replace_subs), a.remove_subs) {
+        (Some(path), _) => SubtitleEdit::Set {
+            path,
+            language: a.lang,
+            replace,
+            size: a.subs_size,
+        },
+        (None, Some(language)) => SubtitleEdit::Remove { language },
+        (None, None) => SubtitleEdit::Keep,
+    };
+    Ok(EditJob {
+        options: EditOptions {
             title: a.title,
             content_kind,
             ratings,
@@ -1089,20 +1275,89 @@ pub fn edit(a: EditArgs) -> anyhow::Result<()> {
                 .map(|m| m.to_ascii_uppercase())
                 .collect(),
             copy: a.copy,
+            encryption: if a.decrypt {
+                Encryption::Decrypt
+            } else if a.encrypt {
+                Encryption::Encrypt
+            } else if a.rekey {
+                Encryption::Rekey
+            } else {
+                Encryption::Keep
+            },
+            trim_start: a.trim_start.as_ref().map_or(Ok(0), position)?,
+            trim_end: a.trim_end.as_ref().map_or(Ok(0), position)?,
+            rewrite: a.rewrite,
+            split_at: a
+                .split_at
+                .iter()
+                .map(position)
+                .collect::<anyhow::Result<_>>()?,
+            join,
+            reel_frames,
+            picture,
+            subtitles,
+            references: a.ov,
+            flatten: a.flatten,
         },
-        signer.as_ref(),
+        dcp: a.dcp,
+        cpl: a.cpl,
+        output: a.output,
+        kdm: a.kdm,
+        unsigned: a.unsigned,
+        overwrite: a.force,
+    })
+}
+
+/// `kdcp edit <dcp> -o <out> …`
+pub fn edit(a: EditArgs) -> anyhow::Result<()> {
+    let dry_run = a.dry_run;
+    let job = edit_job(a)?;
+    let config = kdcp_pipeline::certs::config_dir();
+    if dry_run {
+        for line in job.describe(&config)? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    let start = Instant::now();
+    let report = progress_printer();
+    let done = job.run(
+        &config,
+        None,
+        &kdcp_pipeline::CancelToken::new(),
+        Some(&report),
     )?;
-    println!("wrote {} (composition {})", done.dir.display(), done.cpl_id);
-    let report = kdcp_dcp::verify::verify(
-        &done.dir,
-        &kdcp_dcp::verify::Options {
-            check_hashes: false,
-            ..Default::default()
-        },
+    if std::io::stderr().is_terminal() {
+        eprint!("\r\x1b[2K");
+    }
+    println!(
+        "wrote {} (composition {}): {} frames in {} reel(s), {:.1} s",
+        done.dir.display(),
+        done.cpl_id,
+        done.frames,
+        done.reels,
+        start.elapsed().as_secs_f64()
     );
-    print_findings(&report);
-    if !report.is_ok() {
-        std::process::exit(1);
+    if done.encoded + done.cached > 0 {
+        println!(
+            "{} picture(s) encoded, {} from an interrupted run",
+            done.encoded, done.cached
+        );
+    }
+    if let Some(d) = &done.dkdm {
+        println!(
+            "wrote {} (DKDM: make KDMs from it with `kdcp kdm --dkdm`)",
+            d.display()
+        );
+    }
+    for n in &done.notes {
+        println!("note: {n}");
+    }
+    if let Some(report) = &done.report {
+        print_findings(report);
+        if !report.is_ok() {
+            std::process::exit(1);
+        }
     }
     Ok(())
 }
