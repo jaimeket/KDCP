@@ -248,7 +248,7 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
     let threads = job.threads.max(1);
     let workers = threads + gpu.map_or(0, |_| GpuStage::EXTRA_WORKERS);
     let abort = AtomicBool::new(false);
-    let memory = crate::memory::MemoryGuard::start();
+    let memory = kdcp_core::memory::MemoryGuard::start();
     let stop =
         || abort.load(Ordering::Relaxed) || job.cancel.is_cancelled() || memory.tripped().is_some();
 

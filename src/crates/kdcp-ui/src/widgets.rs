@@ -306,3 +306,12 @@ pub fn matrix(
         });
     changed
 }
+
+/// A message in the middle of `area`, over a picture, wrapped to fit.
+pub fn message_over(ui: &Ui, area: egui::Rect, msg: String, size: f32, colour: egui::Color32) {
+    let font = egui::FontId::proportional(size);
+    let width = (area.width() - 32.0).clamp(1.0, 640.0);
+    let galley = ui.painter().layout(msg, font, colour, width);
+    let at = area.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, colour);
+}

@@ -8,6 +8,7 @@ publish = false
 description = "Export a DCP to an MP4 (H.264) or ProRes QuickTime screener with Ketkino."
 
 [dependencies]
+kdcp-core.workspace = true
 kdcp-playback.workspace = true
 kdcp-j2k.workspace = true
 kdcp-subs.workspace = true

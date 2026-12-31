@@ -292,6 +292,7 @@ pub fn export(
         Format::ProRes => ContainerKind::Mov,
     };
     let mut out = Writer::new(path, kind, encoders.len());
+    let memory = kdcp_core::memory::MemoryGuard::start();
     let result = run(
         comp,
         opts,
@@ -302,8 +303,12 @@ pub fn export(
         (w, h),
         reduce,
         progress,
-        cancel,
+        &|| cancel() || memory.tripped().is_some(),
     );
+    let result = match memory.tripped() {
+        Some(why) if result.is_err() => Err(Error::Other(why.into())),
+        _ => result,
+    };
     match result {
         Ok(()) => out.close(&encoders),
         Err(e) => {

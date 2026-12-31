@@ -69,6 +69,8 @@ pub struct EditorMode {
     hints: Option<(Film, Vec<(hints::Level, String)>)>,
     error: Option<String>,
     last_job: Option<JobId>,
+    /// Memory alarms already dealt with.
+    alarms: u64,
 }
 
 impl Default for EditorMode {
@@ -89,6 +91,7 @@ impl Default for EditorMode {
             hints: None,
             error: None,
             last_job: None,
+            alarms: kdcp_core::memory::alarms(),
         }
     }
 }
@@ -107,6 +110,46 @@ impl EditorMode {
     fn dirty(&self) -> bool {
         self.session.as_ref().is_some_and(Session::dirty)
             || self.edit.as_ref().is_some_and(EditSession::dirty)
+    }
+
+    /// When the computer runs out of memory KDCP may have to end itself: puts a copy of the
+    /// unsaved changes in the project folder, leaving the project as it was last saved.
+    fn rescue(&mut self, ctx: &mut AppContext) {
+        let alarms = kdcp_core::memory::alarms();
+        if alarms == self.alarms {
+            return;
+        }
+        self.alarms = alarms;
+        if let Some(msg) = self.copy_unsaved() {
+            ctx.log(msg.clone());
+            self.error = Some(msg);
+        }
+    }
+
+    /// The copy `rescue` makes, and what to tell the user. `None`: nothing is unsaved.
+    fn copy_unsaved(&self) -> Option<String> {
+        if !self.dirty() {
+            return None;
+        }
+        let saved = if let Some(s) = &self.session {
+            let to = recovery_folder(&s.dir);
+            s.film.save(&to).map(|()| to).map_err(|e| e.to_string())
+        } else if let Some(e) = &self.edit {
+            let to = recovery_folder(&e.dir);
+            e.job.save(&to).map(|()| to).map_err(|e| format!("{e:#}"))
+        } else {
+            return None;
+        };
+        Some(match saved {
+            Ok(to) => format!(
+                "The computer is running out of memory. Your unsaved changes were copied to {}",
+                to.display()
+            ),
+            Err(e) => format!(
+                "The computer is running out of memory, and your unsaved changes could not be \
+                 copied: {e}. Save now"
+            ),
+        })
     }
 
     fn can_undo(&self) -> bool {
@@ -968,6 +1011,7 @@ impl Mode for EditorMode {
 
     fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut AppContext) {
         let t = ctx.tokens;
+        self.rescue(ctx);
         self.receive_examines(ctx);
         self.shortcuts(ui, ctx);
         // Files dropped on the window become content.
@@ -1044,6 +1088,16 @@ impl Mode for EditorMode {
     }
 }
 
+/// A folder for a recovery copy that doesn't exist yet, inside the project folder.
+fn recovery_folder(project: &Path) -> PathBuf {
+    let numbered = (2..).map(|n| format!("Recovered {n}"));
+    std::iter::once("Recovered".to_string())
+        .chain(numbered)
+        .map(|name| project.join(name))
+        .find(|p| !p.exists())
+        .expect("endless names")
+}
+
 /// Preferences → settings of a brand-new film.
 fn apply_defaults(film: &mut Film, ctx: &AppContext) {
     let p = &ctx.prefs;
@@ -1066,4 +1120,31 @@ fn apply_defaults(film: &mut Film, ctx: &AppContext) {
     film.metadata.release_territory = p.default_territory.clone();
     film.isdcf.studio = p.default_studio.clone();
     film.isdcf.facility = p.default_facility.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unsaved changes go to a new folder each time, and the project itself stays as saved.
+    #[test]
+    fn copies_unsaved_changes_when_memory_runs_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = Film::new("Saved");
+        film.save(dir.path()).unwrap();
+        let mut editor = EditorMode {
+            session: Some(Session::open(dir.path()).unwrap()),
+            ..EditorMode::default()
+        };
+        assert_eq!(editor.copy_unsaved(), None);
+        editor.session.as_mut().unwrap().film.name = "Changed".into();
+        for folder in ["Recovered", "Recovered 2"] {
+            let msg = editor.copy_unsaved().unwrap();
+            assert!(msg.ends_with(folder), "{msg}");
+            let copy = Film::load(&dir.path().join(folder)).unwrap();
+            assert_eq!(copy.name, "Changed");
+        }
+        assert_eq!(Film::load(dir.path()).unwrap().name, "Saved");
+        assert!(editor.dirty());
+    }
 }

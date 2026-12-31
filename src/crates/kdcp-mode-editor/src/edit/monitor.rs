@@ -92,18 +92,12 @@ impl Monitor {
             );
         }
         if let Some(e) = pb.error() {
-            let e = if comp.missing_keys().is_empty() {
+            let e = if pb.out_of_memory() || comp.missing_keys().is_empty() {
                 e
             } else {
                 "Encrypted: choose its KDM in the Encryption tab to see it".into()
             };
-            ui.painter().text(
-                pic.center(),
-                egui::Align2::CENTER_CENTER,
-                e,
-                egui::FontId::proportional(14.0),
-                t.text_dim,
-            );
+            kdcp_ui::widgets::message_over(ui, pic, e, 14.0, t.text_dim);
         }
 
         ui.horizontal(|ui| {

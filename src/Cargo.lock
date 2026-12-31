@@ -2848,6 +2848,7 @@ dependencies = [
 name = "kdcp-export"
 version = "1.0.0"
 dependencies = [
+ "kdcp-core",
  "kdcp-j2k",
  "kdcp-kdm",
  "kdcp-playback",

@@ -6,6 +6,7 @@ mod error;
 mod frame_rate;
 mod ids;
 mod logging;
+pub mod memory;
 mod rational;
 mod time;
 mod timestamp;

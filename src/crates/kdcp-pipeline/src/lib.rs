@@ -27,7 +27,6 @@ mod immersive;
 pub mod j2k_source;
 pub mod kdm;
 mod make;
-mod memory;
 pub mod merge;
 pub mod preview;
 mod stereo;

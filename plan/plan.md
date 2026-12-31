@@ -1646,6 +1646,8 @@ constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
 | 2026-12-31 | `kdcp edit` now keeps immersive audio; closed captions and other AuxData are still refused | The CPL model carries it since Phase 15 |
 | 2026-12-31 | IMF has no HDR, encryption, signing, 3D or subtitle fades | HDR needs PQ/HLG handling and mastering metadata in the whole colour path; encryption is not part of App 2E deliveries; IMSC1 has no fades |
 | 2026-12-31 | A make stops itself when the system's swap grows by more than half the RAM, and ends the process if it hasn't stopped 10 s later | A decoder leak panicked the Mac. Decoded surfaces belong to the kernel, so our own memory use doesn't show them |
+| 2026-12-31 | The same guard (now `kdcp-core/src/memory.rs`) covers the Player, the Editor's previews and screener export. Playback and previews compare with the last 5 minutes, not the start | User's request. A film runs for hours, and other programs' swap must not add up to a false alarm |
+| 2026-12-31 | KDCP ends itself only if swap is still growing 10 s after the alarm, and the Editor first copies unsaved changes to `Recovered` in the project folder | Stuck work that isn't growing is no danger, and ending the app loses changes |
 | 2026-12-31 | After a seek to a picture that isn't an IDR, software helps VideoToolbox again (it reverses part of Ketkino 104c330) | Without it some seeks gave the wrong pictures. It costs time: about 0.5 s per random seek in a 4K open-GOP file |
 
 ## 14. Progress log
@@ -2441,7 +2443,7 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Fixed in Ketkino** (merged into its `main`; the pin is now `12ae396`, which also brings Kicoder's 11 newer sound commits): a failed picture blocks nothing, at most 32 pictures are held
     back, and software fills in after an unclean seek. New test
     `seeking_into_an_open_gop_file_loses_no_pictures` fails on the old code.
-  - **Safeguard in KDCP:** `kdcp-pipeline/src/memory.rs` (§13).
+  - **Safeguard in KDCP:** `kdcp-core/src/memory.rs` (§13).
   - The same make, 360 frames: done, swap flat. 343 tests passed, 8 ignored; clippy clean.
 - 2026-12-31 — **Phase 14 closed: the GPU front end is kept, on by default** (GPUa.md, round 4). Real makes +41–69% at
   2K and +52–66% at 4K (gate +10%), and steady over five minutes. Quality within 0.005 dB and size within 0.004%;
@@ -2449,3 +2451,9 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - Tests: 343 passed, 8 ignored. With the `gpu` feature off, only `kdcp-j2k` was tested (46 passed, 1 ignored):
     the pipeline always needs the feature.
   - **Not checked:** other Macs (fanless, Pro/Max), and a DCP on a cinema server.
+- 2026-12-31 — **Memory guard in the Player, the Editor's previews and screener export** (§13). When it trips,
+  playback stops, its decoders and frames are freed, and the reason is shown; play, or "Try again", starts anew.
+  - Tested with simulated swap: Player and preview stop and start again; unsaved changes are copied.
+  - **Not covered:** examining files, `kdcp edit`'s picture encoding, verifying. The recovery copy is only made
+    while the Editor is on screen.
+  - **Not checked:** a real runaway, and the messages on screen.

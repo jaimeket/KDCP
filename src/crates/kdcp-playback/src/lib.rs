@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use kdcp_core::Uuid;
+use kdcp_core::memory::{Alarm, MemoryGuard};
 use kdcp_j2k::{J2kDecoder, OpenJpeg};
 use kdcp_subs::{Burner, Subtitles};
 
@@ -136,7 +137,12 @@ struct Shared {
 pub struct Playback {
     shared: Arc<Shared>,
     audio: Option<audio::AudioOut>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    /// The decoders. They end by themselves when the computer runs out of memory.
+    workers: Vec<std::thread::JoinHandle<()>>,
+    audio_thread: Option<std::thread::JoinHandle<()>>,
+    /// Set when they did, until `play()` starts new ones.
+    alarm: Alarm,
+    guard: fn() -> MemoryGuard,
     quality: Quality,
     /// Clock: the frame at the last play/seek and when playing started.
     base_frame: u64,
@@ -157,6 +163,12 @@ pub struct Playback {
 
 impl Playback {
     pub fn new(comp: Arc<Composition>, opts: Options) -> Playback {
+        Self::guarded(comp, opts, MemoryGuard::watch)
+    }
+
+    /// `new` with another memory guard, for tests.
+    #[doc(hidden)]
+    pub fn guarded(comp: Arc<Composition>, opts: Options, guard: fn() -> MemoryGuard) -> Playback {
         let audio = if comp.has_sound() {
             audio::AudioOut::open(opts.audio)
         } else {
@@ -197,28 +209,21 @@ impl Playback {
         let n = opts.threads.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(2, |p| p.get().saturating_sub(1).max(2))
         });
-        let mut threads: Vec<_> = (0..n)
-            .map(|i| {
-                let s = shared.clone();
-                std::thread::Builder::new()
-                    .name(format!("kdcp-decode-{i}"))
-                    .spawn(move || worker(&s))
-                    .expect("spawn decoder")
-            })
-            .collect();
-        if let Some(a) = &audio {
+        let (workers, alarm) = spawn_workers(&shared, n, guard);
+        let audio_thread = audio.as_ref().map(|a| {
             let (s, ring) = (shared.clone(), a.ring.clone());
-            threads.push(
-                std::thread::Builder::new()
-                    .name("kdcp-audio-feed".into())
-                    .spawn(move || audio_feed(&s, &ring))
-                    .expect("spawn audio feed"),
-            );
-        }
+            std::thread::Builder::new()
+                .name("kdcp-audio-feed".into())
+                .spawn(move || audio_feed(&s, &ring))
+                .expect("spawn audio feed")
+        });
         Playback {
             shared,
             audio,
-            threads,
+            workers,
+            audio_thread,
+            alarm,
+            guard,
             quality: opts.quality,
             base_frame: 0,
             started: None,
@@ -260,9 +265,21 @@ impl Playback {
         (self.base_frame + (secs * fps) as u64).min(self.shared.comp.frames.saturating_sub(1))
     }
 
+    /// True after playback stopped itself because the computer was running out of memory.
+    /// `play()` tries again.
+    pub fn out_of_memory(&self) -> bool {
+        self.alarm.get().is_some()
+    }
+
     pub fn play(&mut self) {
         if self.playing {
             return;
+        }
+        if self.out_of_memory() {
+            if !self.workers.iter().all(|w| w.is_finished()) {
+                return; // still stopping
+            }
+            (self.workers, self.alarm) = spawn_workers(&self.shared, self.n_threads, self.guard);
         }
         if self.base_frame + 1 >= self.shared.comp.frames {
             self.base_frame = 0;
@@ -412,6 +429,9 @@ impl Playback {
 
     /// The first decode error in the current generation near the position, if any.
     pub fn error(&self) -> Option<String> {
+        if let Some(why) = self.alarm.get() {
+            return Some(why.clone());
+        }
         let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         st.failed
             .get(&st.target)
@@ -421,6 +441,12 @@ impl Playback {
 
     /// Updates the clock and returns a new frame to show, if there is one.
     pub fn tick(&mut self) -> Option<Arc<Frame>> {
+        if self.out_of_memory() {
+            self.pause();
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.ring.clear();
+            return None;
+        }
         self.finish_preroll();
         let pos = self.position();
         if self.playing && pos + 1 >= self.shared.comp.frames {
@@ -534,20 +560,41 @@ impl Drop for Playback {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.wake.notify_all();
-        for t in self.threads.drain(..) {
+        for t in self.workers.drain(..).chain(self.audio_thread.take()) {
             let _ = t.join();
         }
     }
 }
 
-fn worker(shared: &Shared) {
+/// Starts `n` decoders that share a memory guard: it goes away with the last of them, so a
+/// decoder that is stuck keeps it watching.
+fn spawn_workers(
+    shared: &Arc<Shared>,
+    n: usize,
+    guard: fn() -> MemoryGuard,
+) -> (Vec<std::thread::JoinHandle<()>>, Alarm) {
+    let memory = Arc::new(guard());
+    let alarm = memory.alarm();
+    let workers = (0..n)
+        .map(|i| {
+            let (s, m) = (shared.clone(), memory.clone());
+            std::thread::Builder::new()
+                .name(format!("kdcp-decode-{i}"))
+                .spawn(move || worker(&s, &m))
+                .expect("spawn decoder")
+        })
+        .collect();
+    (workers, alarm)
+}
+
+fn worker(shared: &Shared, memory: &MemoryGuard) {
     let decoder = OpenJpeg;
     loop {
         // Pick the lowest frame in the window that nobody has.
         let (idx, generation, reduce, subs, show) = {
             let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if shared.stop.load(Ordering::SeqCst) {
+                if shared.stop.load(Ordering::SeqCst) || memory.tripped().is_some() {
                     return;
                 }
                 let end = (st.target + st.ahead).min(shared.comp.frames.saturating_sub(1));

@@ -3,17 +3,21 @@
 //!
 //! Frames are made on a worker thread; only the latest request is served, so scrubbing and
 //! playback never queue up work. Playback advances by wall-clock time and drops frames when
-//! decoding can't keep up.
+//! decoding can't keep up. If the computer runs out of memory the preview stops, frees its
+//! decoders, and waits to be asked again.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use egui::{Color32, ColorImage, RichText, Sense, Stroke, TextureHandle, TextureOptions, vec2};
+use kdcp_core::memory::MemoryGuard;
 use kdcp_project::Film;
 use kdcp_ui::Tokens;
 
 /// Widest preview image sent to the GPU (the DCP itself is unaffected).
 const PREVIEW_W: u32 = 1280;
+/// How long after the last frame the memory guard keeps watching.
+const IDLE: Duration = Duration::from_secs(2);
 
 struct Request {
     generation: u64,
@@ -25,6 +29,8 @@ struct Reply {
     generation: u64,
     frame: u64,
     image: Result<ColorImage, String>,
+    /// The computer ran out of memory: `image` says so.
+    stopped: bool,
 }
 
 pub struct Preview {
@@ -36,6 +42,8 @@ pub struct Preview {
     texture: Option<TextureHandle>,
     shown: Option<u64>,
     error: Option<String>,
+    /// Stopped for lack of memory: asks for nothing until told to try again.
+    stopped: bool,
     pub position: u64,
     pub playing: bool,
     play_start: Option<(Instant, u64)>,
@@ -48,7 +56,7 @@ impl Default for Preview {
         let (reply_tx, rx) = unbounded::<Reply>();
         std::thread::Builder::new()
             .name("kdcp-preview".into())
-            .spawn(move || worker(&req_rx, &reply_tx))
+            .spawn(move || worker(&req_rx, &reply_tx, MemoryGuard::watch))
             .expect("spawn preview worker");
         Preview {
             tx,
@@ -59,6 +67,7 @@ impl Default for Preview {
             texture: None,
             shown: None,
             error: None,
+            stopped: false,
             position: 0,
             playing: false,
             play_start: None,
@@ -67,39 +76,67 @@ impl Default for Preview {
     }
 }
 
-fn worker(rx: &Receiver<Request>, tx: &Sender<Reply>) {
+fn worker(rx: &Receiver<Request>, tx: &Sender<Reply>, guard: impl Fn() -> MemoryGuard) {
+    let mut film: Option<Film> = None;
     let mut previewer: Option<kdcp_pipeline::preview::Previewer> = None;
-    while let Ok(mut req) = rx.recv() {
+    // Watches while frames are being made.
+    let mut memory: Option<MemoryGuard> = None;
+    loop {
+        let next = match &memory {
+            Some(_) => rx.recv_timeout(IDLE),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let mut req = match next {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => {
+                memory = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         // Latest wins, but keep any film update from skipped requests.
-        let mut film = req.film.take();
+        let mut changed = req.film.is_some();
+        film = req.film.take().or(film);
         for newer in rx.try_iter() {
             if newer.film.is_some() {
                 film = newer.film.clone();
+                changed = true;
             }
             req = newer;
         }
-        if let Some(f) = film {
-            match &mut previewer {
-                Some(p) => p.update(&f),
-                None => {
-                    previewer = Some(kdcp_pipeline::preview::Previewer::new_scaled(&f, PREVIEW_W))
-                }
-            }
+        let Some(f) = &film else { continue };
+        let watching = memory.get_or_insert_with(&guard);
+        let p = previewer.get_or_insert_with(|| {
+            changed = false;
+            kdcp_pipeline::preview::Previewer::new_scaled(f, PREVIEW_W)
+        });
+        if changed {
+            p.update(f);
         }
-        let Some(p) = &mut previewer else { continue };
-        let image = p
+        let mut image = p
             .frame(req.frame)
             .map(|rgb| to_colour_image(&rgb))
             .map_err(|e| format!("{e:#}"));
+        let why = watching.tripped().map(str::to_owned);
+        let stopped = why.is_some();
+        if let Some(why) = why {
+            image = Err(why);
+        }
         if tx
             .send(Reply {
                 generation: req.generation,
                 frame: req.frame,
                 image,
+                stopped,
             })
             .is_err()
         {
             return;
+        }
+        if stopped {
+            // The decoders first: the guard must still be there if they don't let go.
+            previewer = None;
+            memory = None;
         }
     }
 }
@@ -169,6 +206,13 @@ impl Preview {
             if Some((reply.generation, reply.frame)) == self.pending {
                 self.pending = None;
             }
+            if reply.stopped {
+                self.stopped = true;
+                self.playing = false;
+                self.pending = None;
+                self.error = reply.image.err();
+                continue;
+            }
             if reply.generation != self.generation {
                 continue;
             }
@@ -189,7 +233,17 @@ impl Preview {
         }
     }
 
+    /// Makes frames again after the preview stopped for lack of memory.
+    fn try_again(&mut self) {
+        if self.stopped {
+            self.stopped = false;
+            self.error = None;
+            self.shown = None;
+        }
+    }
+
     pub fn toggle_play(&mut self) {
+        self.try_again();
         self.playing = !self.playing;
         self.play_start = None;
     }
@@ -219,7 +273,7 @@ impl Preview {
             ui.ctx().request_repaint();
         }
         self.position = self.position.min(length.saturating_sub(1));
-        if length > 0 {
+        if length > 0 && !self.stopped {
             self.request(film);
         }
         if self.pending.is_some() {
@@ -253,7 +307,10 @@ impl Preview {
                 t.text_faint,
             );
         }
-        if let Some(e) = &self.error {
+        if self.stopped {
+            let e = self.error.clone().unwrap_or_default();
+            kdcp_ui::widgets::message_over(ui, pic, e, 14.0, t.danger);
+        } else if let Some(e) = &self.error {
             ui.painter().text(
                 pic.left_top() + vec2(8.0, 8.0),
                 egui::Align2::LEFT_TOP,
@@ -314,6 +371,9 @@ impl Preview {
             if ui.button("▶|").on_hover_text("Next frame (→)").clicked() {
                 self.position += 1;
             }
+            if self.stopped && ui.button("Try again").clicked() {
+                self.try_again();
+            }
             ui.add_space(8.0);
             let rate = film.frame_rate();
             if kdcp_ui::widgets::timecode_field(ui, t, &mut self.position, rate).changed() {
@@ -334,5 +394,50 @@ impl Preview {
                 ui.checkbox(&mut self.overlays, "Overlays");
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn ask(tx: &Sender<Request>, rx: &Receiver<Reply>, film: Option<Film>, frame: u64) -> Reply {
+        let _ = tx.send(Request {
+            generation: 1,
+            film,
+            frame,
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    /// The first guard sees swap run away, the next ones don't: the preview stops, then works
+    /// again without being sent the film again.
+    #[test]
+    fn stops_when_memory_runs_out_and_can_try_again() {
+        let (tx, req_rx) = unbounded();
+        let (reply_tx, rx) = unbounded();
+        let guards = AtomicU64::new(0);
+        let guard = move || {
+            let first = guards.fetch_add(1, Ordering::Relaxed) == 0;
+            let reads = AtomicU64::new(0);
+            let g = MemoryGuard::simulated(move || {
+                let n = reads.fetch_add(1, Ordering::Relaxed);
+                if first { n * (9 << 30) } else { 0 }
+            });
+            while first && g.tripped().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            g
+        };
+        let thread = std::thread::spawn(move || worker(&req_rx, &reply_tx, guard));
+        let r = ask(&tx, &rx, Some(Film::new("Memory")), 0);
+        assert!(r.stopped);
+        assert!(r.image.unwrap_err().contains("running out of memory"));
+        let r = ask(&tx, &rx, None, 1);
+        assert!(!r.stopped);
+        assert!(r.image.is_ok());
+        drop(tx);
+        thread.join().unwrap();
     }
 }

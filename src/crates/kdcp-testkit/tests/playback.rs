@@ -270,3 +270,50 @@ fn encrypted_dcp_needs_and_accepts_a_kdm() {
     assert!(comp.sound_frame(0).unwrap().is_some());
     let _ = Uuid::nil();
 }
+
+/// Swap that runs away stops playback with a reason and frees the frames; play tries again.
+#[test]
+fn stops_when_memory_runs_out_and_can_try_again() {
+    use kdcp_core::memory::MemoryGuard;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SWAP: AtomicU64 = AtomicU64::new(0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let Some((dcp_dir, _)) = make(dir.path(), false) else {
+        return;
+    };
+    let dcp = open_dcp(&dcp_dir).unwrap();
+    let comp = Arc::new(Composition::open(&dcp, 0).unwrap());
+    let opts = Options {
+        audio: AudioMode::Null,
+        ..Options::default()
+    };
+    let guard = || MemoryGuard::simulated(|| SWAP.load(Ordering::Relaxed));
+    let mut p = Playback::guarded(comp, opts, guard);
+    fn wait(p: &mut Playback, what: &str, done: impl Fn(&Playback) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(p) {
+            p.tick();
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    p.play();
+    wait(&mut p, "it never played", |p| p.position() > 0);
+
+    SWAP.store(9 << 30, Ordering::Relaxed);
+    wait(&mut p, "it never stopped", |p| !p.is_playing());
+    assert!(p.out_of_memory());
+    assert!(p.error().unwrap().contains("running out of memory"));
+    let at = p.position();
+
+    // Refused while the decoders are still ending, so ask until it is taken.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !p.is_playing() {
+        assert!(Instant::now() < deadline, "it never started again");
+        p.play();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(p.error(), None);
+    wait(&mut p, "it didn't go on", |p| p.position() > at);
+}

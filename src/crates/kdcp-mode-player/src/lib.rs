@@ -608,6 +608,7 @@ impl Mode for PlayerMode {
         if let Some(p) = &mut self.playback
             && was_playing
             && !p.is_playing()
+            && !p.out_of_memory()
             && self.looping
         {
             p.seek(0);
@@ -969,13 +970,7 @@ impl PlayerMode {
             } else {
                 e
             };
-            ui.painter().text(
-                area.center(),
-                egui::Align2::CENTER_CENTER,
-                msg,
-                egui::FontId::proportional(16.0),
-                t.warning,
-            );
+            kdcp_ui::widgets::message_over(ui, area, msg, 16.0, t.warning);
         }
         transport::bar(self, ui, &t, &comp);
     }

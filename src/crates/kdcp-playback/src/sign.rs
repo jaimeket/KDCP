@@ -112,7 +112,12 @@ fn run(comp: &Composition, shared: &Shared) {
             continue;
         };
         drop(st);
-        let span = read(comp, t);
+        let span = {
+            // Ends KDCP if this gets stuck eating memory. Slower growth stops the playback, and
+            // with it the reading here.
+            let _memory = kdcp_core::memory::MemoryGuard::watch();
+            read(comp, t)
+        };
         st = shared.0.lock().unwrap_or_else(|e| e.into_inner());
         // Keep the neighbours only: a block of pictures is about 60 MB.
         let target = st.target;
