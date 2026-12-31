@@ -507,68 +507,44 @@ OpenJPEG in the same session):
 | 4K Scope, 250 Mbit/s, Standard | 9.4 fps | **15.6 fps** | +66% |
 | 4K, Maximum | 9.6 fps | **14.6 fps** | +52% |
 
-**Against easyDCP Creator+ 4.3.5.**
+**Against easyDCP Creator+ 4.3.5 and DCP-o-matic 2.16.8** (KDCP 1.1.0, 2026-12-31). All three ran
+the same day on the same clips, one at a time, with no swapping. Times run from source file to
+finished DCP on the internal SSD, every frame encoded.
 
-> **Note: these are older runs, from 16–17 October 2026.** They used KDCP 1.0 with the Phase 8
-> rate control, before encoder round 3 and the GPU front end (both December), which made real
-> makes much faster. easyDCP is not installed on this machine now, so they were not re-run; the numbers
-> come from the progress log in [plan/plan.md](plan/plan.md) §14. easyDCP ran as the demo, CPU encoder,
-> 8 cores, force re-encode, SMPTE 24 fps. Every output is a full make, from source file to a
-> verified DCP.
-
-*Run 1 (2026-10-16), synthetic clip:* 60 s of `testsrc2`, 2048×858 ProRes 422 HQ, stereo, 2K
-Scope. This was before KDCP had constant-quality rate control: it encoded toward its bit
-budget rather than to a quality level.
-| | Time | Picture |
-|---|---|---|
-| KDCP 1.0 (150 Mbit/s budget, the default then) | 40.1–41.1 s (5 cold runs) | 708 MB (94.4 Mbit/s mean) |
-| easyDCP (250 setting) | 36–37 s (internal SSD); 54 s to an external SSD | 357 MB (about 47.6 Mbit/s) |
-
-KDCP was about 10% slower and wrote twice the picture data. That started the Phase 8 work:
-easyDCP's "250 Mbit/s" is a ceiling, and it encodes to a quality level.
-
-*Run 2 (2026-10-17), real footage:* 60 s of Tears of Steel from 6:00, ProRes 422 HQ 1920×800,
-2K Scope.
-| | Time | Picture | Mean / peak Mbit/s |
-|---|---|---|---|
-| **KDCP Standard** (the default since then) | **50.0 s** (28.8 fps) | 439 MB | 58.7 / 115.1 |
-| KDCP High | 61.7 s (23.3 fps) | 790 MB | 105.4 / 172.1 |
-| KDCP Maximum (fills 250) | 83.3 s (17.3 fps) | 1868 MB | 249.2 / 249.3 |
-| KDCP at a 100 / 50 Mbit/s budget (before the presets) | 56.6 s / 58.0 s | 745 / 371 MB | 99.3 / 49.5 (mean) |
-| easyDCP (250 setting) | 60 s | 426 MB | 56.8 / 103.8 |
-
-Sound was the same in both (51,885,646 bytes). At the same size, **KDCP Standard is 17%
-faster**. Standard vs Maximum: 55.8 dB PSNR, SSIM 0.9979.
-
-*Run 3 (2026-10-17), 4K:* 30 s (720 frames) of Tears of Steel 4K, ProRes 422 HQ 3840×1714,
-into a Flat 4K container (3996×2160), which is what easyDCP chose.
-| | Time | Picture | Mean / peak Mbit/s | `dcpverify` |
-|---|---|---|---|---|
-| **KDCP Standard** | **94.2 s** | 743 MB | 198.2 / 248.1 | 0 errors, 146 "close to the limit" warnings |
-| KDCP High | 98.8 s | 905 MB | | |
-| easyDCP (250 setting) | 123 s | 739 MB | 197.0 / 248.4 | 0 errors, 101 warnings |
-
-The same size, and **KDCP is 23% faster at 4K**. ClairMeta and `kdcp verify` pass on every
-KDCP output.
-
-Picture quality was not compared directly: the two tools handle colour differently, and the
-demo puts a watermark on the picture (Phase 10 has a colour-managed comparison task).
-
-**Against DCP-o-matic 2.16.8, run on 2026-12-10**, in the same session on the same machine.
-The job is the 60 s 2K Scope clip at 150 Mbit/s; DCP-o-matic fills the bandwidth, so KDCP used
-Maximum to fill it too:
+*2K:* 60 s (1440 frames) of Tears of Steel, ProRes 422 HQ 1920×800, into 2K Scope.
 | | Time | fps | Picture |
 |---|---|---|---|
-| **KDCP 1.0** (native encoder) | **126.5 s** | **11.4** | 1120 MB (149.3 Mbit/s mean) |
-| DCP-o-matic 2.16.8 (`dcpomatic2_cli`, OpenJPEG) | 696.4 s | 2.1 | 1124 MB |
+| **KDCP Standard** (the default; 3 runs) | **28.6–28.8 s** | **50.2** | 437 MB |
+| easyDCP (250 setting; 2 runs) | 58.8–59.8 s | 24.3 | 412 MB |
+| **KDCP Maximum, 150 Mbit/s** (2 runs) | **40.8–41.0 s** | **35.3** | 1120 MB |
+| DCP-o-matic, 150 Mbit/s (1 run) | 195.8 s | 7.4 | 1124 MB |
 
-KDCP is **5.5× faster** on this run, for the same file size. Two caveats:
-- The DCP-o-matic build here is Intel, running under Rosetta. On 2026-10-08, with a quiet
-  machine, KDCP was 3.2× faster on a 30 s clip (19.7 vs 6.2 fps).
-- The machine was running other apps on 2026-12-10, and these absolute times are about 1.7×
-  the clean runs. OpenJPEG ran at 10.5 fps against its logged 17.9. The comparison holds
-  because both tools ran under the same conditions; the clean figures above are the reference.
-  In the same session, KDCP Standard took 88.9 s for the 60 s clip.
+*4K:* 30 s (720 frames) of Tears of Steel 4K, ProRes 422 HQ 3840×1714, into 4K Flat (3996×2160).
+| | Time | fps | Picture |
+|---|---|---|---|
+| **KDCP Standard** (2 runs) | **52.6–53.2 s** | **13.6** | 743 MB |
+| easyDCP (250 setting; 2 runs) | 123.7–124.3 s | 5.8 | 739 MB |
+| **KDCP Maximum, 250 Mbit/s** (2 runs) | **55.8–56.3 s** | **12.9** | 905 MB |
+| DCP-o-matic, 250 Mbit/s (1 run) | 366.5 s | 2.0 | 913 MB |
+
+- **KDCP is 2.1× (2K) and 2.3× (4K) faster than easyDCP.** The fair match is Standard: easyDCP's
+  "250 Mbit/s" is a ceiling, and it encodes to a quality level. KDCP's picture is 6% larger at 2K
+  and 1% larger at 4K.
+- **KDCP is 4.8× (2K) and 6.5× (4K) faster than DCP-o-matic.** The fair match is Maximum:
+  DCP-o-matic fills the bandwidth.
+
+What to keep in mind:
+- The DCP-o-matic build here is Intel, running under Rosetta, which slows it down.
+- easyDCP ran as the demo, on the CPU (8 cores), with forced re-encoding.
+- Picture quality was not compared: the tools handle colour differently, and the easyDCP demo
+  puts a watermark on the picture (Phase 10 has a colour-managed comparison task).
+- Both clips come from one film.
+- KDCP ran with `--no-verify`; verifying a 60 s 2K DCP took 0.4 s in October.
+
+*Compared with KDCP 1.0* (same clips, October 2026): Standard took 50.0 s at 2K and 94.2 s at 4K.
+Encoder round 3 and the GPU front end made the difference; easyDCP's times (60 s and 123 s) have
+hardly changed. The older runs, including High and the bit-rate sweep, are in the progress log in
+[plan/plan.md](plan/plan.md) §14.
 
 **Sound decode:**
 - AudioToolbox decodes AAC and E-AC-3 in a few milliseconds per second of sound, which is not
@@ -617,11 +593,11 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Edit an existing DCP without the source** | **Yes:** trim, reels, encryption, re-encode, subtitles, metadata, merge | Yes (full editing) | Re-make with the DCP as content, combiner |
 | **IMF output** | Yes: Application 2E, SDR; no HDR | No (a separate product, IMF Studio) | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
-| **Speed, 60 s of 2K real footage** | **50 s** (Standard, Oct 2026) | 60 s (Oct 2026) | 5.5× slower than KDCP at 150 Mbit/s (measured) |
+| **Speed, 60 s of 2K real footage** | **29 s** (Standard); 41 s (Maximum, 150 Mbit/s) | 59 s | 196 s (150 Mbit/s, under Rosetta) |
 
 **Where KDCP is ahead:**
 - KDMs, DKDMs, Player, Batch and QC are all in one app.
-- Constant-quality encoding at easyDCP's size and faster.
+- Constant-quality encoding at close to easyDCP's size, and more than twice as fast.
 - Native Apple Silicon.
 - Sound formats are decoded natively, with exact sync.
 - The fitting tools.

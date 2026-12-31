@@ -153,8 +153,9 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   Creator+ on a Mac also encodes on the CPU only (Kakadu); its GPU encoder is CUDA on Windows.
 - **Constant-quality rate control** (Phase 8): the default `Standard` quality stops coding when
   extra bytes no longer pay, so the bandwidth (default 250 Mbit/s, the DCI maximum) is a ceiling.
-  Measured on the M1, 60 s of Tears of Steel, 2K scope: Standard 50 s and 439 MB, against
-  easyDCP 4.3.5's 60 s and 426 MB, and our `Maximum` (fills the budget) 83 s and 1868 MB.
+  Measured on the M1 with 1.1.0 (2026-12-31), 60 s of Tears of Steel, 2K scope: Standard 29 s and
+  437 MB, against easyDCP 4.3.5's 59 s and 412 MB. `Maximum` fills the budget: 41 s and 1120 MB at
+  150 Mbit/s, against DCP-o-matic 2.16.8's 196 s and 1124 MB (Intel build, Rosetta).
   Always benchmark on real footage: a synthetic test pattern compresses far below the budget.
 - **The GPU prepares the picture** (Phase 14): crop, resize, colour, ICT, DWT and quantisation run in
   wgpu, and the CPU reads the coefficients in place for Tier-1. Real makes on the M1: +41–69% at 2K,
@@ -2481,3 +2482,28 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
 - 2026-12-31 — **1.1.0 prepared:** workspace version 1.0.0 → 1.1.0, `KDCP-1.1.0-aarch64.dmg` built (ad-hoc signed).
   **Left before it is released:** the manual checklist (§10), with an edited DCP in both players and the
   5.1/7.1 listening check; then merge into `main` and tag `v1.1.0`.
+- 2026-12-31 — **Benchmark: KDCP 1.1.0 against easyDCP Creator+ 4.3.5 and DCP-o-matic 2.16.8.** M1, 16 GB,
+  internal SSD, one app at a time, Swapouts flat in every run. Same clips as October (`tos60.mov`,
+  `tos4k30.mov` in `~/Documents/KDCPbench-real`), SMPTE, 24 fps, content kind "test".
+  | | 2K Scope, 60 s | picture (bytes) | 4K Flat, 30 s | picture (bytes) |
+  |---|---|---|---|---|
+  | **KDCP Standard**, 250 ceiling | **28.8 / 28.6 / 28.8 s** | 437,044,987 | **53.2 / 52.6 s** | 742,867,270 |
+  | easyDCP, 250 setting | 59.8 / 58.8 s | 412,452,393 | 123.7 / 124.3 s | 738,703,569 |
+  | **KDCP Maximum**, 150 (2K) / 250 (4K) | **41.0 / 40.8 s** | 1,119,556,513 | **55.8 / 56.3 s** | 904,696,836 |
+  | DCP-o-matic, 150 (2K) / 250 (4K) | 195.8 s | 1,124,164,029 | 366.5 s | 912,505,017 |
+  - **Speed:** 2.1× (2K) and 2.3× (4K) easyDCP; 4.8× and 6.5× DCP-o-matic. KDCP Standard took 50.0 and 94.2 s in
+    October. The README now shows these runs in place of the October and 2026-12-10 ones, which stay in this log.
+  - **KDCP mean / peak Mbit/s:** Standard 58.3 / 115.1 (2K), 198.1 / 248.0 (4K); Maximum 149.3 / 149.4 and
+    241.2 / 247.9.
+  - **How:** KDCP with `make --no-verify` on a fresh project copy (0 frames from cache). DCP-o-matic with
+    `dcpomatic2_cli -r -t 8` and an empty config. easyDCP (demo, CPU 8 cores, force re-encode, Scale To Fit)
+    through its window, from the click on Generate to the last file written; its own timer agrees within 1 s.
+  - **Checked with `kdcp verify`:** KDCP 2K (both presets) clean; easyDCP 2K and 4K OK with a warning (no
+    Bv2.1 composition metadata); DCP-o-matic 2K fails only on `pkl-annotation-mismatch`. **Not verified:** the
+    KDCP and DCP-o-matic 4K outputs. ClairMeta and dcpverify were not run.
+  - **Limits:** DCP-o-matic is an Intel build under Rosetta and ran once per clip; one film; picture quality
+    not compared. easyDCP's 4K size equals October's to the byte, but its 2K is 3% smaller (425,740,196 then);
+    the reason is not known.
+- 2026-12-31 — **1.1.0 released:** merged into `main` (fast-forward), tagged `v1.1.0`, first GitHub release, with the
+  `.dmg` built before the version commit from the same sources. `cargo xtask ci`: 350 passed, 8 ignored. Released on
+  the user's decision with the two open items of §10 (edited DCPs in both players, 5.1/7.1 listening) still to do.
