@@ -26,6 +26,7 @@ pub struct PipelineRunner {
     pub config_dir: std::path::PathBuf,
     /// Encode threads (`None`: all cores).
     pub threads: Option<usize>,
+    pub front_end: kdcp_pipeline::FrontEnd,
 }
 
 impl PipelineRunner {
@@ -51,6 +52,7 @@ impl PipelineRunner {
                 project_dir: Some(project.to_path_buf()),
                 output,
                 threads: self.threads,
+                front_end: self.front_end,
                 signer: signer.as_ref(),
                 overwrite,
                 verify: true,

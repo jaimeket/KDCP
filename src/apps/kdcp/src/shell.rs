@@ -114,6 +114,7 @@ impl Shell {
             Arc::new(PipelineRunner {
                 config_dir: config_dir.clone(),
                 threads: prefs.encode_threads,
+                front_end: kdcp_pipeline::FrontEnd::from_name(&prefs.front_end),
             }),
             Some(config_dir.join("jobs.json")),
             prefs.max_parallel_jobs,

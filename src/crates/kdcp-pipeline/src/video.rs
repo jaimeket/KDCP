@@ -28,6 +28,7 @@ use kdcp_project::playlist::{Piece, Playlist};
 use kdcp_project::{ContentType, Film, Reencode};
 
 use crate::cache::{CACHE_VERSION, FrameCache, Key, file_identity};
+use crate::gpu::{GpuStage, PieceSetup};
 use crate::j2k_source::{J2kMedia, J2kSource, copy_problem};
 use crate::{CancelToken, Cancelled, Progress, Stage};
 
@@ -49,6 +50,7 @@ pub(crate) struct VideoJob<'a> {
     pub params: J2kParams,
     pub key: Option<ContentKey>,
     pub threads: usize,
+    pub front_end: crate::FrontEnd,
     pub cancel: &'a CancelToken,
     pub progress: &'a (dyn Fn(Progress) + Sync),
     /// Subtitles to burn into the picture.
@@ -136,6 +138,7 @@ struct PieceVideo {
     j2k: bool,
     /// Why this piece's frames can never be copied (its settings change the picture), if so.
     copy_block: Option<String>,
+    gpu: PieceSetup,
 }
 
 enum Work {
@@ -182,6 +185,10 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
     let film = job.film;
     let container = film.container_size();
     let pieces = &job.playlist.pieces;
+    let gpu = (job.imf.is_none())
+        .then(|| GpuStage::new(job.front_end, job.encoder_name))
+        .flatten();
+    let gpu = gpu.as_ref();
 
     let base = |extra: &[u8]| {
         let mut h = blake3::Hasher::new();
@@ -196,9 +203,8 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         if job.imf.is_none() && job.params.profile == kdcp_j2k::Profile::Cinema4K {
             h.update(b"2 guard bits"); // 4K frames cached before 2026-12-31 have 1
         }
-        #[cfg(feature = "frontend-probe")]
-        if let Ok(mode) = std::env::var("KDCP_J2K_FRONTEND") {
-            h.update(mode.as_bytes()); // never reuse a probe's wrong frames
+        if gpu.is_some() {
+            h.update(b"gpu front end 1"); // its pictures are equal, not identical
         }
         h.update(format!("{container:?}").as_bytes());
         h.update(extra);
@@ -233,20 +239,20 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
                 fade_out: v.fade_out,
                 j2k: c.examined.as_ref().is_some_and(|e| e.j2k),
                 copy_block: copy_block(c, container, sar),
+                gpu: PieceSetup::new(),
             })
         })
         .collect();
     let black_key: Key = *base(b"black").finalize().as_bytes();
 
-    #[cfg(feature = "frontend-probe")]
-    let probe =
-        crate::frontend_probe::Probe::from_env(job.reels.last().map_or(0, |r| r.end), &job.params)
-            .filter(|_| job.imf.is_none());
     let threads = job.threads.max(1);
+    let workers = threads + gpu.map_or(0, |_| GpuStage::EXTRA_WORKERS);
     let abort = AtomicBool::new(false);
-    let stop = || abort.load(Ordering::Relaxed) || job.cancel.is_cancelled();
+    let memory = crate::memory::MemoryGuard::start();
+    let stop =
+        || abort.load(Ordering::Relaxed) || job.cancel.is_cancelled() || memory.tripped().is_some();
 
-    std::thread::scope(|s| {
+    let result = std::thread::scope(|s| {
         let (work_tx, work_rx) = bounded::<Work>(threads * 2);
         let (done_tx, done_rx) = bounded::<Done>(threads * 4);
 
@@ -262,31 +268,10 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
                 }
             });
         }
-        for _ in 0..threads {
+        for _ in 0..workers {
             let (work_rx, done_tx) = (work_rx.clone(), done_tx.clone());
             let piece_video = &piece_video;
-            #[cfg(feature = "frontend-probe")]
-            let probe = probe.as_ref();
-            s.spawn(move || {
-                worker(
-                    job,
-                    piece_video,
-                    container,
-                    &work_rx,
-                    &done_tx,
-                    |_index, xyz| {
-                        #[cfg(feature = "frontend-probe")]
-                        if let Some(p) = probe {
-                            return match xyz {
-                                None => p.stored(_index, &job.params),
-                                Some(xyz) => p.encode(_index, xyz, &job.params).map(Some),
-                            };
-                        }
-                        xyz.map(|xyz| Ok(job.encoder.encode(xyz, &job.params)?))
-                            .transpose()
-                    },
-                )
-            });
+            s.spawn(move || worker(job, piece_video, container, gpu, &work_rx, &done_tx));
         }
         drop((done_tx, work_rx));
 
@@ -296,7 +281,11 @@ pub(crate) fn write_picture(job: &VideoJob) -> anyhow::Result<VideoResult> {
         }
         drop(done_rx); // unblocks any thread still sending
         result
-    })
+    });
+    match memory.tripped() {
+        Some(why) if result.is_err() => Err(anyhow!("{why}")),
+        _ => result,
+    }
 }
 
 /// Why no frame of `c` can be copied as it is into a `container` DCP: its settings scale,
@@ -641,10 +630,9 @@ fn worker(
     job: &VideoJob,
     piece_video: &[Option<PieceVideo>],
     container: (u32, u32),
+    gpu: Option<&GpuStage>,
     work_rx: &Receiver<Work>,
     done_tx: &Sender<Done>,
-    // Encodes a DCP frame; asked first without the picture, in case it needs none.
-    finish: impl Fn(u64, Option<&Xyz12Image>) -> anyhow::Result<Option<Vec<u8>>>,
 ) {
     for work in work_rx {
         let done = match work {
@@ -667,11 +655,12 @@ fn worker(
                 fade,
                 burn,
                 key,
-            } => match encode(job, piece_video, container, image, fade, &burn, &|xyz| {
-                finish(index, xyz)
-            }) {
+            } => match encode(job, piece_video, container, gpu, image, fade, &burn) {
                 Ok(data) => {
-                    job.cache.put(&key, &data);
+                    // The key says the GPU prepared it.
+                    if !gpu.is_some_and(GpuStage::failed) {
+                        job.cache.put(&key, &data);
+                    }
                     Done::Frame {
                         index,
                         data,
@@ -687,21 +676,15 @@ fn worker(
     }
 }
 
-/// Turns X'Y'Z' into a codestream. Without a picture: `Some` if the frame needs none.
-type Finish<'a> = dyn Fn(Option<&Xyz12Image>) -> anyhow::Result<Option<Vec<u8>>> + 'a;
-
 fn encode(
     job: &VideoJob,
     piece_video: &[Option<PieceVideo>],
     container: (u32, u32),
+    gpu: Option<&GpuStage>,
     image: Option<(Arc<Rgb16Image>, usize)>,
     fade: f32,
     burn: &[(usize, f32)],
-    finish: &Finish,
 ) -> anyhow::Result<Vec<u8>> {
-    if let Some(data) = finish(None)? {
-        return Ok(data);
-    }
     let burn_into = |rgb: &mut RgbF32Image| {
         if let Some(b) = job.burn {
             for &(i, opacity) in burn {
@@ -723,6 +706,13 @@ fn encode(
         }
         Some((img, pi)) => {
             let pv = piece_video[pi].as_ref().expect("video piece");
+            if let (Some(g), Converter::Dcp(c)) = (gpu, &pv.converter)
+                && fade == 1.0
+                && burn.is_empty()
+                && let Some(data) = g.encode(&pv.gpu, &img, &pv.settings, c, &job.params)
+            {
+                return Ok(data?);
+            }
             let mut rgb = prepare_frame(&img, &pv.settings)?;
             if fade < 1.0 {
                 rgb.data_mut().iter_mut().for_each(|v| *v *= fade);
@@ -737,7 +727,10 @@ fn encode(
             }
         }
     };
-    Ok(finish(Some(&xyz))?.expect("an encoded frame"))
+    Ok(match gpu {
+        Some(g) => g.encode_xyz(&xyz, &job.params)?,
+        None => job.encoder.encode(&xyz, &job.params)?,
+    })
 }
 
 /// The converter for subtitles on black (gaps): the default Rec. 709 conversion.

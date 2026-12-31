@@ -513,6 +513,7 @@ fn picture(
         threads: opts.threads.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
         }),
+        front_end: crate::FrontEnd::Cpu,
         cancel: &opts.cancel,
         progress: opts.progress.unwrap_or(&noop),
         burn,

@@ -31,6 +31,8 @@ pub struct MakeOptions<'a> {
     pub output: Option<PathBuf>,
     /// Encode threads; default: all cores.
     pub threads: Option<usize>,
+    /// What prepares the picture for the encoder.
+    pub front_end: crate::FrontEnd,
     /// Signs the CPL and PKL when `film.dcp.signed` is on.
     pub signer: Option<&'a Signer>,
     /// Replace the DCP files in an existing output folder.
@@ -47,6 +49,7 @@ impl Default for MakeOptions<'_> {
             project_dir: None,
             output: None,
             threads: None,
+            front_end: Default::default(),
             signer: None,
             overwrite: false,
             verify: true,
@@ -245,6 +248,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         params,
         key: pic_key.clone(),
         threads,
+        front_end: opts.front_end,
         cancel: &opts.cancel,
         progress,
         burn: burn.as_ref(),

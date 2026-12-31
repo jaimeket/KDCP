@@ -5,7 +5,7 @@
 //! The arithmetic is the CPU path's, but floats are summed in another order, so a few
 //! coefficients differ by one step.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use bytemuck::{Pod, Zeroable};
 use kdcp_image::Rgb16Image;
@@ -62,6 +62,8 @@ pub struct GpuFrontend {
     pixels: wgpu::ComputePipeline,
     dwt_v: wgpu::ComputePipeline,
     dwt_h: wgpu::ComputePipeline,
+    /// The first error wgpu reported outside a call's result, e.g. out of memory.
+    failure: Arc<OnceLock<String>>,
     pub adapter_name: String,
 }
 
@@ -88,6 +90,12 @@ impl GpuFrontend {
             ..Default::default()
         }))
         .ok()?;
+        // Without a handler, wgpu panics.
+        let failure = Arc::new(OnceLock::new());
+        let first = failure.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let _ = first.set(e.to_string());
+        }));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("front end"),
             source: wgpu::ShaderSource::Wgsl(include_str!("frontend.wgsl").into()),
@@ -108,9 +116,26 @@ impl GpuFrontend {
             dwt_v: pipeline("dwt_v"),
             dwt_h: pipeline("dwt_h"),
             adapter_name: info.name,
+            failure,
             device,
             queue,
         }))
+    }
+
+    /// Whether the GPU reported an error; everything fails from then on.
+    pub fn failed(&self) -> bool {
+        self.failure.get().is_some()
+    }
+
+    /// Makes the GPU report an error.
+    #[doc(hidden)]
+    pub fn break_for_test(&self) {
+        let _ = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("too large"),
+            size: u64::MAX / 8,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
     }
 
     /// Prepares for `source`-sized frames with these settings. `None` if the picture is not in
@@ -186,7 +211,17 @@ impl GpuFrontend {
                 init("level", bytemuck::bytes_of(&level), uniform)
             })
             .collect();
+        let work = |label, bytes| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes,
+                usage: storage,
+                mapped_at_creation: false,
+            })
+        };
         Some(Arc::new(Setup {
+            mid: work("mid", crop_w as u64 * vis.height as u64 * 12),
+            scratch: work("scratch", w as u64 * h as u64 * 12),
             frame: init("frame", bytemuck::bytes_of(&frame), uniform),
             weights: init("weights", bytemuck::cast_slice(&weights), storage),
             starts: init("starts", bytemuck::cast_slice(&starts), storage),
@@ -196,7 +231,8 @@ impl GpuFrontend {
             source,
             crop_w,
             rows: vis.height,
-            slots: Mutex::default(),
+            sources: Mutex::default(),
+            outputs: Mutex::default(),
             gpu: self.clone(),
         }))
     }
@@ -217,28 +253,36 @@ fn taps() -> ([f32; 5], [f32; 4]) {
 }
 
 /// Everything that stays the same from frame to frame, and the buffers frames take turns with.
+/// The GPU works on one frame at a time, so all share the work buffers.
 pub struct Setup {
     gpu: Arc<GpuFrontend>,
     frame: wgpu::Buffer,
     weights: wgpu::Buffer,
     starts: wgpu::Buffer,
     linear: wgpu::Buffer,
+    /// The picture after the vertical resize.
+    mid: wgpu::Buffer,
+    /// The planes between the two passes of a DWT level.
+    scratch: wgpu::Buffer,
     levels: Vec<wgpu::Buffer>,
     sizes: Vec<(u32, u32)>,
     source: (u32, u32),
     crop_w: u32,
     rows: u32,
-    slots: Mutex<Vec<Slot>>,
+    sources: Mutex<Vec<Source>>,
+    outputs: Mutex<Vec<Output>>,
 }
 
-/// One frame's buffers.
-#[derive(Debug)]
-struct Slot {
-    /// Mapped for writing while the slot is free.
-    src: wgpu::Buffer,
-    /// The coefficients; mapped for reading while [`Planes`] holds the slot.
+/// A source picture's buffer, mapped for writing while it is free.
+struct Source {
+    pixels: wgpu::Buffer,
+    resize: wgpu::BindGroup,
+}
+
+/// A frame's coefficients, mapped for reading while [`Planes`] holds them.
+struct Output {
     planes: wgpu::Buffer,
-    pixels: [wgpu::BindGroup; 2],
+    pixels: wgpu::BindGroup,
     /// Vertical and horizontal pass of each level.
     levels: Vec<[wgpu::BindGroup; 2]>,
 }
@@ -246,76 +290,87 @@ struct Slot {
 /// A frame the GPU is working on.
 pub struct Pending {
     setup: Arc<Setup>,
-    slot: Slot,
+    source: Source,
+    output: Output,
     submission: wgpu::SubmissionIndex,
     mapped: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
 }
 
 impl Setup {
-    fn slot(&self) -> Slot {
-        if let Some(s) = self.slots.lock().expect("slots").pop() {
-            return s;
-        }
-        let d = &self.gpu.device;
-        let buffer = |label, size: u64, usage, mapped_at_creation| {
-            d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: usage | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation,
-            })
-        };
-        let none = wgpu::BufferUsages::empty();
-        let (w, h) = self.sizes[0];
-        let area = w as u64 * h as u64;
-        // One pixel more than the frame, for the shader's two-word reads.
-        let bytes = (self.source.0 as u64 * self.source.1 as u64 * 6 + 8).next_multiple_of(8);
-        let src = buffer("source", bytes, wgpu::BufferUsages::MAP_WRITE, true);
-        let mid = buffer(
-            "mid",
-            self.crop_w as u64 * self.rows as u64 * 12,
-            none,
-            false,
-        );
-        let planes = buffer("planes", area * 12, wgpu::BufferUsages::MAP_READ, false);
-        let scratch = buffer("scratch", area * 12, none, false);
-        let bind = |p: &wgpu::ComputePipeline, buffers: &[(u32, &wgpu::Buffer)]| {
-            let entries: Vec<_> = buffers.iter().map(|(i, b)| bind_entry(*i, b)).collect();
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
+    fn bind(
+        &self,
+        pipeline: &wgpu::ComputePipeline,
+        buffers: &[(u32, &wgpu::Buffer)],
+    ) -> wgpu::BindGroup {
+        let entries: Vec<_> = buffers.iter().map(|(i, b)| bind_entry(*i, b)).collect();
+        self.gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &p.get_bind_group_layout(0),
+                layout: &pipeline.get_bind_group_layout(0),
                 entries: &entries,
             })
+    }
+
+    fn source_buffer(&self) -> Source {
+        if let Some(s) = self.sources.lock().expect("sources").pop() {
+            return s;
+        }
+        // At least two bytes more than the frame, for the shader's two-word reads.
+        let bytes = self.source.0 as u64 * self.source.1 as u64 * 6 + 2;
+        let pixels = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("source"),
+            size: bytes.next_multiple_of(8),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: true,
+        });
+        let buffers = [
+            (0, &self.frame),
+            (1, &pixels),
+            (2, &self.mid),
+            (3, &self.weights),
+            (4, &self.starts),
+        ];
+        Source {
+            resize: self.bind(&self.gpu.resize_v, &buffers),
+            pixels,
+        }
+    }
+
+    fn output_buffer(&self) -> Output {
+        if let Some(o) = self.outputs.lock().expect("outputs").pop() {
+            return o;
+        }
+        let planes = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("planes"),
+            size: self.scratch.size(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let buffers = [
+            (0, &self.frame),
+            (2, &self.mid),
+            (3, &self.weights),
+            (4, &self.starts),
+            (5, &self.linear),
+            (6, &planes),
+        ];
+        let level = |l| {
+            [
+                self.bind(&self.gpu.dwt_v, &[(0, l), (1, &planes), (2, &self.scratch)]),
+                self.bind(&self.gpu.dwt_h, &[(0, l), (1, &self.scratch), (2, &planes)]),
+            ]
         };
-        let common = [(0, &self.frame), (3, &self.weights), (4, &self.starts)];
-        let with = |more: &[(u32, &wgpu::Buffer)]| {
-            bind(
-                if more.len() == 2 {
-                    &self.gpu.resize_v
-                } else {
-                    &self.gpu.pixels
-                },
-                &[&common, more].concat(),
-            )
-        };
-        Slot {
-            pixels: [
-                with(&[(1, &src), (2, &mid)]),
-                with(&[(2, &mid), (5, &self.linear), (6, &planes)]),
-            ],
-            levels: self
-                .levels
-                .iter()
-                .map(|l| {
-                    [
-                        bind(&self.gpu.dwt_v, &[(0, l), (1, &planes), (2, &scratch)]),
-                        bind(&self.gpu.dwt_h, &[(0, l), (1, &scratch), (2, &planes)]),
-                    ]
-                })
-                .collect(),
-            src,
+        Output {
+            pixels: self.bind(&self.gpu.pixels, &buffers),
+            levels: self.levels.iter().map(level).collect(),
             planes,
         }
+    }
+
+    /// The size of the frames this takes.
+    pub fn source(&self) -> (u32, u32) {
+        self.source
     }
 
     /// Starts one frame, which must have the size this was set up for.
@@ -323,23 +378,20 @@ impl Setup {
         if (image.width(), image.height()) != self.source {
             return Err(gpu_error("the frame's size changed"));
         }
-        let slot = self.slot();
+        let (source, output) = (self.source_buffer(), self.output_buffer());
         let bytes: &[u8] = bytemuck::cast_slice(image.data());
         // Copies go in multiples of 4 bytes; the buffer is longer than the frame.
         let whole = bytes.len() & !3;
         {
-            let mut view = slot
-                .src
-                .slice(..)
-                .get_mapped_range_mut()
-                .map_err(gpu_error)?;
+            let view = source.pixels.slice(..).get_mapped_range_mut();
+            let mut view = view.map_err(gpu_error)?;
             view.slice(..whole).copy_from_slice(&bytes[..whole]);
             if whole < bytes.len() {
                 let last = [bytes[whole], bytes[whole + 1], 0, 0];
                 view.slice(whole..whole + 4).copy_from_slice(&last);
             }
         }
-        slot.src.unmap();
+        source.pixels.unmap();
         let g = &self.gpu;
         let mut enc = g.device.create_command_encoder(&Default::default());
         {
@@ -350,9 +402,9 @@ impl Setup {
                 pass.dispatch_workgroups(x.div_ceil(32), y.div_ceil(2), z);
             };
             let (w, h) = self.sizes[0];
-            run(&g.resize_v, &slot.pixels[0], self.crop_w, self.rows, 1);
-            run(&g.pixels, &slot.pixels[1], w, h, 1);
-            for ([v, hz], &(w, h)) in slot.levels.iter().zip(&self.sizes) {
+            run(&g.resize_v, &source.resize, self.crop_w, self.rows, 1);
+            run(&g.pixels, &output.pixels, w, h, 1);
+            for ([v, hz], &(w, h)) in output.levels.iter().zip(&self.sizes) {
                 run(&g.dwt_v, v, w, h.div_ceil(2), 3);
                 run(&g.dwt_h, hz, w.div_ceil(2), h, 3);
             }
@@ -360,15 +412,18 @@ impl Setup {
         let submission = g.queue.submit([enc.finish()]);
         let (tx, mapped) = mpsc::channel();
         let tx2 = tx.clone();
-        slot.planes
+        output
+            .planes
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
-        slot.src
+        source
+            .pixels
             .slice(..)
             .map_async(wgpu::MapMode::Write, move |r| drop(tx2.send(r)));
         Ok(Pending {
             setup: self.clone(),
-            slot,
+            source,
+            output,
             submission,
             mapped,
         })
@@ -389,11 +444,17 @@ impl Pending {
         for _ in 0..2 {
             self.mapped.recv().map_err(gpu_error)?.map_err(gpu_error)?;
         }
-        let view = self.slot.planes.slice(..).get_mapped_range();
+        if let Some(e) = self.setup.gpu.failure.get() {
+            return Err(gpu_error(e));
+        }
+        let mut sources = self.setup.sources.lock().expect("sources");
+        sources.push(self.source);
+        drop(sources);
+        let view = self.output.planes.slice(..).get_mapped_range();
         let (w, h) = self.setup.sizes[0];
         let mapped = Mapped {
             view: Some(view.map_err(gpu_error)?),
-            slot: Some(self.slot),
+            output: Some(self.output),
             setup: self.setup,
         };
         Ok(Planes::from_gpu(w as usize, h as usize, mapped))
@@ -407,7 +468,7 @@ fn gpu_error(e: impl std::fmt::Display) -> Error {
 /// Coefficients in a mapped GPU buffer. Dropping it frees the buffers for another frame.
 pub(crate) struct Mapped {
     view: Option<wgpu::BufferView>,
-    slot: Option<Slot>,
+    output: Option<Output>,
     setup: Arc<Setup>,
 }
 
@@ -426,9 +487,9 @@ impl std::fmt::Debug for Mapped {
 impl Drop for Mapped {
     fn drop(&mut self) {
         self.view = None; // before the buffer is unmapped
-        if let (Some(slot), Ok(mut slots)) = (self.slot.take(), self.setup.slots.lock()) {
-            slot.planes.unmap();
-            slots.push(slot);
+        if let (Some(o), Ok(mut free)) = (self.output.take(), self.setup.outputs.lock()) {
+            o.planes.unmap();
+            free.push(o);
         }
     }
 }

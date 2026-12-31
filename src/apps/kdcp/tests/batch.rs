@@ -66,6 +66,7 @@ fn import_and_make_uses_the_template_and_makes_a_valid_dcp() {
         Arc::new(PipelineRunner {
             config_dir: config.clone(),
             threads: None,
+            front_end: Default::default(),
         }),
         None,
         1,

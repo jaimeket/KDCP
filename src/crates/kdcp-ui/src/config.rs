@@ -14,6 +14,8 @@ pub struct Preferences {
     pub projects_folder: Option<PathBuf>,
     /// Encode threads (`None`: all cores).
     pub encode_threads: Option<usize>,
+    /// What prepares the picture for the encoder: `auto`, `gpu` or `cpu`.
+    pub front_end: String,
     /// Jobs run at the same time (each already uses every core).
     pub max_parallel_jobs: usize,
     /// Default JPEG2000 bandwidth for new films, Mbit/s.
@@ -41,6 +43,7 @@ impl Default for Preferences {
         Preferences {
             projects_folder: dirs_movies(),
             encode_threads: None,
+            front_end: "auto".into(),
             max_parallel_jobs: 1,
             default_bandwidth_mbps: 250,
             default_quality: "standard".into(),

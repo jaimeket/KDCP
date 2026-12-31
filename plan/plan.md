@@ -1637,6 +1637,8 @@ constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
 | 2026-12-31 | The name says `IAB`, not `ATMOS` | The ISDCF registry has replaced the old code |
 | 2026-12-31 | `kdcp edit` now keeps immersive audio; closed captions and other AuxData are still refused | The CPL model carries it since Phase 15 |
 | 2026-12-31 | IMF has no HDR, encryption, signing, 3D or subtitle fades | HDR needs PQ/HLG handling and mastering metadata in the whole colour path; encryption is not part of App 2E deliveries; IMSC1 has no fades |
+| 2026-12-31 | A make stops itself when the system's swap grows by more than half the RAM, and ends the process if it hasn't stopped 10 s later | A decoder leak panicked the Mac. Decoded surfaces belong to the kernel, so our own memory use doesn't show them |
+| 2026-12-31 | After a seek to a picture that isn't an IDR, software helps VideoToolbox again (it reverses part of Ketkino 104c330) | Without it some seeks gave the wrong pictures. It costs time: about 0.5 s per random seek in a 4K open-GOP file |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -2421,3 +2423,17 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
 - 2026-12-31 — **Phase 14 started, on the user's word. M0–M2 done, both gates passed** (GPUa.md, round 4).
   A free front end would give real makes +42–65% at 2K and +81–94% at 4K. The GPU does a 4K frame's
   front end in 23 ms (2K: 5.5), Tier-1 reads the result in place, and quality is within 0.002 dB.
+- 2026-12-31 — **Kernel panic during M4's long run: found and fixed. It was the video decoder, not the GPU
+  front end.** The run was the first to start at frame 4000 of the 4K Tears of Steel.
+  - **Cause:** after that seek VideoToolbox rejected some pictures. `ketkino-hw` never stopped waiting for
+    them, and kept every later 4K picture (10 MB each) as a kernel-owned surface. `kernel_task` reached
+    44 GB, macOS ran out of compressor segments (42 swap files), and `watchdogd` starved. The CPU
+    front end reads the same frames, so it would have done the same.
+  - **It also made wrong pictures:** that seek gave frames 4003, 4021, 4039 for 4000, 4001, 4002.
+  - **Fixed in Ketkino** (branch `fix/stuck-after-rejected-pictures`, to be merged before the pin moves): a failed picture blocks nothing, at most 32 pictures are held
+    back, and software fills in after an unclean seek. New test
+    `seeking_into_an_open_gop_file_loses_no_pictures` fails on the old code.
+  - **Safeguard in KDCP:** `kdcp-pipeline/src/memory.rs` (§13).
+  - The same make, 360 frames: done, swap flat. 343 tests passed, 8 ignored; clippy clean.
+  - **M3 and M4 stay open:** the five-minute runs still have to be done, and VideoToolbox surfaces
+    still go through a readback.

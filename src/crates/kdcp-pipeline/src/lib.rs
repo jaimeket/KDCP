@@ -20,13 +20,14 @@ pub mod cache;
 pub mod certs;
 pub mod edit;
 pub mod examine;
-#[cfg(feature = "frontend-probe")]
-mod frontend_probe;
+mod gpu;
+pub use gpu::FrontEnd;
 mod imf;
 mod immersive;
 pub mod j2k_source;
 pub mod kdm;
 mod make;
+mod memory;
 pub mod merge;
 pub mod preview;
 mod stereo;

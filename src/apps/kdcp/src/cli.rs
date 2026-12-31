@@ -890,6 +890,7 @@ pub fn batch_run(projects: &[PathBuf], threads: Option<usize>) -> anyhow::Result
         std::sync::Arc::new(PipelineRunner {
             config_dir: kdcp_pipeline::certs::config_dir(),
             threads,
+            front_end: Default::default(),
         }),
         None,
         1,

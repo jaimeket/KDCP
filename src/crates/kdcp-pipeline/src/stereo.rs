@@ -150,6 +150,7 @@ fn clone_job<'a>(j: &VideoJob<'a>) -> VideoJob<'a> {
         params: j.params,
         key: j.key.clone(),
         threads: j.threads,
+        front_end: j.front_end,
         cancel: j.cancel,
         progress: j.progress,
         burn: j.burn,

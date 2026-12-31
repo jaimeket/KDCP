@@ -88,6 +88,20 @@ impl Dialogs {
                         }
                     }
                 });
+                row(ui, &t, "Front end", |ui| {
+                    for (name, label) in [("auto", "Auto"), ("gpu", "GPU"), ("cpu", "CPU")] {
+                        ui.selectable_value(&mut p.front_end, name.to_string(), label);
+                    }
+                    ui.label(
+                        RichText::new("applies on next launch")
+                            .small()
+                            .color(t.text_faint),
+                    )
+                    .on_hover_text(
+                        "What resizes the picture, converts its colours and makes the wavelet \
+                         transform. Auto uses the GPU when a short test finds it faster",
+                    );
+                });
                 row(ui, &t, "Parallel jobs", |ui| {
                     let mut v = p.max_parallel_jobs as i64;
                     if kdcp_ui::widgets::hot_int(ui, &t, &mut v, 1..=4, "").changed() {

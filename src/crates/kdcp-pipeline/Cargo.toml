@@ -30,10 +30,6 @@ dirs.workspace = true
 tracing.workspace = true
 rayon.workspace = true
 
-[features]
-# Benchmark only (plan Phase 14, M1): `KDCP_J2K_FRONTEND=probe-gpu|probe-cpu`. Makes wrong pictures.
-frontend-probe = []
-
 [dev-dependencies]
 tempfile.workspace = true
 
