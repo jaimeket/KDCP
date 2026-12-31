@@ -2516,3 +2516,7 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **KDCP is 2.5× (2K) and 3.9× (4K) faster**, not the 4.8× and 6.5× measured against 2.16.8. Native DCP-o-matic is
     1.9× (2K) and 1.6× (4K) faster than 2.16.8. README and the v1.1.0 release notes corrected.
   - `kdcp verify`: KDCP clean at 2K and 4K; DCP-o-matic fails both only on `pkl-annotation-mismatch`, as 2.16.8 did.
+- 2026-12-31 — **README redone as a front page.** The detail moved to `src/docs/` (`features.md`, `benchmarks.md`,
+  `comparison.md`, `development.md` with the roadmap) and `CHANGELOG.md`. Benchmark charts, light and dark, come from
+  `src/scripts/benchmark_charts.py`. Corrected: native Apple Silicon is no longer listed as an advantage over easyDCP
+  and DCP-o-matic (both are native too), and the test suite, not every make, runs the outside verifiers.

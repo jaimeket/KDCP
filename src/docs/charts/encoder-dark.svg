@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" width="760" height="232" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>JPEG2000 encoder alone (longer is better)</title>
+<text x="0" y="18" font-size="17" font-weight="600" fill="#f0f6fc">JPEG2000 encoder alone (longer is better)</text>
+<text x="0" y="59" font-size="15" fill="#9198a1">2K Scope, 150 Mbit/s<tspan dx="10" font-weight="600" fill="#f0f6fc">2.1× faster</tspan></text>
+<path stroke="#3d444d" d="M195.5 72V124"/>
+<text x="184" y="89" font-size="15" text-anchor="end" font-weight="600" fill="#f0f6fc">KDCP</text>
+<path fill="#efc041" d="M196 74h490.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-490.0z"/>
+<text x="698.0" y="89" font-size="15" font-weight="600" fill="#f0f6fc">38.0 fps</text>
+<text x="184" y="117" font-size="15" text-anchor="end" fill="#f0f6fc">OpenJPEG 2.5</text>
+<path fill="#656c76" d="M196 102h228.7a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-228.7z"/>
+<text x="436.7" y="117" font-size="15" fill="#f0f6fc">17.9 fps</text>
+<text x="0" y="161" font-size="15" fill="#9198a1">4K Scope, 250 Mbit/s<tspan dx="10" font-weight="600" fill="#f0f6fc">2.6× faster</tspan></text>
+<path stroke="#3d444d" d="M195.5 174V226"/>
+<text x="184" y="191" font-size="15" text-anchor="end" font-weight="600" fill="#f0f6fc">KDCP</text>
+<path fill="#efc041" d="M196 176h179.3a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-179.3z"/>
+<text x="387.3" y="191" font-size="15" font-weight="600" fill="#f0f6fc">14.1 fps</text>
+<text x="184" y="219" font-size="15" text-anchor="end" fill="#f0f6fc">OpenJPEG 2.5</text>
+<path fill="#656c76" d="M196 204h66.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-66.2z"/>
+<text x="274.2" y="219" font-size="15" fill="#f0f6fc">5.4 fps</text>
+</svg>

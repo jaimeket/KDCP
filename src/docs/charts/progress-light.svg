@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" width="760" height="232" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>KDCP Standard, 1.1 against 1.0 (shorter is better)</title>
+<text x="0" y="18" font-size="17" font-weight="600" fill="#1f2328">KDCP Standard, 1.1 against 1.0 (shorter is better)</text>
+<text x="0" y="59" font-size="15" fill="#59636e">2K, 60 s of film<tspan dx="10" font-weight="600" fill="#1f2328">1.7× faster</tspan></text>
+<path stroke="#d1d9e0" d="M195.5 72V124"/>
+<text x="184" y="89" font-size="15" text-anchor="end" font-weight="600" fill="#1f2328">KDCP 1.1</text>
+<path fill="#b07d00" d="M196 74h146.5a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-146.5z"/>
+<text x="354.5" y="89" font-size="15" font-weight="600" fill="#1f2328">29 s</text>
+<text x="184" y="117" font-size="15" text-anchor="end" fill="#1f2328">KDCP 1.0</text>
+<path fill="#afb8c1" d="M196 102h258.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-258.2z"/>
+<text x="466.2" y="117" font-size="15" fill="#1f2328">50 s</text>
+<text x="0" y="161" font-size="15" fill="#59636e">4K, 30 s of film<tspan dx="10" font-weight="600" fill="#1f2328">1.8× faster</tspan></text>
+<path stroke="#d1d9e0" d="M195.5 174V226"/>
+<text x="184" y="191" font-size="15" text-anchor="end" font-weight="600" fill="#1f2328">KDCP 1.1</text>
+<path fill="#b07d00" d="M196 176h273.4a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-273.4z"/>
+<text x="481.4" y="191" font-size="15" font-weight="600" fill="#1f2328">53 s</text>
+<text x="184" y="219" font-size="15" text-anchor="end" fill="#1f2328">KDCP 1.0</text>
+<path fill="#afb8c1" d="M196 204h490.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-490.0z"/>
+<text x="698.0" y="219" font-size="15" fill="#1f2328">94 s</text>
+</svg>
