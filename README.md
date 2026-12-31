@@ -507,8 +507,8 @@ OpenJPEG in the same session):
 | 4K Scope, 250 Mbit/s, Standard | 9.4 fps | **15.6 fps** | +66% |
 | 4K, Maximum | 9.6 fps | **14.6 fps** | +52% |
 
-**Against easyDCP Creator+ 4.3.5 and DCP-o-matic 2.16.8** (KDCP 1.1.0, 2026-12-31). All three ran
-the same day on the same clips, one at a time, with no swapping. Times run from source file to
+**Against easyDCP Creator+ 4.3.5 and DCP-o-matic 2.18.53** (KDCP 1.1.0, 2026-12-31). All three ran
+the same day on the same clips, one at a time, with no swapping, each as a native Apple Silicon app. Times run from source file to
 finished DCP on the internal SSD, every frame encoded.
 
 *2K:* 60 s (1440 frames) of Tears of Steel, ProRes 422 HQ 1920×800, into 2K Scope.
@@ -516,25 +516,26 @@ finished DCP on the internal SSD, every frame encoded.
 |---|---|---|---|
 | **KDCP Standard** (the default; 3 runs) | **28.6–28.8 s** | **50.2** | 437 MB |
 | easyDCP (250 setting; 2 runs) | 58.8–59.8 s | 24.3 | 412 MB |
-| **KDCP Maximum, 150 Mbit/s** (2 runs) | **40.8–41.0 s** | **35.3** | 1120 MB |
-| DCP-o-matic, 150 Mbit/s (1 run) | 195.8 s | 7.4 | 1124 MB |
+| **KDCP Maximum, 150 Mbit/s** (2 runs) | **40.8–41.2 s** | **35.1** | 1120 MB |
+| DCP-o-matic, 150 Mbit/s (2 runs) | 100.4–100.5 s | 14.3 | 1124 MB |
 
 *4K:* 30 s (720 frames) of Tears of Steel 4K, ProRes 422 HQ 3840×1714, into 4K Flat (3996×2160).
 | | Time | fps | Picture |
 |---|---|---|---|
 | **KDCP Standard** (2 runs) | **52.6–53.2 s** | **13.6** | 743 MB |
 | easyDCP (250 setting; 2 runs) | 123.7–124.3 s | 5.8 | 739 MB |
-| **KDCP Maximum, 250 Mbit/s** (2 runs) | **55.8–56.3 s** | **12.9** | 905 MB |
-| DCP-o-matic, 250 Mbit/s (1 run) | 366.5 s | 2.0 | 913 MB |
+| **KDCP Maximum, 250 Mbit/s** (2 runs) | **57.6–58.1 s** | **12.4** | 905 MB |
+| DCP-o-matic, 250 Mbit/s (2 runs) | 225.6–230.8 s | 3.2 | 912 MB |
 
 - **KDCP is 2.1× (2K) and 2.3× (4K) faster than easyDCP.** The fair match is Standard: easyDCP's
   "250 Mbit/s" is a ceiling, and it encodes to a quality level. KDCP's picture is 6% larger at 2K
   and 1% larger at 4K.
-- **KDCP is 4.8× (2K) and 6.5× (4K) faster than DCP-o-matic.** The fair match is Maximum:
-  DCP-o-matic fills the bandwidth.
+- **KDCP is 2.5× (2K) and 3.9× (4K) faster than DCP-o-matic.** The fair match is Maximum:
+  DCP-o-matic fills the bandwidth. These two took turns in the same session.
 
 What to keep in mind:
-- The DCP-o-matic build here is Intel, running under Rosetta, which slows it down.
+- DCP-o-matic must be a recent version: 2.16.8, an Intel build under Rosetta, took about twice as
+  long (195.8 s at 2K, 366.5 s at 4K).
 - easyDCP ran as the demo, on the CPU (8 cores), with forced re-encoding.
 - Picture quality was not compared: the tools handle colour differently, and the easyDCP demo
   puts a watermark on the picture (Phase 10 has a colour-managed comparison task).
@@ -557,14 +558,14 @@ hardly changed. The older runs, including High and the bit-rate sweep, are in th
 ## Comparison with easyDCP and DCP-o-matic
 
 Compared with **easyDCP Creator+ 4.3.5** (Fraunhofer IIS; inspected and benchmarked here) and
-**DCP-o-matic 2.16**. "Separate" means the feature exists as another product or app from the
+**DCP-o-matic 2.16** (its speed and platforms: 2.18.53). "Separate" means the feature exists as another product or app from the
 same maker. The other tools' columns come from their manuals, from running them here, and from
 the inspection logged in plan.md. "Not checked" means we haven't confirmed it either way.
 
 | Feature | KDCP 1.1 | easyDCP Creator+ | DCP-o-matic 2 |
 |---|---|---|---|
 | **Licence / price** | MIT, free | Commercial (demo watermarks output) | GPL, free |
-| **Platforms** | macOS, Apple Silicon native | macOS, Windows | macOS, Windows, Linux (the macOS build tested here is Intel, under Rosetta) |
+| **Platforms** | macOS, Apple Silicon native | macOS, Windows | macOS, Windows, Linux (native on Apple Silicon in 2.18.53; 2.16.8 was Intel only) |
 | **JPEG2000 encoder** | Own, pure Rust (2.1–2.6× OpenJPEG) | Kakadu (commercial) | OpenJPEG |
 | **GPU encoding** | Partly: resize, colour and wavelet (entropy coding was slower on the M1) | CUDA, Windows only | NVIDIA via grok, recent versions |
 | **Network render nodes** | No (planned) | No | Yes (encode servers) |
@@ -593,7 +594,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Edit an existing DCP without the source** | **Yes:** trim, reels, encryption, re-encode, subtitles, metadata, merge | Yes (full editing) | Re-make with the DCP as content, combiner |
 | **IMF output** | Yes: Application 2E, SDR; no HDR | No (a separate product, IMF Studio) | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
-| **Speed, 60 s of 2K real footage** | **29 s** (Standard); 41 s (Maximum, 150 Mbit/s) | 59 s | 196 s (150 Mbit/s, under Rosetta) |
+| **Speed, 60 s of 2K real footage** | **29 s** (Standard); 41 s (Maximum, 150 Mbit/s) | 59 s | 100 s (150 Mbit/s) |
 
 **Where KDCP is ahead:**
 - KDMs, DKDMs, Player, Batch and QC are all in one app.

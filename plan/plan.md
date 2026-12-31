@@ -155,7 +155,7 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   extra bytes no longer pay, so the bandwidth (default 250 Mbit/s, the DCI maximum) is a ceiling.
   Measured on the M1 with 1.1.0 (2026-12-31), 60 s of Tears of Steel, 2K scope: Standard 29 s and
   437 MB, against easyDCP 4.3.5's 59 s and 412 MB. `Maximum` fills the budget: 41 s and 1120 MB at
-  150 Mbit/s, against DCP-o-matic 2.16.8's 196 s and 1124 MB (Intel build, Rosetta).
+  150 Mbit/s, against DCP-o-matic 2.18.53's 100 s and 1124 MB (native arm64).
   Always benchmark on real footage: a synthetic test pattern compresses far below the budget.
 - **The GPU prepares the picture** (Phase 14): crop, resize, colour, ICT, DWT and quantisation run in
   wgpu, and the CPU reads the coefficients in place for Tier-1. Real makes on the M1: +41–69% at 2K,
@@ -2507,3 +2507,12 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
 - 2026-12-31 — **1.1.0 released:** merged into `main` (fast-forward), tagged `v1.1.0`, first GitHub release, with the
   `.dmg` built before the version commit from the same sources. `cargo xtask ci`: 350 passed, 8 ignored. Released on
   the user's decision with the two open items of §10 (edited DCPs in both players, 5.1/7.1 listening) still to do.
+- 2026-12-31 — **DCP-o-matic benchmark redone with 2.18.53, native arm64.** 2.16.8, used earlier today, is Intel only and
+  ran under Rosetta. Same clips and settings, runs alternating KDCP / DCP-o-matic, Swapouts flat:
+  | | 2K Scope, 60 s, 150 Mbit/s | picture (bytes) | 4K Flat, 30 s, 250 Mbit/s | picture (bytes) |
+  |---|---|---|---|---|
+  | **KDCP 1.1.0 Maximum** | **41.15 / 40.83 s** | 1,119,557,443 | **58.09 / 57.59 s** | 904,697,299 |
+  | DCP-o-matic 2.18.53 | 100.51 / 100.39 s | 1,124,166,869 | 225.60 / 230.75 s | 912,453,668 |
+  - **KDCP is 2.5× (2K) and 3.9× (4K) faster**, not the 4.8× and 6.5× measured against 2.16.8. Native DCP-o-matic is
+    1.9× (2K) and 1.6× (4K) faster than 2.16.8. README and the v1.1.0 release notes corrected.
+  - `kdcp verify`: KDCP clean at 2K and 4K; DCP-o-matic fails both only on `pkl-annotation-mismatch`, as 2.16.8 did.
