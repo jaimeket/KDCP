@@ -9,7 +9,7 @@ KDCP (Ketcom DCP) is a free, open-source, fast and reliable **Digital Cinema Pac
 suite written in Rust. It is **one macOS app, `KDCP.app`**, with four modes (Editor, Player,
 Batch Converter, KDM Creator). All four modes share one render engine. Branding is in §2.5.
 
-**Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
+**Status: version 1.1.0, being prepared (2026-12-31); 1.0.0 was declared on 2026-10-13.** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
 inputs) on 2026-12-10, Phases 12 (editing existing DCPs) and 13 (parity with easyDCP) on 2026-12-31.
 Phase 15 (immersive audio) is built, and open until a real track has been tried. Open work, in order:
 Phase 14 (Metal acceleration test) closed the same day: the GPU front end is on by default. Next: Phase 10 and Phase 9 (other platforms), §8.
@@ -1649,6 +1649,7 @@ constraints), ST 430-12 (sync signal), ST 430-1 (KDM key type and flags).
 | 2026-12-31 | The same guard (now `kdcp-core/src/memory.rs`) covers the Player, the Editor's previews and screener export. Playback and previews compare with the last 5 minutes, not the start | User's request. A film runs for hours, and other programs' swap must not add up to a false alarm |
 | 2026-12-31 | KDCP ends itself only if swap is still growing 10 s after the alarm, and the Editor first copies unsaved changes to `Recovered` in the project folder | Stuck work that isn't growing is no danger, and ending the app loses changes |
 | 2026-12-31 | After a seek to a picture that isn't an IDR, software helps VideoToolbox again (it reverses part of Ketkino 104c330) | Without it some seeks gave the wrong pictures. It costs time: about 0.5 s per random seek in a 4K open-GOP file |
+| 2026-12-31 | The next release is **1.1.0**, not a new 1.0 | User decision. 1.0.0 was tagged on 2026-10-13, and two different apps must not share a number |
 
 ## 14. Progress log
 _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, known issues)`._
@@ -2477,3 +2478,6 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   - **Warnings that stay:** a subtitle that crosses a reel edge has no 2-frame gap at the join (a gap would
     flicker); a first reel under 5 s can't keep its blank subtitle clear of the first 4 s; a blind trim of an
     encrypted DCP leaves timed text longer than its reel (the CLI says so).
+- 2026-12-31 — **1.1.0 prepared:** workspace version 1.0.0 → 1.1.0, `KDCP-1.1.0-aarch64.dmg` built (ad-hoc signed).
+  **Left before it is released:** the manual checklist (§10), with an edited DCP in both players and the
+  5.1/7.1 listening check; then merge into `main` and tag `v1.1.0`.

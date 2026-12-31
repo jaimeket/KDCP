@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-audio"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ebur128",
  "kdcp-core",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-crypto"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "der",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-dcp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "kdcp-core",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-engine"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -2846,7 +2846,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-export"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "kdcp-core",
  "kdcp-j2k",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-image"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "fast_image_resize",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-imf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "kdcp-core",
  "kdcp-dcp",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-j2k"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-kdm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "kdcp-core",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "kdcp-core",
@@ -2939,7 +2939,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-mode-batch"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "egui",
  "kdcp-engine",
@@ -2949,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-mode-editor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-mode-kdm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "egui",
  "kdcp-core",
@@ -2988,7 +2988,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-mode-player"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "crossbeam-channel",
  "egui",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-mxf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "hmac",
@@ -3022,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-pipeline"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-playback"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "ebur128",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-project"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "kdcp-audio",
  "kdcp-core",
@@ -3091,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-subs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "kdcp-core",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-testkit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "kdcp-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "egui",
  "kdcp-core",
@@ -6939,7 +6939,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "resvg",

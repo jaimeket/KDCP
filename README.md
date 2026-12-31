@@ -17,8 +17,8 @@ It reads media through **Ketkino**, Ketcom's own Rust media engine (no FFmpeg in
 encodes JPEG2000 with its own encoder, and writes SMPTE (Bv2.1) and Interop DCPs. Every output
 is checked against three independent verifiers: ClairMeta, libdcp's `dcpverify` and KDCP's own.
 
-**Version 1.0.0** (declared 2026-10-13), with the bit-rate work of October and the sound-input
-work of December 2026 on top. The design and full roadmap are in [plan/plan.md](plan/plan.md); the
+**Version 1.1.0** (December 2026): what is new since 1.0 is listed
+[below](#new-in-11). The design and full roadmap are in [plan/plan.md](plan/plan.md); the
 JPEG2000 encoder's working log is in [plan/GPUa.md](plan/GPUa.md). The original brief and
 Ketkino's own plan are kept locally in `plan/` (`indea.md`, `ketkino.md`) and are not in the
 repository.
@@ -45,7 +45,7 @@ repository.
   - [Export](#export)
   - [Command line](#command-line)
   - [The app](#the-app)
-- [Improvements since 1.0](#improvements-since-10)
+- [New in 1.1](#new-in-11)
 - [Benchmarks](#benchmarks)
 - [Comparison with easyDCP and DCP-o-matic](#comparison-with-easydcp-and-dcp-o-matic)
 - [Pending features](#pending-features)
@@ -405,7 +405,7 @@ added sound_71.ts: sound
 
 ---
 
-## Improvements since 1.0
+## New in 1.1
 
 **Phase 8: bit rate and quality (October 2026)**
 - Quality presets (Standard, High, Maximum). Standard matches easyDCP's file size on real
@@ -585,7 +585,7 @@ Compared with **easyDCP Creator+ 4.3.5** (Fraunhofer IIS; inspected and benchmar
 same maker. The other tools' columns come from their manuals, from running them here, and from
 the inspection logged in plan.md. "Not checked" means we haven't confirmed it either way.
 
-| Feature | KDCP 1.0 | easyDCP Creator+ | DCP-o-matic 2 |
+| Feature | KDCP 1.1 | easyDCP Creator+ | DCP-o-matic 2 |
 |---|---|---|---|
 | **Licence / price** | MIT, free | Commercial (demo watermarks output) | GPL, free |
 | **Platforms** | macOS, Apple Silicon native | macOS, Windows | macOS, Windows, Linux (the macOS build tested here is Intel, under Rosetta) |
