@@ -438,11 +438,22 @@ added sound_71.ts: sound
   - The Player shows the signer over the picture, trims keep it in sync, and its KDMs keep
     forensic marks out of the channel.
 
+**Phase 14: picture preparation on the GPU (December 2026)**
+- Resize, colour conversion and the wavelet transform run on the Mac's GPU: **real makes are
+  41–69% faster at 2K and 52–66% at 4K** (M1). The rest of the encoder stays on the CPU.
+- The picture is the same to within 0.005 dB, not byte for byte.
+- On by default when a short test finds the GPU faster. Preferences › Front end, or
+  `KDCP_J2K_FRONTEND=cpu`, turns it off. Fades, burnt-in subtitles and IMFs use the CPU.
+- A make now stops itself when the computer is running out of memory.
+- **Fixed:** in some H.264 and HEVC files, a make that started part-way in could use the wrong
+  frames, or fill the computer's memory. Remake DCPs made from trimmed files of these kinds if
+  their picture or sync looks off.
+
 **Encoder speed, round 3 (December 2026)**
 - Our own Lanczos3 resize, and a faster colour conversion: **real makes +11% (2K) and +10%
   (4K)**.
 - λ estimates for High and Maximum (+3–9%), and a tuned Standard early stop (+9%, same size).
-- GPU encoding was measured again on the M1 and kept off: the serial MQ coder alone takes
+- GPU entropy coding (Tier-1) was measured again on the M1 and kept off: the serial MQ coder alone takes
   longer on the GPU than the whole Tier-1 stage does on the CPU.
 
 **Phase 11: every common sound format (December 2026)**
@@ -483,11 +494,20 @@ OpenJPEG in the same session):
 | OpenJPEG 2.5 | 17.9 fps | 5.4 fps | reference |
 | Speed-up | **2.12×** | **2.6×** | |
 
+**Real makes, picture prepared on the CPU and on the GPU** (2026-12-31; 20 s of film at 2K, 8 s at
+4K, no verification):
+| | CPU | GPU | |
+|---|---|---|---|
+| 2K Scope, 150 Mbit/s, Standard | 35.0 fps | **59.0 fps** | +69% |
+| 2K, Maximum | 29.4 fps | **41.5 fps** | +41% |
+| 4K Scope, 250 Mbit/s, Standard | 9.4 fps | **15.6 fps** | +66% |
+| 4K, Maximum | 9.6 fps | **14.6 fps** | +52% |
+
 **Against easyDCP Creator+ 4.3.5.**
 
 > **Note: these are older runs, from 16–17 October 2026.** They used KDCP 1.0 with the Phase 8
-> rate control, before encoder round 3 (December), which made real makes another 10–11%
-> faster. easyDCP is not installed on this machine now, so they were not re-run; the numbers
+> rate control, before encoder round 3 and the GPU front end (both December), which made real
+> makes much faster. easyDCP is not installed on this machine now, so they were not re-run; the numbers
 > come from the progress log in [plan/plan.md](plan/plan.md) §14. easyDCP ran as the demo, CPU encoder,
 > 8 cores, force re-encode, SMPTE 24 fps. Every output is a full make, from source file to a
 > verified DCP.
@@ -566,7 +586,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Licence / price** | MIT, free | Commercial (demo watermarks output) | GPL, free |
 | **Platforms** | macOS, Apple Silicon native | macOS, Windows | macOS, Windows, Linux (the macOS build tested here is Intel, under Rosetta) |
 | **JPEG2000 encoder** | Own, pure Rust (2.1–2.6× OpenJPEG) | Kakadu (commercial) | OpenJPEG |
-| **GPU encoding** | No (measured, slower on the M1) | CUDA, Windows only | NVIDIA via grok, recent versions |
+| **GPU encoding** | Partly: resize, colour and wavelet (entropy coding was slower on the M1) | CUDA, Windows only | NVIDIA via grok, recent versions |
 | **Network render nodes** | No (planned) | No | Yes (encode servers) |
 | **Constant-quality rate control** | Yes (Standard/High/Maximum) | Yes | No (fills the bandwidth) |
 | **Higher than 250 Mbit/s** | Opt-in, up to 500 | Yes | Advanced setting |
@@ -605,7 +625,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 
 **Where it is behind:**
 - Other platforms.
-- GPU and network rendering.
+- Network rendering, and entropy coding on the GPU.
 - CCAP tracks.
 - HDR in IMF.
 - Sign language video needs a VP9 file made elsewhere.
@@ -622,7 +642,7 @@ The plan is in [plan/plan.md](plan/plan.md) §8.
   from a VP9 file.
 
 Of what Creator+ has, KDCP then still lacks DTS:X aux data, CCAP, frame rates up to 120 fps
-and GPU encoding.
+and entropy coding on the GPU.
 
 **Phase 9: other platforms**
 - A universal (Intel + Apple Silicon) `KDCP.app`.
@@ -637,7 +657,7 @@ and GPU encoding.
   - Spanish and English UI;
   - Edit-menu clipboard items.
 - **Encoding:**
-  - GPU encoding on larger Apple GPUs (Pro/Max/Ultra);
+  - GPU entropy coding on larger Apple GPUs (Pro/Max/Ultra);
   - networked render nodes (`kdcp engine serve`);
   - calibrating the presets on more footage;
   - a bit-rate presets row;

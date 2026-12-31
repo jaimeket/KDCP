@@ -50,7 +50,7 @@
 | 2.5a Baseline + test material | **done 2026-10-08** | Baseline 19.1 fps 2K / 6.5 fps 4K; Tier-1 = 75% of time |
 | 2.5b Native CPU encoder: correctness | **done 2026-10-08** | 2K + 4K; PSNR within 0.08 dB of OpenJPEG; ClairMeta/dcpverify/our verifier clean; 9.7 fps 2K (unoptimised) |
 | 2.5c Native CPU encoder: speed | **closed 2026-10-10 at 2.0× (2K) / 2.25× (4K)** | Native is the default encoder; round 2 done in Phase 8 (see "Phase 8 speed round 2 log") |
-| 2.5d GPU front end (ICT/DWT/quant) | **planned as plan.md Phase 14 (2026-12-11)** | Metal test of resize + colour + ICT + DWT + quantise on the GPU, with go/no-go gates; log it below as "Round 4 log: Metal front end" |
+| 2.5d GPU front end (ICT/DWT/quant) | **done 2026-12-31, on by default** | Real makes +41–69% (2K), +52–66% (4K); see "Round 4 log: Metal front end" |
 | 2.5e GPU Tier-1 | **spike done 2026-10-08: correct but slow** | Byte-identical to CPU; GPU-only 7.4 fps vs CPU 16 fps on M1; hybrid split slower than CPU. **Awaiting user decision** (see Resume here) |
 | 2.5f Pipeline + integration | not started | |
 | 2.5g Report | not started | |
@@ -866,7 +866,33 @@ the front end also takes memory bandwidth from Tier-1.
 | PSNR against the CPU path, worst frame | −0.002 dB | −0.001 dB | 0.02 dB |
 | Size | −0.003% | −0.001% | 0.5% |
 
+**M3. In the pipeline** (`kdcp-pipeline/src/gpu.rs`). Three frames on the GPU, three extra workers.
+Uploads and results have separate buffer pools. The cache key names the front end. Any GPU error hands
+the rest of the job to the CPU. Keeping VideoToolbox surfaces on the GPU was dropped: 4% at best.
+
+**M4. Keep it.** Real makes from frame 5280 (480 frames at 2K, 192 at 4K), one run each, no swapping:
+| | CPU | GPU | gain |
+|---|---|---|---|
+| 2K Standard | 35.0 fps | 59.0 fps | **+69%** |
+| 2K Maximum | 29.4 | 41.5 | **+41%** |
+| 4K Standard | 9.4 | 15.6 | **+66%** |
+| 4K Maximum | 9.6 | 14.6 | **+52%** |
+
+- Three earlier interleaved pairs of 30 s (2K) and 15 s (4K) agree: +61%, +42%, +59%, +56%.
+- **Five minutes at 4K:** GPU 18.0 fps over 4,300 frames, CPU 9.3 over 2,700. At the same point (2,600
+  frames) 16.7 against 9.3. Neither slowed down; no thermal warnings.
+- **Nearly the whole film at 2K Standard on the GPU** (17,000 frames, 4 min 15 s): 66.6 fps, and the running average
+  stayed at 72–76 fps from the first minute on. The CPU was not run over the same length.
+- **Quality against the CPU path, worst frame:** 2K −0.004 dB (Standard), −0.005 (Maximum); 4K −0.0005 at both. Size
+  within 0.004%. (`bench_gpu_frontend --quality standard` used to run Maximum; fixed.)
+- **Oracles:** ClairMeta, dcpverify and our verifier pass all nine DCPs. dcpverify's only remark, frames close to
+  250 Mbit/s at 4K, is as common on the CPU's (76 and 76 frames; 92 and 93). OpenJPEG decodes all 4,300 long-run frames.
+- **Watch out:** always run long tests under a swap limit (plan.md §14, the kernel panic).
+
 ## Resume here
+
+**Round 4 (2026-12-31) is done:** the front end is on the GPU, so the CPU's time is now nearly all Tier-1 and
+rate control. The next gain has to come from there (item 4 below).
 
 **Round 3 (2026-12-09), after R3.0, R3.1.1, R3.1.4, R3.1.5, R3.2 (colour, resize), R3.3 (no-go
 on the M1) and the MP3 fix:**

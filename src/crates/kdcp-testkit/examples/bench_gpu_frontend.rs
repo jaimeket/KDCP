@@ -37,9 +37,10 @@ fn main() {
     } else {
         ((2048, 858), J2kParams::cinema_2k(150, FrameRate::FPS_24))
     };
-    if get("--quality").as_deref() == Some("maximum") {
-        params.quality = Quality::Maximum;
-    }
+    params.quality = match get("--quality").as_deref() {
+        Some("maximum") => Quality::Maximum,
+        _ => Quality::Standard,
+    };
     let select = StreamSelection {
         video: true,
         audio: None,

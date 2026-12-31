@@ -12,7 +12,7 @@ Batch Converter, KDM Creator). All four modes share one render engine. Branding 
 **Status: version 1.0.0 (2026-10-13).** Phase 8 (bitrate control) was reopened and closed on 2026-10-16/17, Phase 11 (sound
 inputs) on 2026-12-10, Phases 12 (editing existing DCPs) and 13 (parity with easyDCP) on 2026-12-31.
 Phase 15 (immersive audio) is built, and open until a real track has been tried. Open work, in order:
-Phase 14 (Metal acceleration test, **next**), then Phase 10 and Phase 9 (other platforms), §8.
+Phase 14 (Metal acceleration test) closed the same day: the GPU front end is on by default. Next: Phase 10 and Phase 9 (other platforms), §8.
 
 ---
 
@@ -23,9 +23,8 @@ Phase 14 (Metal acceleration test, **next**), then Phase 10 and Phase 9 (other p
    `README.md` and `image/` (the original brand files) stay at the repo root. The plans live in
    `plan/`: this file, `GPUa.md` (the encoder log), and the gitignored `indea.md` (the brief) and
    `ketkino.md` (Ketkino's plan).
-2. Phases 0–8 and 11–13 are closed. Phase 15 (immersive audio) waits for a real track (I6).
-   New work comes from Phase 14 (Metal acceleration test, next, time-boxed with go/no-go
-   gates), then Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
+2. Phases 0–8 and 11–14 are closed. Phase 15 (immersive audio) waits for a real track (I6).
+   New work comes from Phase 9 or Phase 10 in §8. Phase 10 is not ordered, so agree the
    next item with the user.
 3. When you finish a task, change `- [ ]` to `- [x]` **in this file**. Then add a dated line to
    §14, *Progress log*. Keep the log honest: say what was done, what was skipped, and what is
@@ -157,6 +156,9 @@ blue accent with the **KDCP brand palette** in §2.5. Build our own widgets on t
   Measured on the M1, 60 s of Tears of Steel, 2K scope: Standard 50 s and 439 MB, against
   easyDCP 4.3.5's 60 s and 426 MB, and our `Maximum` (fills the budget) 83 s and 1868 MB.
   Always benchmark on real footage: a synthetic test pattern compresses far below the budget.
+- **The GPU prepares the picture** (Phase 14): crop, resize, colour, ICT, DWT and quantisation run in
+  wgpu, and the CPU reads the coefficients in place for Tier-1. Real makes on the M1: +41–69% at 2K,
+  +52–66% at 4K. `FrontEnd::Auto` uses it when a 0.2 s test finds it worthwhile.
 - Later options: the grok encoder (AGPL, so only as an optional plugin) and remote encode
   servers.
 
@@ -1333,7 +1335,7 @@ encoding.
       - a §14 entry with the measurements (Q1 visual-weighting results, Q2 lossless sizes and
         speed, Q3 Photon output).
 
-### Phase 14 — Metal acceleration test (created 2026-12-11; **next, before Phase 12 E0**)
+### Phase 14 — Metal acceleration test (created 2026-12-11; **closed 2026-12-31: kept, on by default**)
 A time-boxed test of whether Apple's GPU (Metal) can speed up `kdcp make`. The user asked for it
 on 2026-12-11 after the NEON work of round 3 gave nothing. It is a **test with a go/no-go gate**,
 not a commitment to ship: if the gate fails, the numbers go into GPUa.md and the phase closes.
@@ -1421,7 +1423,10 @@ Metal front end"):
       If readback or copies cost more than the kernels, test native Metal shared buffers here
       (see Decisions) before failing the gate.
       - **Passed 2026-12-31** with wgpu: 23 ms per 4K frame, 4% of the CPU front end's time.
-- [ ] **M3. Pipeline integration (behind `KDCP_J2K_FRONTEND=gpu`).**
+- [x] **M3. Pipeline integration (behind `KDCP_J2K_FRONTEND=gpu`).**
+      - **Done 2026-12-31**, except the first item below, which was dropped: conversion and readback
+        cost about 13 ms of CPU per 4K frame out of about 390, so at best 4%. Every source
+        is uploaded. Frames with burnt-in subtitles or fades use the CPU front end.
       - **Hardware-decoded sources:** the VideoToolbox surface goes through `MetalImporter` into
         the GPU front end, on Ketkino's wgpu device, with no readback of RGB.
       - **Software-decoded sources and still images:** upload once, then the same path.
@@ -1432,7 +1437,7 @@ Metal front end"):
       - **Encode cache keys:** must include the front-end kind, because the output differs.
       - **Fallback:** if there is no adapter, or any GPU error, use the CPU front end for the
         rest of the job, with a log line. A job never fails because of the GPU.
-- [ ] **M4. Measure and decide.** Real `kdcp make`, as in M0, run as A/B pairs. Also run a
+- [x] **M4. Measure and decide.** Real `kdcp make`, as in M0, run as A/B pairs. Also run a
       **sustained 5-minute make** with `powermetrics` running, to see thermal throttling when the
       GPU and CPU are both loaded (this matters on a fanless Mac). Then the oracles: dcpverify,
       ClairMeta, our verifier, OpenJPEG decode of every frame, and the PSNR and size limits from
@@ -1443,7 +1448,10 @@ Metal front end"):
         at start agrees, and keep `KDCP_J2K_FRONTEND=cpu` as the way out. Add "Front end:
         Auto / GPU / CPU" to Preferences.
       - **If it fails:** leave the code behind the switch, like `GpuEncoder`, and record why.
-- [ ] **M5. Close:**
+      - **Passed 2026-12-31** (GPUa.md, round 4). `powermetrics` was not used (it needs root): speed over
+        time and `pmset -g therm` stood in for it, on a Mac mini, which has a fan. A
+        fanless Mac is still untested.
+- [x] **M5. Close:**
       - fmt, clippy `-D warnings` and `cargo test --workspace`, with the `gpu` feature on and
         off;
       - a new test: the GPU front end against the CPU front end within the quality limits, which
@@ -2435,5 +2443,9 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
     `seeking_into_an_open_gop_file_loses_no_pictures` fails on the old code.
   - **Safeguard in KDCP:** `kdcp-pipeline/src/memory.rs` (§13).
   - The same make, 360 frames: done, swap flat. 343 tests passed, 8 ignored; clippy clean.
-  - **M3 and M4 stay open:** the five-minute runs still have to be done, and VideoToolbox surfaces
-    still go through a readback.
+- 2026-12-31 — **Phase 14 closed: the GPU front end is kept, on by default** (GPUa.md, round 4). Real makes +41–69% at
+  2K and +52–66% at 4K (gate +10%), and steady over five minutes. Quality within 0.005 dB and size within 0.004%;
+  ClairMeta, dcpverify, our verifier and OpenJPEG clean.
+  - Tests: 343 passed, 8 ignored. With the `gpu` feature off, only `kdcp-j2k` was tested (46 passed, 1 ignored):
+    the pipeline always needs the feature.
+  - **Not checked:** other Macs (fanless, Pro/Max), and a DCP on a cinema server.
