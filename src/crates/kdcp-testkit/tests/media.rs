@@ -210,3 +210,47 @@ fn mp3_audio_after_a_seek_matches_ffmpeg_from_the_exact_time() {
         assert!(snr > 90.0, "{name}: SNR {snr:.1} dB against FFmpeg");
     }
 }
+
+/// A clip trimmed without encoding again (QuickTime, phones, `ffmpeg -c copy`) starts at a key
+/// frame before the cut, and an edit list hides the frames in between. They must stay hidden:
+/// shown, they put the picture ahead of the sound.
+#[test]
+fn frames_hidden_by_an_edit_list_stay_hidden() {
+    if require(Tool::Ffmpeg).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let whole = generate_clip(dir.path(), "whole.mov", &ClipSpec::default()).unwrap();
+    let cut = dir.path().join("cut.mov");
+    let (from, to) = (whole.to_str().unwrap(), cut.to_str().unwrap());
+    let args = ["-v", "error", "-ss", "0.52", "-i", from, "-c", "copy", to];
+    kdcp_testkit::run_tool(Tool::Ffmpeg, &args).unwrap();
+
+    let open = |p: &std::path::Path| KetkinoBackend.open(p, StreamSelection::default()).unwrap();
+    let mut expected = open(&whole);
+    expected.seek(0.52).unwrap();
+    let expected = expected.next_video().unwrap().unwrap();
+
+    let mut src = open(&cut);
+    let first = src.next_video().unwrap().unwrap();
+    assert!(first.time_seconds.abs() < 0.001, "{}", first.time_seconds);
+    assert!(
+        first.image.data() == expected.image.data(),
+        "the first frame is the one at the cut"
+    );
+    let mut frames = 1;
+    while src.next_video().unwrap().is_some() {
+        frames += 1;
+    }
+    assert_eq!(frames, 50 - 13);
+
+    // The same without reading the pictures, and after going back to the start.
+    let mut src = open(&cut);
+    let mut skipped = 0;
+    while src.skip_video().unwrap() {
+        skipped += 1;
+    }
+    assert_eq!(skipped, frames);
+    src.seek(0.0).unwrap();
+    assert!(src.next_video().unwrap().unwrap().image.data() == expected.image.data());
+}

@@ -11,6 +11,11 @@
 //! - [`EngineClient`] is the interface the GUI uses; [`LocalEngine`] runs in-process. A remote
 //!   (IPC) engine can implement the same trait later.
 
+/// Whether a folder holds a project a queue can run: a film or an edit of a DCP.
+pub fn is_project(dir: &std::path::Path) -> bool {
+    dir.join(kdcp_project::PROJECT_FILE).is_file() || kdcp_pipeline::edit::is_edit_project(dir)
+}
+
 mod local;
 pub mod runner;
 
@@ -38,6 +43,9 @@ pub enum JobSpec {
         #[serde(default)]
         overwrite: bool,
     },
+    /// Run the edit project in `project` (a folder holding `edit.kdcp`): a new DCP from an
+    /// existing one.
+    EditDcp { project: PathBuf },
     /// Re-examine every content item of a project and save it.
     Examine { project: PathBuf },
     /// Make a project from one media file (settings from `template`, a project folder or
@@ -53,6 +61,19 @@ pub enum JobSpec {
 }
 
 impl JobSpec {
+    /// The job that makes the DCP of a film or edit project.
+    pub fn for_project(project: PathBuf) -> JobSpec {
+        if kdcp_pipeline::edit::is_edit_project(&project) {
+            JobSpec::EditDcp { project }
+        } else {
+            JobSpec::MakeDcp {
+                project,
+                output: None,
+                overwrite: true,
+            }
+        }
+    }
+
     /// Short human title for lists ("Make DCP: My Film").
     pub fn title(&self) -> String {
         let name = |p: &PathBuf| {
@@ -61,6 +82,7 @@ impl JobSpec {
         };
         match self {
             JobSpec::MakeDcp { project, .. } => format!("Make DCP: {}", name(project)),
+            JobSpec::EditDcp { project } => format!("Edit DCP: {}", name(project)),
             JobSpec::Examine { project } => format!("Examine: {}", name(project)),
             JobSpec::ImportAndMake { media, .. } => format!("Import and make: {}", name(media)),
         }

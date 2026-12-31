@@ -19,14 +19,14 @@ pub struct BatchMode {
 
 /// Projects directly in `dir`, or `dir` itself if it is one.
 pub fn projects_in(dir: &Path) -> Vec<PathBuf> {
-    if dir.join(kdcp_project::PROJECT_FILE).is_file() {
+    if kdcp_engine::is_project(dir) {
         return vec![dir.to_path_buf()];
     }
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join(kdcp_project::PROJECT_FILE).is_file())
+        .filter(|p| kdcp_engine::is_project(p))
         .collect();
     v.sort();
     v
@@ -41,15 +41,11 @@ impl BatchMode {
     pub fn add_projects(&mut self, dir: &Path, ctx: &AppContext) -> usize {
         let found = projects_in(dir);
         for p in &found {
-            ctx.engine.submit(JobSpec::MakeDcp {
-                project: p.clone(),
-                output: None,
-                overwrite: true,
-            });
+            ctx.engine.submit(JobSpec::for_project(p.clone()));
         }
         self.message = Some(if found.is_empty() {
             format!(
-                "{} holds no KDCP projects (no project.kdcp).",
+                "{} holds no KDCP projects (no project.kdcp or edit.kdcp).",
                 dir.display()
             )
         } else {
@@ -375,7 +371,9 @@ impl BatchMode {
                     line(ui, "Output", o.display().to_string());
                 }
             }
-            JobSpec::Examine { project } => line(ui, "Project", project.display().to_string()),
+            JobSpec::EditDcp { project } | JobSpec::Examine { project } => {
+                line(ui, "Project", project.display().to_string())
+            }
             JobSpec::ImportAndMake {
                 media,
                 template,
@@ -415,7 +413,9 @@ impl BatchMode {
 /// The project a job works on, once it exists (an import's project appears when it finishes).
 fn project_of(spec: &JobSpec, state: &JobState) -> Option<PathBuf> {
     match spec {
-        JobSpec::MakeDcp { project, .. } | JobSpec::Examine { project } => Some(project.clone()),
+        JobSpec::MakeDcp { project, .. }
+        | JobSpec::EditDcp { project }
+        | JobSpec::Examine { project } => Some(project.clone()),
         JobSpec::ImportAndMake { .. } => match state {
             // The DCP sits inside its project folder.
             JobState::Done {

@@ -314,15 +314,24 @@ beeps on the same sample, lengths exact):
 
 ### Working with existing DCPs
 
-- **`kdcp edit`:** a new composition over the same track files (hard-linked, nothing is
-  re-encoded). It can change the title, content kind, ratings and markers, then re-hashes and
-  re-signs. It works on encrypted DCPs without their KDMs.
+- **Editing a DCP without its source**, in the Editor ("Edit DCP…", or "Edit…" in the Player) or
+  with `kdcp edit`. The result is always a new DCP; the original doesn't change.
+  - **Trim** the start and end, **split and join** reels, or cut reels to a fixed length.
+  - **Encrypt, decrypt or re-key**, with the DCP's KDM. An encrypted result comes with a DKDM.
+  - **Encode the picture again:** bit rate, quality, 2K ↔ 4K. It stays in X'Y'Z', so no colour is
+    lost to a trip through RGB.
+  - **Subtitles:** add, replace or remove them.
+  - **Metadata:** title, content kind, ratings and markers.
+  - It works on SMPTE, Interop, 3D and version files (kept as VF, or flattened with their OV).
+  - Frames are copied without decoding unless the picture is encoded again, and track files that
+    don't change are hard links, which take no space. Trims and metadata work on encrypted DCPs
+    without their KDM.
+  - An edit is a project like any other: it can be saved, undone, queued in Batch, cancelled and
+    resumed. A DCP with closed captions or Atmos is refused, because the edit would lose them.
 - **`kdcp merge`:** join compositions into one, reel by reel. Different 2K/4K and 2D/3D parts
   are allowed (with a warning), and nothing is decoded.
 - **Copy modes:** a DCP's picture MXF or a `.j2c` folder can be content; conforming frames are
   copied, not re-encoded.
-- Re-encoding, decrypting, trimming, reel changes and subtitle edits are the next phase (see
-  [Pending features](#pending-features)).
 
 ### Export
 
@@ -343,7 +352,8 @@ kdcp make <project> [-o DIR]               make the DCP (prints fps, mean/peak b
 kdcp verify <dcp>                          structure, hashes, signatures, J2K, Bv2.1
 kdcp qc <dcp> [--kdm k.xml] [--html r.html]
 kdcp info <project|dcp|mxf>                describe it
-kdcp edit <dcp> -o OUT [--title …] [--marker FFEC=…]
+kdcp edit <dcp> -o OUT [--trim-start 2s] [--split-at 20m] [--join 1-2] [--encrypt|--decrypt|--rekey]
+          [--kdm k.xml] [--bandwidth 100] [--resolution 2k] [--add-subs es.srt] [--dry-run] …
 kdcp merge A B:1 -o OUT
 kdcp subs in.srt -o out.mxf [--fade-in 0.1]
 kdcp export <dcp> -o screener.mp4 [--kdm k.xml]
@@ -540,7 +550,7 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 | **Sign language video (RDD 52)** | No | Yes | Not checked |
 | **Subtitles: SRT/ASS/XML in, burn-in, fades** | Yes | Yes | Yes |
 | **VF / OV** | Yes, also encrypted | Yes | Yes |
-| **Edit an existing DCP without the source** | Metadata, merge, copy modes (re-encode next) | Yes (full editing) | Re-make with the DCP as content, combiner |
+| **Edit an existing DCP without the source** | **Yes:** trim, reels, encryption, re-encode, subtitles, metadata, merge | Yes (full editing) | Re-make with the DCP as content, combiner |
 | **IMF output** | No (out of scope) | Yes | No |
 | **Command line** | Full (`kdcp …`) | Not checked | Yes (`dcpomatic2_cli`, `dcpomatic2_create`) |
 | **Speed, 60 s of 2K real footage** | **50 s** (Standard, Oct 2026) | 60 s (Oct 2026) | 5.5× slower than KDCP at 150 Mbit/s (measured) |
@@ -558,29 +568,21 @@ the inspection logged in plan.md. "Not checked" means we haven't confirmed it ei
 - GPU and network rendering.
 - Atmos/IAB and CCAP tracks.
 - Lossless and 12-bit output, IMF, visual weighting and sign-language video (Phase 13).
-- Full editing of existing DCPs, which is the next phase (Phase 12).
 
 ---
 
 ## Pending features
 
-The plan is in [plan/plan.md](plan/plan.md) §8. **Next, Phase 12: editing existing DCPs** (current
-focus). All of these write a new DCP:
-- Decrypt with a KDM; encrypt or re-key with new keys and a DKDM.
-- Trim the start or end; split and join reels (frames copied, no decoding).
-- Re-encode the picture: bit rate, quality, 2K↔4K, staying in XYZ.
-- Add, replace or remove subtitles.
-- All of the above for 3D, Interop and VF DCPs.
-- An "Open DCP to edit" project in the Editor, queued as Batch jobs.
+The plan is in [plan/plan.md](plan/plan.md) §8.
 
-**Then, Phase 13: parity with easyDCP Creator+.**
+**Phase 13: parity with easyDCP Creator+.**
 - **Visual weighting:** JPEG2000 CSF weights for a viewing distance, as an option.
 - **Lossless, 12-bit and 4:2:2 JPEG2000:** for masters and IMF, not for DCPs.
 - **IMF output** (SMPTE ST 2067, Application 2E), checked with Netflix Photon.
 - **Sign language video track** (RDD 52). It is VP9 in sound channel 15; how to encode the VP9
   is still an open question.
 
-With Phase 12, these close every "behind" row in the comparison table except Atmos/DTS:X aux
+These close every "behind" row in the comparison table except Atmos/DTS:X aux
 data, CCAP and GPU encoding.
 
 **Phase 9: other platforms**

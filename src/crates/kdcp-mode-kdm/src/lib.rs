@@ -950,8 +950,10 @@ impl Mode for KdmMode {
 
     fn on_navigate(&mut self, req: &NavRequest, ctx: &mut AppContext) {
         self.ensure_db(ctx);
-        if let NavRequest::MakeKdms { project, cpl } = req {
-            self.set_project(project, Some(*cpl));
+        match req {
+            NavRequest::MakeKdms { project, cpl } => self.set_project(project, Some(*cpl)),
+            NavRequest::MakeKdmsFromDkdm(path) => self.load_dkdm(path, ctx),
+            _ => {}
         }
     }
 }

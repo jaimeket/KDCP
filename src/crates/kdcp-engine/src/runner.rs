@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use kdcp_pipeline::edit::EditJob;
 use kdcp_pipeline::{CancelToken, MakeOptions, Progress, make_dcp};
 use kdcp_project::Film;
 
@@ -72,25 +73,61 @@ impl PipelineRunner {
             summary.push_str(&format!("; warning: {w}"));
         }
         if let Some(r) = &made.report {
-            let errors = r.errors().count();
-            if errors > 0 {
-                return Ok(JobState::Failed {
-                    error: format!(
-                        "verification found {errors} error(s): {}",
-                        r.errors()
-                            .map(|f| f.message.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    ),
-                });
+            if let Some(failed) = verification_failure(r) {
+                return Ok(failed);
             }
-            let warnings = r.findings.len() - errors;
+            let warnings = r.findings.iter().filter(|f| f.code != "ok").count();
             if warnings > 0 {
                 summary.push_str(&format!("; {warnings} verifier note(s)"));
             }
         }
         Ok(JobState::Done {
             output: Some(made.dir),
+            summary,
+        })
+    }
+
+    fn edit(
+        &self,
+        project: &Path,
+        cancel: &CancelToken,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> anyhow::Result<JobState> {
+        let mut job = EditJob::load(project)?.resolved(project)?;
+        // A result inside the project folder belongs to it: running it again replaces it. One
+        // elsewhere is only replaced when the project says so.
+        job.overwrite |= job.output.starts_with(project);
+        let start = std::time::Instant::now();
+        let done = job.run(&self.config_dir, self.threads, cancel, Some(progress))?;
+        let mut summary = format!(
+            "{} frames, {} reel(s) in {:.0} s",
+            done.frames,
+            done.reels,
+            start.elapsed().as_secs_f64()
+        );
+        if done.encoded + done.cached > 0 {
+            summary += &format!(
+                "; {} pictures encoded, {} from an interrupted run",
+                done.encoded, done.cached
+            );
+        }
+        if let Some(d) = &done.dkdm {
+            summary += &format!("; DKDM: {}", d.display());
+        }
+        for n in &done.notes {
+            summary += &format!("; note: {n}");
+        }
+        if let Some(r) = &done.report {
+            if let Some(failed) = verification_failure(r) {
+                return Ok(failed);
+            }
+            let notes = r.findings.iter().filter(|f| f.code != "ok").count();
+            if notes > 0 {
+                summary += &format!("; {notes} verifier note(s)");
+            }
+        }
+        Ok(JobState::Done {
+            output: Some(done.dir),
             summary,
         })
     }
@@ -142,6 +179,18 @@ impl PipelineRunner {
     }
 }
 
+/// The failed state for a report with errors.
+fn verification_failure(r: &kdcp_dcp::verify::Report) -> Option<JobState> {
+    let errors: Vec<&str> = r.errors().map(|f| f.message.as_str()).collect();
+    (!errors.is_empty()).then(|| JobState::Failed {
+        error: format!(
+            "verification found {} error(s): {}",
+            errors.len(),
+            errors.join("; ")
+        ),
+    })
+}
+
 impl JobRunner for PipelineRunner {
     fn run(
         &self,
@@ -155,6 +204,7 @@ impl JobRunner for PipelineRunner {
                 output,
                 overwrite,
             } => self.make(project, output.clone(), *overwrite, cancel, progress),
+            JobSpec::EditDcp { project } => self.edit(project, cancel, progress),
             JobSpec::Examine { project } => self.examine(project),
             JobSpec::ImportAndMake {
                 media,

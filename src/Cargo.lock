@@ -2938,6 +2938,7 @@ dependencies = [
 name = "kdcp-mode-editor"
 version = "1.0.0"
 dependencies = [
+ "anyhow",
  "crossbeam-channel",
  "egui",
  "kdcp-audio",
@@ -2946,7 +2947,9 @@ dependencies = [
  "kdcp-engine",
  "kdcp-image",
  "kdcp-kdm",
+ "kdcp-mxf",
  "kdcp-pipeline",
+ "kdcp-playback",
  "kdcp-project",
  "kdcp-subs",
  "kdcp-ui",

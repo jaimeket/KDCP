@@ -114,6 +114,12 @@ fn colour_space_name(m: ColourMatrix) -> &'static str {
     }
 }
 
+fn half_frame(info: &MediaInfo) -> f64 {
+    info.video
+        .as_ref()
+        .map_or(0.0, |v| 0.5 / v.frame_rate.to_f64())
+}
+
 fn seconds(t: Timestamp) -> f64 {
     t.seconds()
 }
@@ -258,12 +264,14 @@ impl KetkinoSource {
                 a.layout = layout_name(channels);
             }
         }
+        let half_frame = half_frame(&info);
         Ok(KetkinoSource {
             info,
             reader,
             video,
             audio,
-            discard_before: None,
+            // Frames before zero are there to be decoded, not shown: an edit list hides them.
+            discard_before: Some(-half_frame),
             audio_from: None,
             convert,
             primed_video,
@@ -342,11 +350,7 @@ impl MediaSource for KetkinoSource {
         (self.primed_video, self.primed_audio) = (None, None);
         // Keep frames that start within half a frame of the target, so a seek to a frame
         // boundary returns that frame despite timestamp rounding.
-        let half_frame = self
-            .info
-            .video
-            .as_ref()
-            .map_or(0.0, |v| 0.5 / v.frame_rate.to_f64());
+        let half_frame = half_frame(&self.info);
         self.discard_before = Some(seconds - half_frame);
         self.audio_from = Some(seconds);
         Ok(())

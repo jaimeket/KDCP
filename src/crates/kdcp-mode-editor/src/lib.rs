@@ -7,6 +7,7 @@
 
 mod content;
 mod dcp;
+mod edit;
 mod fit;
 mod hints;
 mod preview;
@@ -24,6 +25,7 @@ use kdcp_project::{Content, Examined, Film};
 use kdcp_ui::widgets::tab_bar;
 use kdcp_ui::{AppContext, MenuCommand, Mode, ModeId, NavRequest, Tokens};
 
+pub use edit::EditSession;
 pub use session::Session;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,12 +47,16 @@ struct NewFilm {
     folder: PathBuf,
     /// A template to start from (from `<config>/templates`).
     template: Option<PathBuf>,
+    /// The project edits this DCP instead of being a new film.
+    edit_of: Option<PathBuf>,
 }
 
 type ExamineResult = (Uuid, Result<Examined, String>);
 
 pub struct EditorMode {
     session: Option<Session>,
+    /// An open edit project (then there is no `session`).
+    edit: Option<EditSession>,
     selected: Option<usize>,
     left_tab: LeftTab,
     content_tab: content::Tab,
@@ -70,6 +76,7 @@ impl Default for EditorMode {
         let (examine_tx, examine_rx) = unbounded();
         EditorMode {
             session: None,
+            edit: None,
             selected: None,
             left_tab: LeftTab::default(),
             content_tab: content::Tab::default(),
@@ -92,12 +99,68 @@ impl EditorMode {
         self.session.as_ref()
     }
 
+    /// The open edit project, if any.
+    pub fn edit(&self) -> Option<&EditSession> {
+        self.edit.as_ref()
+    }
+
+    fn dirty(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::dirty)
+            || self.edit.as_ref().is_some_and(EditSession::dirty)
+    }
+
+    fn can_undo(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::can_undo)
+            || self.edit.as_ref().is_some_and(EditSession::can_undo)
+    }
+
+    fn can_redo(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::can_redo)
+            || self.edit.as_ref().is_some_and(EditSession::can_redo)
+    }
+
+    fn undo(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.undo();
+        }
+        if let Some(e) = &mut self.edit {
+            e.undo();
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.redo();
+        }
+        if let Some(e) = &mut self.edit {
+            e.redo();
+        }
+    }
+
+    fn open_edit(&mut self, dir: &Path, ctx: &mut AppContext) {
+        match EditSession::open(dir, &ctx.config_dir) {
+            Ok(e) => {
+                ctx.prefs.add_recent(dir);
+                ctx.prefs_dirty = true;
+                ctx.log(format!("Opened {}", dir.display()));
+                self.session = None;
+                self.preview.playing = false;
+                self.edit = Some(e);
+            }
+            Err(e) => self.error = Some(format!("Could not open {}: {e:#}", dir.display())),
+        }
+    }
+
     pub fn open(&mut self, dir: &Path, ctx: &mut AppContext) {
+        if kdcp_pipeline::edit::is_edit_project(dir) {
+            return self.open_edit(dir, ctx);
+        }
         match Session::open(dir) {
             Ok(s) => {
                 ctx.prefs.add_recent(dir);
                 ctx.prefs_dirty = true;
                 ctx.log(format!("Opened {}", dir.display()));
+                self.edit = None;
                 self.session = Some(s);
                 self.selected = None;
                 self.preview.position = 0;
@@ -203,6 +266,14 @@ impl EditorMode {
     }
 
     fn save(&mut self, ctx: &mut AppContext) -> bool {
+        if let Some(e) = &mut self.edit {
+            if let Err(e) = e.save() {
+                ctx.log(format!("Save failed: {e:#}"));
+                self.error = Some(format!("Save failed: {e:#}"));
+                return false;
+            }
+            return true;
+        }
         let Some(s) = &mut self.session else {
             return false;
         };
@@ -220,17 +291,20 @@ impl EditorMode {
         if !self.save(ctx) {
             return;
         }
-        let Some(s) = &self.session else { return };
-        if s.film.content.iter().any(|c| c.examined.is_none()) {
-            self.error = Some("Wait for the content to be examined.".into());
+        let (dir, name) = if let Some(e) = &mut self.edit {
+            e.show_jobs();
+            (e.dir.clone(), e.name())
+        } else if let Some(s) = &self.session {
+            if s.film.content.iter().any(|c| c.examined.is_none()) {
+                self.error = Some("Wait for the content to be examined.".into());
+                return;
+            }
+            (s.dir.clone(), s.film.name.clone())
+        } else {
             return;
-        }
-        let id = ctx.engine.submit(JobSpec::MakeDcp {
-            project: s.dir.clone(),
-            output: None,
-            overwrite: true,
-        });
-        ctx.log(format!("Queued: make DCP of {}", s.film.name));
+        };
+        let id = ctx.engine.submit(JobSpec::for_project(dir));
+        ctx.log(format!("Queued: make DCP of {name}"));
         self.last_job = Some(id);
         if batch {
             ctx.nav.push(NavRequest::ShowJob(id));
@@ -317,11 +391,19 @@ impl EditorMode {
         if cmd && pressed(egui::Key::M) {
             self.make(ctx, false);
         }
-        if let Some(s) = &mut self.session
-            && cmd
-            && pressed(egui::Key::Z)
-        {
-            if shift { s.redo() } else { s.undo() }
+        if cmd && pressed(egui::Key::Z) {
+            if shift { self.redo() } else { self.undo() }
+        }
+        if !typing && let Some(e) = &mut self.edit {
+            if pressed(egui::Key::Space) {
+                e.toggle_play();
+            }
+            if pressed(egui::Key::ArrowLeft) {
+                e.step(-1);
+            }
+            if pressed(egui::Key::ArrowRight) {
+                e.step(1);
+            }
         }
         if !typing && self.session.is_some() {
             if pressed(egui::Key::Space) {
@@ -345,7 +427,34 @@ impl EditorMode {
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(".")),
             template: None,
+            edit_of: None,
         });
+    }
+
+    /// Asks where the project that edits the DCP in `dcp` goes.
+    fn start_edit(&mut self, dcp: &Path, ctx: &AppContext) {
+        let title = match kdcp_dcp::reader::Dcp::open(dcp) {
+            Ok(d) if !d.cpls.is_empty() => d.cpls[0].cpl.content_title.clone(),
+            Ok(_) => {
+                self.error = Some(format!("{} has no composition", dcp.display()));
+                return;
+            }
+            Err(e) => {
+                self.error = Some(format!("{} is not a DCP: {e}", dcp.display()));
+                return;
+            }
+        };
+        self.start_new(ctx);
+        if let Some(n) = &mut self.new_film {
+            n.name = format!("{} edit", kdcp_project::safe_name(&title));
+            n.edit_of = Some(dcp.to_path_buf());
+        }
+    }
+
+    fn choose_edit(&mut self, ctx: &AppContext) {
+        if let Some(dir) = kdcp_ui::files::choose_folder("Choose the DCP to edit") {
+            self.start_edit(&dir, ctx);
+        }
     }
 
     fn choose_open(&mut self, ctx: &mut AppContext) {
@@ -365,6 +474,13 @@ impl EditorMode {
                 self.choose_open(ctx);
             }
             if ui
+                .button("Edit DCP…")
+                .on_hover_text("Change a finished DCP without its source")
+                .clicked()
+            {
+                self.choose_edit(ctx);
+            }
+            if ui
                 .add_enabled(
                     self.session.is_some(),
                     egui::Button::new("Save as template"),
@@ -380,7 +496,7 @@ impl EditorMode {
                     Err(e) => self.error = Some(format!("Could not save the template: {e}")),
                 }
             }
-            let dirty = self.session.as_ref().is_some_and(Session::dirty);
+            let dirty = self.dirty();
             if ui
                 .add_enabled(dirty, egui::Button::new("Save"))
                 .on_hover_text("⌘S")
@@ -389,25 +505,20 @@ impl EditorMode {
                 self.save(ctx);
             }
             ui.separator();
-            let (can_undo, can_redo) = self
-                .session
-                .as_ref()
-                .map_or((false, false), |s| (s.can_undo(), s.can_redo()));
+            let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
             if ui
                 .add_enabled(can_undo, egui::Button::new("Undo"))
                 .on_hover_text("Undo (⌘Z)")
                 .clicked()
-                && let Some(s) = &mut self.session
             {
-                s.undo();
+                self.undo();
             }
             if ui
                 .add_enabled(can_redo, egui::Button::new("Redo"))
                 .on_hover_text("Redo (⇧⌘Z)")
                 .clicked()
-                && let Some(s) = &mut self.session
             {
-                s.redo();
+                self.redo();
             }
             if self.session.as_ref().is_some_and(|s| s.film.dcp.encrypted) {
                 ui.separator();
@@ -426,14 +537,19 @@ impl EditorMode {
                     self.make_self_kdm(ctx);
                 }
             }
-            if let Some(s) = &self.session {
+            let name = match (&self.session, &self.edit) {
+                (Some(s), _) => Some(s.film.name.clone()),
+                (None, Some(e)) => Some(e.name()),
+                (None, None) => None,
+            };
+            if let Some(name) = name {
                 ui.separator();
                 ui.label(
-                    RichText::new(&s.film.name)
+                    RichText::new(name)
                         .family(kdcp_ui::fonts::semibold())
                         .color(t.text_strong),
                 );
-                if s.dirty() {
+                if dirty {
                     ui.label(RichText::new("● unsaved").small().color(t.text_faint));
                 }
             }
@@ -442,7 +558,8 @@ impl EditorMode {
                 let can_make = self
                     .session
                     .as_ref()
-                    .is_some_and(|s| !s.film.content.is_empty());
+                    .is_some_and(|s| !s.film.content.is_empty())
+                    || self.edit.is_some();
                 let make =
                     egui::Button::new(RichText::new("Make DCP").color(t.on_accent)).fill(t.accent);
                 if ui.add_enabled(can_make, make).on_hover_text("⌘M").clicked() {
@@ -471,11 +588,12 @@ impl EditorMode {
             ui.add_space(12.0);
             ui.label(RichText::new("Make a DCP").size(20.0).color(t.text_strong));
             ui.label(
-                RichText::new("Start a new film or open one you've made before.").color(t.text_dim),
+                RichText::new("Start a new film, open one you've made before, or edit a DCP.")
+                    .color(t.text_dim),
             );
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 210.0).max(0.0) / 2.0);
+                ui.add_space((ui.available_width() - 300.0).max(0.0) / 2.0);
                 let new =
                     egui::Button::new(RichText::new("New film").color(t.on_accent)).fill(t.accent);
                 if ui.add(new).clicked() {
@@ -483,6 +601,9 @@ impl EditorMode {
                 }
                 if ui.button("Open film…").clicked() {
                     self.choose_open(ctx);
+                }
+                if ui.button("Open DCP to edit…").clicked() {
+                    self.choose_edit(ctx);
                 }
             });
             let recent: Vec<PathBuf> = ctx
@@ -519,7 +640,19 @@ impl EditorMode {
         let mut cancel = false;
         egui::Modal::new(egui::Id::new("new-film")).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new("New film").size(16.0).color(t.text_strong));
+            let title = if nf.edit_of.is_some() {
+                "Edit a DCP"
+            } else {
+                "New film"
+            };
+            ui.label(RichText::new(title).size(16.0).color(t.text_strong));
+            if let Some(dcp) = &nf.edit_of {
+                ui.label(
+                    RichText::new(format!("The DCP itself doesn't change: {}", dcp.display()))
+                        .small()
+                        .color(t.text_dim),
+                );
+            }
             ui.add_space(8.0);
             kdcp_ui::widgets::row(ui, &t, "Name", |ui| {
                 ui.add(egui::TextEdit::singleline(&mut nf.name).desired_width(240.0))
@@ -538,7 +671,7 @@ impl EditorMode {
                 }
             });
             let templates = kdcp_project::templates::list(&ctx.config_dir);
-            if !templates.is_empty() {
+            if !templates.is_empty() && nf.edit_of.is_none() {
                 kdcp_ui::widgets::row(ui, &t, "Template", |ui| {
                     let current = nf
                         .template
@@ -579,7 +712,16 @@ impl EditorMode {
                 nf.folder.clone(),
                 nf.template.clone(),
             );
+            let edit_of = nf.edit_of.clone();
             self.new_film = None;
+            if let Some(dcp) = edit_of {
+                let dir = folder.join(&name);
+                match EditSession::create(&dir, &dcp) {
+                    Ok(()) => self.open_edit(&dir, ctx),
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+                return;
+            }
             self.create(ctx, &name, &folder, template.as_deref());
         } else if cancel {
             self.new_film = None;
@@ -768,10 +910,17 @@ impl EditorMode {
                                 });
                             }
                         }
+                        let dkdm = kdcp_pipeline::edit::dkdm_path(dir);
+                        if self.edit.is_some()
+                            && dkdm.is_file()
+                            && ui.button("Make KDMs…").clicked()
+                        {
+                            ctx.nav.push(NavRequest::MakeKdmsFromDkdm(dkdm));
+                        }
                         if ui.button("Show").clicked() {
                             kdcp_ui::jobs::reveal(dir);
                         }
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("×").clicked() {
                             self.last_job = None;
                         }
                     });
@@ -787,7 +936,7 @@ impl EditorMode {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("⚠ {e}")).color(t.danger));
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("×").clicked() {
                             self.error = None;
                         }
                     });
@@ -829,6 +978,8 @@ impl Mode for EditorMode {
         self.finished_banner(ui, ctx);
         if self.session.is_some() {
             self.workspace(ui, ctx);
+        } else if let Some(e) = &mut self.edit {
+            e.ui(ui, ctx);
         } else {
             self.no_project(ui, ctx);
         }
@@ -839,8 +990,10 @@ impl Mode for EditorMode {
     }
 
     fn on_navigate(&mut self, req: &NavRequest, ctx: &mut AppContext) {
-        if let NavRequest::OpenProject(p) = req {
-            self.open(p, ctx);
+        match req {
+            NavRequest::OpenProject(p) => self.open(p, ctx),
+            NavRequest::EditDcp(p) => self.start_edit(p, ctx),
+            _ => {}
         }
     }
 
@@ -851,16 +1004,8 @@ impl Mode for EditorMode {
             MenuCommand::Save => {
                 self.save(ctx);
             }
-            MenuCommand::Undo => {
-                if let Some(s) = &mut self.session {
-                    s.undo();
-                }
-            }
-            MenuCommand::Redo => {
-                if let Some(s) = &mut self.session {
-                    s.redo();
-                }
-            }
+            MenuCommand::Undo => self.undo(),
+            MenuCommand::Redo => self.redo(),
             MenuCommand::MakeDcp => self.make(ctx, false),
             MenuCommand::MakeDcpInBatch => self.make(ctx, true),
         }
@@ -869,15 +1014,17 @@ impl Mode for EditorMode {
     fn handles(&self, cmd: MenuCommand) -> bool {
         match cmd {
             MenuCommand::NewFilm | MenuCommand::OpenFilm => true,
-            MenuCommand::Save => self.session.as_ref().is_some_and(Session::dirty),
-            MenuCommand::Undo => self.session.as_ref().is_some_and(Session::can_undo),
-            MenuCommand::Redo => self.session.as_ref().is_some_and(Session::can_redo),
-            MenuCommand::MakeDcp | MenuCommand::MakeDcpInBatch => self.session.is_some(),
+            MenuCommand::Save => self.dirty(),
+            MenuCommand::Undo => self.can_undo(),
+            MenuCommand::Redo => self.can_redo(),
+            MenuCommand::MakeDcp | MenuCommand::MakeDcpInBatch => {
+                self.session.is_some() || self.edit.is_some()
+            }
         }
     }
 
     fn can_close(&self) -> bool {
-        !self.session.as_ref().is_some_and(Session::dirty)
+        !self.dirty()
     }
 }
 

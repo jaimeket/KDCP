@@ -809,6 +809,14 @@ impl PlayerMode {
             {
                 self.verify(ctx);
             }
+            if let [dir] = &self.folders[..]
+                && ui
+                    .button("Edit…")
+                    .on_hover_text("Trim, re-reel, re-encode, encrypt or subtitle this DCP")
+                    .clicked()
+            {
+                ctx.nav.push(NavRequest::EditDcp(dir.clone()));
+            }
             if self.verifying {
                 ui.spinner();
                 ui.label(RichText::new("checking hashes…").small().color(t.text_dim));

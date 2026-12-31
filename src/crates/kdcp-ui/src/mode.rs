@@ -52,6 +52,10 @@ pub enum NavRequest {
         project: PathBuf,
         cpl: Uuid,
     },
+    /// Make KDMs from a DKDM file (switches to KDM mode).
+    MakeKdmsFromDkdm(PathBuf),
+    /// Start an edit project from this DCP folder (switches to the Editor).
+    EditDcp(PathBuf),
     /// Load a KDM file into the Player (switches to Player mode).
     LoadKdm(PathBuf),
     /// Show a job (switches to Batch mode, which lists every job).

@@ -18,7 +18,7 @@ pub enum Tab {
     Metadata,
 }
 
-const KINDS: [(ContentKind, &str); 13] = [
+pub(crate) const KINDS: [(ContentKind, &str); 13] = [
     (ContentKind::Feature, "Feature (FTR)"),
     (ContentKind::Short, "Short (SHR)"),
     (ContentKind::Trailer, "Trailer (TLR)"),
@@ -401,7 +401,7 @@ fn metadata(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
                     .hint_text("label")
                     .desired_width(60.0),
             );
-            if ui.small_button("✕").clicked() {
+            if ui.small_button("×").clicked() {
                 remove = Some(i);
             }
         });

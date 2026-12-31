@@ -9,6 +9,7 @@
 
 mod copy;
 mod picture;
+mod project;
 mod timeline;
 
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ use crate::make::prepare_output;
 use crate::{CancelToken, Progress, Stage};
 use copy::{Output, Source, TextCuts, TextFile, Written};
 pub use picture::PictureEdit;
+pub use project::{EDIT_FILE, is_edit_project, reel_layout};
 use timeline::{Cuts, OutReel, Piece, plan};
 
 /// What to change; everything left `None` or empty stays as it is. Every position is a frame of
@@ -290,6 +292,13 @@ enum Action {
     Rewrite,
 }
 
+/// Where the DKDM of the edited DCP in `out` goes: next to it.
+pub fn dkdm_path(out: &Path) -> PathBuf {
+    let mut name = out.file_name().unwrap_or_default().to_os_string();
+    name.push("_DKDM.xml");
+    out.with_file_name(name)
+}
+
 /// Writes a new DCP in `out` from composition `cpl_index` of `src`.
 pub fn edit_dcp(
     src: &Path,
@@ -350,7 +359,7 @@ pub fn edit_dcp(
     let _ = std::fs::remove_dir_all(&work);
     done.dir = out.to_path_buf();
     if let Some(xml) = done.dkdm_xml.take() {
-        let path = parent.join(format!("{name}_DKDM.xml"));
+        let path = dkdm_path(out);
         std::fs::write(&path, xml).with_context(|| path.display().to_string())?;
         done.dkdm = Some(path);
     }
@@ -415,6 +424,41 @@ pub fn describe_edit(
     }
     lines.extend(edit.notes);
     Ok(lines)
+}
+
+/// The output reels over source reels of `durations` frames.
+fn layout(durations: &[u64], fps: u32, opts: &EditOptions) -> anyhow::Result<Vec<OutReel>> {
+    let changes = opts.trim_start + opts.trim_end > 0
+        || !opts.split_at.is_empty()
+        || !opts.join.is_empty()
+        || opts.reel_frames.is_some();
+    if changes {
+        return plan(
+            durations,
+            fps,
+            &Cuts {
+                trim_start: opts.trim_start,
+                trim_end: opts.trim_end,
+                split_at: &opts.split_at,
+                join: &opts.join,
+                reel_frames: opts.reel_frames,
+            },
+        );
+    }
+    // A metadata edit accepts any layout, however short its reels.
+    let mut start = 0;
+    Ok(durations
+        .iter()
+        .enumerate()
+        .map(|(reel, &len)| {
+            let r = OutReel {
+                start,
+                pieces: vec![Piece { reel, from: 0, len }],
+            };
+            start += len;
+            r
+        })
+        .collect())
 }
 
 struct Located {
@@ -513,35 +557,7 @@ impl<'a> Edit<'a> {
         }
         let fps = FrameRate::new(rate.0).map_err(|e| anyhow::anyhow!("{e}"))?;
         let durations: Vec<u64> = source.reels.iter().map(Reel::duration).collect();
-        let cuts = Cuts {
-            trim_start: opts.trim_start,
-            trim_end: opts.trim_end,
-            split_at: &opts.split_at,
-            join: &opts.join,
-            reel_frames: opts.reel_frames,
-        };
-        // A metadata edit accepts any layout, however short its reels.
-        let changes_layout = opts.trim_start + opts.trim_end > 0
-            || !opts.split_at.is_empty()
-            || !opts.join.is_empty()
-            || opts.reel_frames.is_some();
-        let reels = if changes_layout {
-            plan(&durations, rate.0, &cuts)?
-        } else {
-            let mut start = 0;
-            durations
-                .iter()
-                .enumerate()
-                .map(|(reel, &len)| {
-                    let r = OutReel {
-                        start,
-                        pieces: vec![Piece { reel, from: 0, len }],
-                    };
-                    start += len;
-                    r
-                })
-                .collect()
-        };
+        let reels = layout(&durations, rate.0, opts)?;
         let total: u64 = durations.iter().sum();
         for (label, offset) in &opts.markers {
             if *offset >= total {

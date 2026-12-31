@@ -180,7 +180,8 @@ impl Shell {
             self.ctx.nav.push(NavRequest::LoadKdm(p));
             return;
         }
-        let is_project = kdcp_project::project_file(&p).is_file();
+        let is_project =
+            kdcp_project::project_file(&p).is_file() || kdcp_pipeline::edit::is_edit_project(&p);
         self.ctx.nav.push(if is_project {
             NavRequest::OpenProject(p)
         } else {
@@ -323,9 +324,9 @@ impl Shell {
             for req in pending {
                 let target = match &req {
                     NavRequest::SwitchTo(m) => *m,
-                    NavRequest::OpenProject(_) => ModeId::Editor,
+                    NavRequest::OpenProject(_) | NavRequest::EditDcp(_) => ModeId::Editor,
                     NavRequest::OpenDcp(_) => ModeId::Player,
-                    NavRequest::MakeKdms { .. } => ModeId::Kdm,
+                    NavRequest::MakeKdms { .. } | NavRequest::MakeKdmsFromDkdm(_) => ModeId::Kdm,
                     NavRequest::ShowJob(_) => ModeId::Batch,
                     NavRequest::LoadKdm(_) => ModeId::Player,
                 };

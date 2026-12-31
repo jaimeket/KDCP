@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 pub type Key = [u8; 32];
 
 /// Bump when encoder output changes in a way old cached frames must not be reused for.
-pub const CACHE_VERSION: &str = "kdcp-j2c-v2";
+/// v3: v2 has the hidden first frames of trimmed clips, under the wrong frame numbers.
+pub const CACHE_VERSION: &str = "kdcp-j2c-v3";
 
 pub struct FrameCache {
     dir: Option<PathBuf>,

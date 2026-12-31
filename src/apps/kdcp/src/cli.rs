@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{Context, bail};
+use kdcp_pipeline::edit::EditJob;
 use kdcp_pipeline::{MakeOptions, Progress, Stage, make_dcp};
 use kdcp_project::playlist::{FrameRateChange, Playlist};
 use kdcp_project::{Content, ContentType, Film};
@@ -222,6 +223,19 @@ pub fn make(
     force: bool,
     verify: bool,
 ) -> anyhow::Result<()> {
+    if kdcp_pipeline::edit::is_edit_project(project) {
+        let dir = if project.is_dir() {
+            project
+        } else {
+            project.parent().unwrap_or(Path::new("."))
+        };
+        let mut job = EditJob::load(project)?;
+        if let Some(o) = output {
+            job.output = o;
+        }
+        job.overwrite |= force;
+        return run_edit(&job.resolved(dir)?, threads);
+    }
     let film = Film::load(project)?;
     let project_dir = if project.is_dir() {
         project.to_path_buf()
@@ -320,6 +334,9 @@ pub fn verify(dir: &Path, with: &[PathBuf], json: bool, hashes: bool) -> anyhow:
 
 /// `kdcp info <project|dcp|mxf>`
 pub fn info(path: &Path) -> anyhow::Result<()> {
+    if kdcp_pipeline::edit::is_edit_project(path) {
+        return edit_info(path);
+    }
     if kdcp_project::project_file(path).is_file() && path.is_dir() {
         return project_info(path);
     }
@@ -336,6 +353,19 @@ pub fn info(path: &Path) -> anyhow::Result<()> {
         return project_info(path);
     }
     bail!("{}: not a project, DCP folder or MXF file", path.display())
+}
+
+/// An edit project: its source and what the edit will change.
+fn edit_info(path: &Path) -> anyhow::Result<()> {
+    let job = EditJob::load(path)?;
+    println!("edit of {} (composition #{})", job.dcp.display(), job.cpl);
+    if !job.output.as_os_str().is_empty() {
+        println!("  output: {}", job.output.display());
+    }
+    for line in job.describe(&kdcp_pipeline::certs::config_dir())? {
+        println!("  {line}");
+    }
+    Ok(())
 }
 
 fn project_info(path: &Path) -> anyhow::Result<()> {
@@ -727,20 +757,20 @@ pub fn batch_run(projects: &[PathBuf], threads: Option<usize>) -> anyhow::Result
     use kdcp_engine::{EngineClient, JobSpec, JobState, LocalEngine, PipelineRunner};
     let mut found = Vec::new();
     for p in projects {
-        if p.join(kdcp_project::PROJECT_FILE).is_file() {
+        if kdcp_engine::is_project(p) {
             found.push(p.clone());
         } else {
             let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
                 .with_context(|| format!("{}", p.display()))?
                 .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|q| q.join(kdcp_project::PROJECT_FILE).is_file())
+                .filter(|q| kdcp_engine::is_project(q))
                 .collect();
             inside.sort();
             found.append(&mut inside);
         }
     }
     if found.is_empty() {
-        bail!("no projects found (a project folder holds project.kdcp)");
+        bail!("no projects found (a project folder holds project.kdcp or edit.kdcp)");
     }
     let engine = LocalEngine::new(
         std::sync::Arc::new(PipelineRunner {
@@ -752,13 +782,7 @@ pub fn batch_run(projects: &[PathBuf], threads: Option<usize>) -> anyhow::Result
     );
     let ids: Vec<_> = found
         .iter()
-        .map(|p| {
-            engine.submit(JobSpec::MakeDcp {
-                project: p.clone(),
-                output: None,
-                overwrite: true,
-            })
-        })
+        .map(|p| engine.submit(JobSpec::for_project(p.clone())))
         .collect();
     println!("{} project(s) queued", ids.len());
     let mut done = std::collections::HashSet::new();
@@ -1022,8 +1046,8 @@ table{{border-collapse:collapse}}td,th{{padding:2px 12px 2px 0;text-align:left}}
 pub struct EditArgs {
     pub dcp: PathBuf,
     /// Where to write the edited DCP (a new folder).
-    #[arg(long, short)]
-    pub output: PathBuf,
+    #[arg(long, short, required_unless_present_any = ["save_project", "dry_run"])]
+    pub output: Option<PathBuf>,
     /// Which composition (index) when the DCP has several.
     #[arg(long, default_value_t = 0)]
     pub cpl: usize,
@@ -1121,6 +1145,10 @@ pub struct EditArgs {
     /// Only say what would change.
     #[arg(long)]
     pub dry_run: bool,
+    /// Save the edit as a project in this folder instead of running it: open it in the Editor,
+    /// or run it with `kdcp make` or `kdcp batch run`.
+    #[arg(long, value_name = "FOLDER")]
+    pub save_project: Option<PathBuf>,
 }
 
 /// A position or length: frames (`240`), a duration (`20m`, `90s`), or a timecode
@@ -1159,8 +1187,8 @@ fn frames(s: &str, fps: u32) -> anyhow::Result<u64> {
     Ok((h * 3600 + m * 60 + sec) * fps as u64 + f)
 }
 
-fn edit_job(a: EditArgs) -> anyhow::Result<kdcp_pipeline::edit::EditJob> {
-    use kdcp_pipeline::edit::{EditJob, EditOptions, Encryption, PictureEdit, SubtitleEdit};
+fn edit_job(a: EditArgs) -> anyhow::Result<EditJob> {
+    use kdcp_pipeline::edit::{EditOptions, Encryption, PictureEdit, SubtitleEdit};
     let dcp = kdcp_dcp::reader::Dcp::open(&a.dcp)?;
     let fps = dcp
         .cpls
@@ -1301,7 +1329,7 @@ fn edit_job(a: EditArgs) -> anyhow::Result<kdcp_pipeline::edit::EditJob> {
         },
         dcp: a.dcp,
         cpl: a.cpl,
-        output: a.output,
+        output: a.output.unwrap_or_default(),
         kdm: a.kdm,
         unsigned: a.unsigned,
         overwrite: a.force,
@@ -1310,20 +1338,49 @@ fn edit_job(a: EditArgs) -> anyhow::Result<kdcp_pipeline::edit::EditJob> {
 
 /// `kdcp edit <dcp> -o <out> …`
 pub fn edit(a: EditArgs) -> anyhow::Result<()> {
-    let dry_run = a.dry_run;
-    let job = edit_job(a)?;
+    let (dry_run, save) = (a.dry_run, a.save_project.clone());
+    let mut job = edit_job(a)?;
     let config = kdcp_pipeline::certs::config_dir();
+    if let Some(dir) = save {
+        // The project may be opened from anywhere.
+        job.dcp = std::fs::canonicalize(&job.dcp)?;
+        let absolute = |p: &mut PathBuf| -> anyhow::Result<()> {
+            if !p.as_os_str().is_empty() {
+                *p = std::path::absolute(&*p)?;
+            }
+            Ok(())
+        };
+        absolute(&mut job.output)?;
+        if let Some(k) = &mut job.kdm {
+            absolute(k)?;
+        }
+        if let kdcp_pipeline::edit::SubtitleEdit::Set { path, .. } = &mut job.options.subtitles {
+            absolute(path)?;
+        }
+        job.options.references.iter_mut().try_for_each(absolute)?;
+        if kdcp_engine::is_project(&dir) {
+            bail!("{} already holds a project", dir.display());
+        }
+        job.save(&dir)?;
+        println!("saved the edit project {}", dir.display());
+        return Ok(());
+    }
     if dry_run {
         for line in job.describe(&config)? {
             println!("{line}");
         }
         return Ok(());
     }
+    run_edit(&job, None)
+}
+
+fn run_edit(job: &EditJob, threads: Option<usize>) -> anyhow::Result<()> {
+    let config = kdcp_pipeline::certs::config_dir();
     let start = Instant::now();
     let report = progress_printer();
     let done = job.run(
         &config,
-        None,
+        threads,
         &kdcp_pipeline::CancelToken::new(),
         Some(&report),
     )?;
@@ -1539,4 +1596,25 @@ pub fn subs(a: SubsArgs) -> anyhow::Result<()> {
         if interop { "Interop" } else { "SMPTE" }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_and_lengths() {
+        for (text, want) in [
+            ("240", 240),
+            ("20m", 28_800),
+            ("1.5s", 36),
+            ("00:01:00", 1440),
+            ("01:00:00:12", 86_412),
+        ] {
+            assert_eq!(frames(text, 24).unwrap(), want, "{text}");
+        }
+        for bad in ["", "-3", "-1s", "abc", "00:61:00", "00:00:00:24", "1:2"] {
+            assert!(frames(bad, 24).is_err(), "{bad}");
+        }
+    }
 }

@@ -12,48 +12,39 @@ use kdcp_project::Film;
 const MERGE: Duration = Duration::from_millis(500);
 const MAX_UNDO: usize = 200;
 
-pub struct Session {
-    pub dir: PathBuf,
-    pub film: Film,
+/// Undo, redo and "is it saved" for a value the UI edits in place.
+pub struct History<T> {
     /// As last saved (or loaded).
-    saved: Film,
+    saved: T,
     /// As at the start of this frame.
-    before: Film,
-    undo: Vec<Film>,
-    redo: Vec<Film>,
+    before: T,
+    undo: Vec<T>,
+    redo: Vec<T>,
     last_change: Option<Instant>,
 }
 
-impl Session {
-    pub fn new(dir: PathBuf, film: Film) -> Self {
-        Session {
-            dir,
-            saved: film.clone(),
-            before: film.clone(),
-            film,
+impl<T: Clone + PartialEq> History<T> {
+    pub fn new(value: &T) -> Self {
+        History {
+            saved: value.clone(),
+            before: value.clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_change: None,
         }
     }
 
-    pub fn open(dir: &Path) -> kdcp_project::Result<Self> {
-        Ok(Self::new(dir.to_path_buf(), Film::load(dir)?))
+    pub fn mark_saved(&mut self, value: &T) {
+        self.saved = value.clone();
     }
 
-    pub fn save(&mut self) -> kdcp_project::Result<()> {
-        self.film.save(&self.dir)?;
-        self.saved = self.film.clone();
-        Ok(())
+    pub fn dirty(&self, value: &T) -> bool {
+        *value != self.saved
     }
 
-    pub fn dirty(&self) -> bool {
-        self.film != self.saved
-    }
-
-    /// Call once per frame after the UI ran: records an undo step if the film changed.
-    pub fn end_frame(&mut self) {
-        if self.film == self.before {
+    /// Call once per frame after the UI ran: records an undo step if the value changed.
+    pub fn end_frame(&mut self, value: &T) {
+        if *value == self.before {
             return;
         }
         let merge = self.last_change.is_some_and(|t| t.elapsed() < MERGE);
@@ -65,21 +56,12 @@ impl Session {
         }
         self.redo.clear();
         self.last_change = Some(Instant::now());
-        self.before = self.film.clone();
-    }
-
-    /// Applies a change that isn't an edit (an examine result arriving): no undo step.
-    pub fn apply_external(&mut self, f: impl Fn(&mut Film)) {
-        f(&mut self.film);
-        f(&mut self.before);
-        for u in &mut self.undo {
-            f(u);
-        }
+        self.before = value.clone();
     }
 
     /// A change that must be its own undo step (e.g. adding content).
-    pub fn checkpoint(&mut self) {
-        self.end_frame();
+    pub fn checkpoint(&mut self, value: &T) {
+        self.end_frame(value);
         self.last_change = None;
     }
 
@@ -91,21 +73,85 @@ impl Session {
         !self.redo.is_empty()
     }
 
-    pub fn undo(&mut self) {
-        self.end_frame();
+    pub fn undo(&mut self, value: &mut T) {
+        self.end_frame(value);
         if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.film, prev));
-            self.before = self.film.clone();
+            self.redo.push(std::mem::replace(value, prev));
+            self.before = value.clone();
             self.last_change = None;
         }
     }
 
-    pub fn redo(&mut self) {
+    pub fn redo(&mut self, value: &mut T) {
         if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.film, next));
-            self.before = self.film.clone();
+            self.undo.push(std::mem::replace(value, next));
+            self.before = value.clone();
             self.last_change = None;
         }
+    }
+}
+
+pub struct Session {
+    pub dir: PathBuf,
+    pub film: Film,
+    history: History<Film>,
+}
+
+impl Session {
+    pub fn new(dir: PathBuf, film: Film) -> Self {
+        Session {
+            dir,
+            history: History::new(&film),
+            film,
+        }
+    }
+
+    pub fn open(dir: &Path) -> kdcp_project::Result<Self> {
+        Ok(Self::new(dir.to_path_buf(), Film::load(dir)?))
+    }
+
+    pub fn save(&mut self) -> kdcp_project::Result<()> {
+        self.film.save(&self.dir)?;
+        self.history.mark_saved(&self.film);
+        Ok(())
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.history.dirty(&self.film)
+    }
+
+    /// See [`History::end_frame`].
+    pub fn end_frame(&mut self) {
+        self.history.end_frame(&self.film);
+    }
+
+    /// Applies a change that isn't an edit (an examine result arriving): no undo step.
+    pub fn apply_external(&mut self, f: impl Fn(&mut Film)) {
+        f(&mut self.film);
+        f(&mut self.history.before);
+        for u in &mut self.history.undo {
+            f(u);
+        }
+    }
+
+    pub fn checkpoint(&mut self) {
+        self.history.checkpoint(&self.film);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo(&mut self) {
+        self.history.undo(&mut self.film);
+    }
+
+    pub fn redo(&mut self) {
+        self.history.redo(&mut self.film);
     }
 }
 
