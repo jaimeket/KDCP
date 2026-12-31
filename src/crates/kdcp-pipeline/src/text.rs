@@ -224,6 +224,43 @@ pub(crate) struct TrackSpec<'a> {
     pub issue_date: Timestamp,
 }
 
+/// The subtitles of reel `n`, timed from its start. One that crosses a reel edge is in both reels,
+/// without a fade at the join; a part under Bv2.1's minimum is left out when another reel has
+/// enough of it.
+fn in_reel(all: &Subtitles, reels: &[Range<u64>], n: usize, fps: f64) -> Subtitles {
+    let half = 0.5 / fps;
+    let min = kdcp_subs::MIN_FRAMES as f64 / fps - half;
+    let bounds = |r: &Range<u64>| (r.start as f64 / fps, r.end as f64 / fps);
+    let part = |s: &Subtitle, r| {
+        let (a, b) = bounds(r);
+        s.end.min(b) - s.start.max(a)
+    };
+    let (start, end) = bounds(&reels[n]);
+    let entries = all
+        .entries
+        .iter()
+        .filter(|s| {
+            let own = part(s, &reels[n]);
+            own >= min || !reels.iter().any(|r| part(s, r) >= min)
+        })
+        .cloned()
+        .map(|mut s| {
+            if s.start < start - half {
+                s.fade_in = 0.0;
+            }
+            if s.end > end + half {
+                s.fade_out = 0.0;
+            }
+            s
+        })
+        .collect();
+    Subtitles {
+        language: all.language.clone(),
+        entries,
+    }
+    .shifted(-start, end - start)
+}
+
 /// Writes one subtitle file per reel (empty reels get an empty subtitle list: Bv2.1 wants a
 /// subtitle asset in every reel once any reel has one).
 pub(crate) fn write_subtitles(spec: &TrackSpec) -> anyhow::Result<Vec<TextReel>> {
@@ -246,8 +283,8 @@ pub(crate) fn write_subtitles(spec: &TrackSpec) -> anyhow::Result<Vec<TextReel>>
     let font_uuid = Uuid::new_v4();
     let mut out = Vec::new();
     for (i, reel) in reels.iter().enumerate() {
-        let (start, len) = (reel.start as f64 / f, (reel.end - reel.start) as f64 / f);
-        let in_reel = all.shifted(-start, len);
+        let len = (reel.end - reel.start) as f64 / f;
+        let in_reel = in_reel(all, reels, i, f);
         if *interop {
             // ClairMeta/DCP-o-matic layout: a folder named by the subtitle id holding the XML
             // and its font.
@@ -328,4 +365,46 @@ pub(crate) fn write_subtitles(spec: &TrackSpec) -> anyhow::Result<Vec<TextReel>>
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtitles_across_a_reel_edge() {
+        let cue = |from: f64, to: f64| Subtitle {
+            start: from / 24.0,
+            end: to / 24.0,
+            lines: Vec::new(),
+            fade_in: 0.1,
+            fade_out: 0.1,
+        };
+        let subs = |c| Subtitles {
+            language: None,
+            entries: vec![c],
+        };
+        let reels = [0..120, 120..240];
+        let frames = |c, n| -> Vec<(u64, u64, bool, bool)> {
+            in_reel(&subs(c), &reels, n, 24.0)
+                .entries
+                .iter()
+                .map(|s| {
+                    let at = |t: f64| (t * 24.0).round() as u64;
+                    (at(s.start), at(s.end), s.fade_in > 0.0, s.fade_out > 0.0)
+                })
+                .collect()
+        };
+        // Long enough on both sides: in both, with no fade at the join.
+        assert_eq!(frames(cue(100.0, 140.0), 0), [(100, 120, true, false)]);
+        assert_eq!(frames(cue(100.0, 140.0), 1), [(0, 20, false, true)]);
+        // 7 frames before the edge: only the second reel has it.
+        assert_eq!(frames(cue(113.0, 150.0), 0), []);
+        assert_eq!(frames(cue(113.0, 150.0), 1), [(0, 30, false, true)]);
+        // Short on both sides, or short to begin with: never lost.
+        assert_eq!(frames(cue(110.0, 130.0), 0).len(), 1);
+        assert_eq!(frames(cue(110.0, 130.0), 1).len(), 1);
+        assert_eq!(frames(cue(10.0, 18.0), 0), [(10, 18, true, true)]);
+        assert_eq!(frames(cue(10.0, 18.0), 1), []);
+    }
 }

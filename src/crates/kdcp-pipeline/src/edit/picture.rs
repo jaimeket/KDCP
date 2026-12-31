@@ -143,6 +143,7 @@ impl Reencoder<'_> {
         let (permit_tx, permit_rx) = bounded::<()>(threads * 4);
         let (work_tx, work_rx) = bounded::<Item>(threads * 2);
         let (done_tx, done_rx) = bounded::<Done>(threads * 4);
+        let memory = kdcp_core::memory::MemoryGuard::start();
         std::thread::scope(|s| {
             s.spawn(move || {
                 let mut n = 0;
@@ -187,6 +188,9 @@ impl Reencoder<'_> {
             while next < expected {
                 if self.cancel.is_cancelled() {
                     return Err(Cancelled.into());
+                }
+                if let Some(why) = memory.tripped() {
+                    anyhow::bail!("{why}");
                 }
                 let (n, r) = done_rx.recv().context("the encoder stopped early")?;
                 waiting.insert(n, r.with_context(|| format!("picture {n}"))?);

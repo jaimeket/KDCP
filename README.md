@@ -447,6 +447,8 @@ added sound_71.ts: sound
 - Makes, exports, examining, the Player and the Editor's preview now stop themselves when the computer is
   running out of memory. If one can't stop, KDCP closes; while the Editor is on screen, unsaved
   changes are first copied to a `Recovered` folder in the project.
+- **Fixed:** a subtitle that crosses a reel edge no longer fades at the join or leaves a piece under
+  15 frames, and reels without subtitles no longer cause warnings in ClairMeta and dcpverify.
 - **Fixed:** in some H.264 and HEVC files, a make that started part-way in could use the wrong
   frames, or fill the computer's memory. Remake DCPs made from trimmed files of these kinds if
   their picture or sync looks off.

@@ -20,7 +20,9 @@ pub use imsc::{IMSC1_TEXT_NS, Imsc1Options, write_imsc1};
 pub use render::{Burner, DEFAULT_FONT};
 pub use smpte::{InteropOptions, SMPTE_SUBTITLE_NS, SmpteOptions, write_interop, write_smpte};
 
-pub use splice::{SpliceOptions, SplicePiece, Spliced, dcp_xml_resources, splice_dcp_xml};
+pub use splice::{
+    MIN_FRAMES, SpliceOptions, SplicePiece, Spliced, dcp_xml_resources, splice_dcp_xml,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -209,6 +211,16 @@ impl Subtitles {
             language: self.language.clone(),
             entries,
         }
+    }
+}
+
+/// When the blank subtitle of an empty reel starts and ends, in seconds. Checkers treat it like
+/// any other: Bv2.1 wants nothing in a DCP's first 4 s, and a gap before the next reel's first.
+pub(crate) fn blank_span(reel_duration: f64) -> (f64, f64) {
+    if reel_duration >= 5.0 {
+        (4.0, 4.8)
+    } else {
+        (0.0, reel_duration)
     }
 }
 

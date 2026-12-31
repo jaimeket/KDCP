@@ -40,7 +40,7 @@ pub struct Spliced {
 }
 
 /// Bv2.1's shortest subtitle, in frames.
-const MIN_FRAMES: u64 = 15;
+pub const MIN_FRAMES: u64 = 15;
 
 /// One kept subtitle of a piece.
 struct Event {
@@ -332,26 +332,29 @@ pub fn splice_dcp_xml(pieces: &[SplicePiece], o: &SpliceOptions) -> Result<Splic
         }
     }
     if total == 0 {
-        // The schema needs a Subtitle: one blank one over the whole reel.
+        // The schema needs a Subtitle: one blank one.
         let q = if prefix.is_empty() {
             String::new()
         } else {
             format!("{prefix}:")
         };
-        let (zero, fade, v, font_attr) = if smpte {
-            ("00:00:00:00", "00:00:00:00", ("Valign", "Vposition"), "ID")
+        let (fade, v, font_attr) = if smpte {
+            ("00:00:00:00", ("Valign", "Vposition"), "ID")
         } else {
-            ("00:00:00:000", "0", ("VAlign", "VPosition"), "Id")
+            ("0", ("VAlign", "VPosition"), "Id")
         };
+        let (start, end) = crate::blank_span(at as f64 / o.fps as f64);
+        let time = |t: f64| format_time((t * rate as f64).round() as u64, smpte, rate);
         let font = fonts
             .first()
             .map(|f| format!(" {font_attr}=\"{}\"", f.0))
             .unwrap_or_default();
         extra_lists = format!(
-            "<{q}Font{font}><{q}Subtitle SpotNumber=\"1\" TimeIn=\"{zero}\" TimeOut=\"{}\" \
+            "<{q}Font{font}><{q}Subtitle SpotNumber=\"1\" TimeIn=\"{}\" TimeOut=\"{}\" \
              FadeUpTime=\"{fade}\" FadeDownTime=\"{fade}\"><{q}Text {}=\"bottom\" {}=\"8\"> \
              </{q}Text></{q}Subtitle></{q}Font>\n",
-            format_time(ticks(at), smpte, rate),
+            time(start),
+            time(end),
             v.0,
             v.1
         );

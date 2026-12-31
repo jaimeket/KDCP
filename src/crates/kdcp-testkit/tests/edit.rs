@@ -574,7 +574,7 @@ fn reencode_at_a_new_bit_rate_with_everything_else() {
     });
     let source = Content::read(&b.dir, &[], &[]);
     let srt = lab.path("es.srt");
-    std::fs::write(&srt, "1\n00:00:04,000 --> 00:00:05,500\nHola\n").unwrap();
+    std::fs::write(&srt, "1\n00:00:04,000 --> 00:00:06,000\nHola\n").unwrap();
     let opts = EditOptions {
         picture: Some(PictureEdit {
             bandwidth_mbps: Some(60),
@@ -599,7 +599,7 @@ fn reencode_at_a_new_bit_rate_with_everything_else() {
         c.subtitles,
         [
             (96, 120, "Hola".to_string()),
-            (120, 132, "Hola".to_string())
+            (120, 144, "Hola".to_string())
         ]
     );
     let limit = 60_000_000 / 8 / 24;

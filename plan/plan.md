@@ -1228,7 +1228,7 @@ re-wraps and re-keys.
       Batch. `kdcp edit` takes all the flags from E1–E7, and `kdcp info` shows what an edit
       project will change. kittest smoke tests for the panel.
       (Done as `edit.kdcp`, a project file of its own, not `Film::base_dcp`: see §13.)
-- [ ] **E9. Close:** fmt, clippy `-D warnings` and `cargo test --workspace`. One output per
+- [~] **E9. Close** (done 2026-12-31 except watching the result in the two players, §10): fmt, clippy `-D warnings` and `cargo test --workspace`. One output per
       operation (and per combination of re-encode + trim + subtitles + encrypt) through
       ClairMeta, dcpverify and `kdcp verify`. Manual QA (§10): play an edited encrypted DCP in
       our Player and in DCP-o-matic Player. Then a §14 entry with the numbers (PSNR, speed,
@@ -2455,6 +2455,25 @@ _Append entries as `YYYY-MM-DD — phase/task — result — notes (benchmarks, 
   playback stops, its decoders and frames are freed, and the reason is shown; play, or "Try again", starts anew.
   - Tested with simulated swap: Player and preview stop and start again; unsaved changes are copied.
   - Examining files is guarded too: it stops between sound streams.
-  - **Not covered:** `kdcp edit`'s picture encoding, verifying. The recovery copy is only made
-    while the Editor is on screen.
+  - `kdcp edit`'s picture encoding is guarded too.
+  - **Not covered:** verifying. The recovery copy is only made while the Editor is on screen.
   - **Not checked:** a real runaway, and the messages on screen.
+- 2026-12-31 — **Phase 12, E9: everything but the look in the players.** 31 edits of 10 s of Tears of Steel (M1):
+  each operation, and all combinations of re-encode, trim, subtitles and encryption, through our verifier,
+  `kdcp qc`, ClairMeta and dcpverify.
+  - **Copied frames are byte-identical** after split, join, new reel lengths, trim and decryption.
+  - **Quality** (PSNR of 5 frames): 2K at 120 Mbit/s 59.0–69.1 dB and 4K at 150 Mbit/s 48.5–67.8 dB against
+    the source; 4K → 2K 51.0–56.9 dB against a 2K made straight from the original.
+  - **Speed and size:** 2K → 2K 28 fps (137 → 130 MB), 4K → 2K 11.8 fps, 4K → 4K 10.1 fps (265 → 195 MB),
+    2K → 4K 13.9 fps; `kdcp make` of the same clip 21 (2K) and 13 fps (4K). Edits that only copy take under 1 s.
+  - **DCP-o-matic opens an edited encrypted DCP with our KDM:** 30 s of encrypted 4K, trimmed, split,
+    subtitled, turned into 2K and re-keyed. All 600 frames it decrypted are identical to ours. The probe with
+    a plain DCP crashed (`dcpomatic2_create` assertion) but left the certificate.
+  - **Fixed, also for `kdcp make`:** a new subtitle crossing a reel edge left pieces under 15 frames, and
+    faded out and in at the join; the blank subtitle of an empty reel started at 0 s and ran to the reel's
+    end, which ClairMeta and dcpverify flag.
+  - 21 of the 31 are clean in all four; the other 10 have only the warnings below, which come from this test's cuts.
+    Tests: 350 passed, 8 ignored; the only failure expected a 12-frame piece to stay, was updated and passes.
+  - **Warnings that stay:** a subtitle that crosses a reel edge has no 2-frame gap at the join (a gap would
+    flicker); a first reel under 5 s can't keep its blank subtitle clear of the first 4 s; a blind trim of an
+    encrypted DCP leaves timed text longer than its reel (the CLI says so).

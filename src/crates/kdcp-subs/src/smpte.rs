@@ -75,12 +75,12 @@ pub fn write_smpte(subs: &Subtitles, o: &SmpteOptions) -> String {
         esc(o.font_id),
         o.size
     );
-    // The schema needs at least one Subtitle: an empty reel gets one blank subtitle spanning
-    // the reel.
+    // The schema needs at least one Subtitle: an empty reel gets one blank subtitle.
     if subs.entries.is_empty() {
         x += &format!(
-            "      <Subtitle SpotNumber=\"1\" TimeIn=\"00:00:00:00\" TimeOut=\"{}\" FadeUpTime=\"00:00:00:00\" FadeDownTime=\"00:00:00:00\">\n        <Text Valign=\"bottom\" Vposition=\"8\"> </Text>\n      </Subtitle>\n",
-            tc(o.reel_duration)
+            "      <Subtitle SpotNumber=\"1\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"00:00:00:00\" FadeDownTime=\"00:00:00:00\">\n        <Text Valign=\"bottom\" Vposition=\"8\"> </Text>\n      </Subtitle>\n",
+            tc(crate::blank_span(o.reel_duration).0),
+            tc(crate::blank_span(o.reel_duration).1)
         );
     }
     for (i, s) in subs.entries.iter().enumerate() {
@@ -165,8 +165,9 @@ pub fn write_interop(subs: &Subtitles, o: &InteropOptions) -> String {
     );
     if subs.entries.is_empty() {
         x += &format!(
-            "    <Subtitle SpotNumber=\"1\" TimeIn=\"00:00:00:000\" TimeOut=\"{}\" FadeUpTime=\"0\" FadeDownTime=\"0\">\n      <Text VAlign=\"bottom\" VPosition=\"8\"> </Text>\n    </Subtitle>\n",
-            tc(o.reel_duration)
+            "    <Subtitle SpotNumber=\"1\" TimeIn=\"{}\" TimeOut=\"{}\" FadeUpTime=\"0\" FadeDownTime=\"0\">\n      <Text VAlign=\"bottom\" VPosition=\"8\"> </Text>\n    </Subtitle>\n",
+            tc(crate::blank_span(o.reel_duration).0),
+            tc(crate::blank_span(o.reel_duration).1)
         );
     }
     for (i, s) in subs.entries.iter().enumerate() {
