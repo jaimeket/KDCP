@@ -11,7 +11,7 @@ use kdcp_pipeline::edit::{
 use kdcp_project::{DCI_MAX_MBPS, JpegQuality, Resolution};
 use kdcp_ui::Tokens;
 use kdcp_ui::files::{choose_files, choose_folder};
-use kdcp_ui::widgets::{hot_int, row, section, timecode_field, toggle};
+use kdcp_ui::widgets::{hot_int, row, section, timecode_field, toggle, visual_weighting};
 
 use super::{Source, is_joined, set_joined};
 use crate::dcp::KINDS;
@@ -198,6 +198,7 @@ pub fn tracks(ui: &mut egui::Ui, t: &Tokens, source: &Source, opts: &mut EditOpt
             ui.selectable_value(&mut p.resolution, Some(Resolution::TwoK), "2K");
             ui.selectable_value(&mut p.resolution, Some(Resolution::FourK), "4K");
         });
+        visual_weighting(ui, t, &mut p.visual_weighting);
         note(
             ui,
             t,

@@ -280,13 +280,15 @@ fn encrypted_4k_multi_reel_dcp() {
 
 #[test]
 fn plain_4k_dcp() {
-    // Unencrypted, so the verifiers see the codestreams (guard bits, tile-parts, POC).
+    // Unencrypted, so the verifiers see the codestreams (guard bits, tile-parts, POC), here
+    // with visual weighting, which must not make them any less DCI.
     let dir = tempfile::tempdir().unwrap();
     let Some(mut film) = film_with_clip(dir.path(), 1.0) else {
         return;
     };
     film.dcp.resolution = Resolution::FourK;
     film.dcp.bandwidth_mbps = 200;
+    film.dcp.visual_weighting = kdcp_project::VisualWeighting::Cinema;
     let s = signer();
     let made = make_dcp(
         &film,

@@ -5,6 +5,7 @@ use super::layout::{Band, Resolution, codeblocks, resolutions};
 use super::quant::{ICT_NORMS, Step, band_norm};
 use super::t1::{CodedBlock, encode_block, resume_block};
 use super::t2::{BlockContribution, encode_packet};
+use super::visual::band_weight;
 use crate::{Error, J2kEncoder, J2kParams, Profile, Result, Xyz12Image};
 
 const PRECISION: u32 = 12;
@@ -379,8 +380,11 @@ pub(crate) fn encode_frame_with(
                     let step = Step::for_band(band.level, band.orient, PRECISION);
                     let delta = step.delta(PRECISION);
                     let mb = step.max_bitplanes(guard_bits(params.profile)) as i32;
-                    let weight =
+                    let mut weight =
                         (delta * band_norm(band.level, band.orient) * ICT_NORMS[c]).powi(2);
+                    if let Some(distance) = params.viewing_distance {
+                        weight *= band_weight(band.level, band.orient, c, h as u32, distance);
+                    }
                     let (ox, oy) = band_origin(band, &res, levels);
                     for (precinct, region) in precinct_regions(resolution, band, r as u32) {
                         let cbs = codeblocks(region, resolution.cbw, resolution.cbh);
@@ -1004,6 +1008,52 @@ mod tests {
         assert_eq!((back.width(), back.height()), (256, 120));
         let q = psnr(&img, &back);
         assert!(q > 40.0, "PSNR {q:.1} dB");
+    }
+
+    /// On a grainy frame at a low bit rate, visual weighting gives up fine grain for a better
+    /// picture as seen from the seats (here: at half size), within the same limits.
+    #[test]
+    fn visual_weighting_favours_what_can_be_seen() {
+        let mut img = frame(512, 270);
+        let mut seed = 1u32;
+        for v in img.data_mut() {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *v = (*v + (seed >> 23) as u16).min(4095);
+        }
+        let off = J2kParams::cinema_2k(4, FrameRate::FPS_24);
+        // A quarter of 1080 lines from 8 heights: the detail of a 2K screen from 2.
+        let on = off.with_viewing_distance(Some(8.0));
+        let encode = |p: &J2kParams| NativeEncoder::new().encode(&img, p).unwrap();
+        let (a, b) = (encode(&off), encode(&on));
+        for cs in [&a, &b] {
+            assert!(cs.len() <= off.max_codestream_bytes());
+            let info = parse(cs).unwrap();
+            assert_eq!(dci_violations(&info, &off), Vec::<String>::new());
+        }
+        // Compare at half size with the same reduction of a high-rate encode, in luma: the
+        // weighting deliberately spends less on fine colour differences.
+        let half = |cs: &[u8]| {
+            let img = OpenJpeg.decode(cs, 1).unwrap();
+            let pixels = img.data().as_chunks::<3>().0;
+            let mut luma = vec![0.0f32; pixels.len()];
+            ict_row(pixels, 0, &mut luma);
+            luma
+        };
+        let best = half(&encode(&J2kParams::cinema_2k(250, FrameRate::FPS_24)));
+        let db = |cs: &[u8]| {
+            let x = half(cs);
+            let se: f64 = x
+                .iter()
+                .zip(&best)
+                .map(|(a, b)| f64::from(a - b).powi(2))
+                .sum();
+            10.0 * (4095f64.powi(2) * x.len() as f64 / se).log10()
+        };
+        let (qa, qb) = (db(&a), db(&b));
+        assert!(
+            qb > qa + 0.3,
+            "luma at half size: {qa:.2} dB off, {qb:.2} dB on"
+        );
     }
 }
 

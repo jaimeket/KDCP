@@ -10,6 +10,7 @@ description = "KDCP app shell pieces: brand theme tokens, logo rendering, header
 [dependencies]
 kdcp-core.workspace = true
 kdcp-engine.workspace = true
+kdcp-project.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

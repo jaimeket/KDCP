@@ -10,7 +10,7 @@ use kdcp_core::FrameRate;
 use kdcp_image::{RgbF32Image, Xyz12Image};
 use kdcp_j2k::{J2kDecoder, J2kEncoder, J2kParams, OpenJpeg};
 use kdcp_mxf::TrackFileWriter;
-use kdcp_project::{JpegQuality, Resolution};
+use kdcp_project::{JpegQuality, Resolution, VisualWeighting};
 use serde::{Deserialize, Serialize};
 
 use super::copy::Source;
@@ -19,12 +19,13 @@ use crate::{CancelToken, Cancelled};
 
 /// New JPEG2000 settings for the picture. What is `None` stays: the resolution as it is, the
 /// bandwidth at the DCI limit (250 Mbit/s, a ceiling), the quality at Standard.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PictureEdit {
     pub bandwidth_mbps: Option<u32>,
     pub quality: Option<JpegQuality>,
     pub resolution: Option<Resolution>,
+    pub visual_weighting: VisualWeighting,
 }
 
 pub(crate) struct Reencoder<'a> {
@@ -84,7 +85,8 @@ pub(crate) fn params(
     } else {
         J2kParams::cinema_2k(mbps, fps)
     }
-    .with_quality(quality))
+    .with_quality(quality)
+    .with_viewing_distance(edit.visual_weighting.distance()))
 }
 
 /// Resizes X'Y'Z' code values with the same Lanczos3 filter `make` uses on its sources.

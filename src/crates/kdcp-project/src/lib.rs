@@ -13,6 +13,9 @@
 pub mod keys;
 pub mod playlist;
 pub mod set;
+mod weighting;
+
+pub use weighting::VisualWeighting;
 
 use std::path::{Path, PathBuf};
 
@@ -196,6 +199,8 @@ pub struct DcpSettings {
     pub higher_bitrates: bool,
     /// How much of the bandwidth the encoder uses; see [`JpegQuality`].
     pub quality: JpegQuality,
+    /// Steer the encoder by what an audience can see. KDCP encoder only.
+    pub visual_weighting: VisualWeighting,
     pub encrypted: bool,
     pub reels: ReelMode,
     /// Sign the CPL and PKL (XMLDSig) with the KDCP signer certificate chain.
@@ -286,6 +291,7 @@ impl Default for DcpSettings {
             bandwidth_mbps: 250,
             higher_bitrates: false,
             quality: JpegQuality::default(),
+            visual_weighting: VisualWeighting::Off,
             encrypted: false,
             reels: ReelMode::Single,
             signed: true,

@@ -6,7 +6,7 @@ use kdcp_dcp::Standard;
 use kdcp_dcp::cpl::ContentKind;
 use kdcp_project::{Container, Film, Rating, ReelMode, Resolution};
 use kdcp_ui::Tokens;
-use kdcp_ui::widgets::{hot_int, hot_number, row, section, tab_bar, toggle};
+use kdcp_ui::widgets::{hot_int, hot_number, row, section, tab_bar, toggle, visual_weighting};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -246,6 +246,7 @@ fn video(ui: &mut egui::Ui, t: &Tokens, film: &mut Film) {
         .small()
         .color(t.text_faint),
     );
+    visual_weighting(ui, t, &mut film.dcp.visual_weighting);
     row(ui, t, "Higher bit rates", |ui| {
         if ui
             .checkbox(&mut film.dcp.higher_bitrates, "Enable (up to 500 Mbit/s)")

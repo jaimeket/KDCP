@@ -112,6 +112,12 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
             kdcp_project::DCI_MAX_MBPS
         );
     }
+    if film.dcp.visual_weighting.distance().is_some() && film.dcp.encoder != "native" {
+        bail!(
+            "visual weighting needs the KDCP encoder, not {}",
+            film.dcp.encoder
+        );
+    }
     if film.dcp.standard == Standard::Smpte
         && !film.dcp.compat.wild_audio
         && film.audio.channels != 6
@@ -162,6 +168,7 @@ pub fn make_dcp(film: &Film, opts: &MakeOptions) -> anyhow::Result<MadeDcp> {
         Resolution::FourK => J2kParams::cinema_4k(film.dcp.bandwidth_mbps, fps),
     }
     .with_higher_bitrates(film.dcp.higher_bitrates)
+    .with_viewing_distance(film.dcp.visual_weighting.distance())
     .with_quality(match film.dcp.quality {
         kdcp_project::JpegQuality::Standard => kdcp_j2k::Quality::Standard,
         kdcp_project::JpegQuality::High => kdcp_j2k::Quality::High,

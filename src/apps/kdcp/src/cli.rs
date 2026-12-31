@@ -1109,6 +1109,10 @@ pub struct EditArgs {
     /// Encode the picture again at 2k or 4k.
     #[arg(long, help_heading = "Picture (encodes it again)")]
     pub resolution: Option<String>,
+    /// Encode the picture again for an audience at a distance: cinema, or picture heights
+    /// (0.5 to 10).
+    #[arg(long, help_heading = "Picture (encodes it again)")]
+    pub visual_weighting: Option<kdcp_project::VisualWeighting>,
 
     /// Add subtitles (SRT, ASS/SSA or DCP XML), timed from the start of the edited DCP.
     #[arg(long, help_heading = "Subtitles", conflicts_with_all = ["replace_subs", "remove_subs"])]
@@ -1271,11 +1275,16 @@ fn edit_job(a: EditArgs) -> anyhow::Result<EditJob> {
     };
     let quality = setting("quality", a.quality.as_deref())?;
     let resolution = setting("resolution", a.resolution.as_deref())?;
-    let picture = if a.bandwidth.is_some() || quality.is_some() || resolution.is_some() {
+    let picture = if a.bandwidth.is_some()
+        || quality.is_some()
+        || resolution.is_some()
+        || a.visual_weighting.is_some()
+    {
         Some(PictureEdit {
             bandwidth_mbps: a.bandwidth,
             quality: quality.map(serde_json::from_value).transpose()?,
             resolution: resolution.map(serde_json::from_value).transpose()?,
+            visual_weighting: a.visual_weighting.unwrap_or_default(),
         })
     } else {
         None

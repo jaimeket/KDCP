@@ -3118,6 +3118,7 @@ dependencies = [
  "egui",
  "kdcp-core",
  "kdcp-engine",
+ "kdcp-project",
  "resvg",
  "serde",
  "serde_json",

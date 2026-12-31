@@ -7,6 +7,7 @@ pub mod mq;
 pub mod quant;
 pub mod t1;
 pub mod t2;
+mod visual;
 pub use encoder::NativeEncoder;
 
 /// Benchmark support: the code-blocks of one frame, exactly as Tier-1 receives them.

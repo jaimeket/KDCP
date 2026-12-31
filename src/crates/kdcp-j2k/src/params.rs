@@ -46,6 +46,9 @@ pub struct J2kParams {
     pub allow_higher_bitrate: bool,
     /// How much of the bit budget to use. See [`Quality`].
     pub quality: Quality,
+    /// Visual weighting for an audience this many picture heights from the screen: errors the
+    /// eye can't see from there count for less. `None`: plain squared error. Native encoder only.
+    pub viewing_distance: Option<f64>,
 }
 
 /// How the native encoder spends the bit budget (`bitrate_mbps` is always the ceiling).
@@ -121,6 +124,7 @@ impl J2kParams {
             frame_rate,
             allow_higher_bitrate: false,
             quality: Quality::Maximum,
+            viewing_distance: None,
         }
     }
 
@@ -131,11 +135,17 @@ impl J2kParams {
             frame_rate,
             allow_higher_bitrate: false,
             quality: Quality::Maximum,
+            viewing_distance: None,
         }
     }
 
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+
+    pub fn with_viewing_distance(mut self, picture_heights: Option<f64>) -> Self {
+        self.viewing_distance = picture_heights;
         self
     }
 

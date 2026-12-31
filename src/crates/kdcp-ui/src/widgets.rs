@@ -205,6 +205,23 @@ pub fn timecode_field(ui: &mut Ui, t: &Tokens, value: &mut u64, rate: FrameRate)
     resp
 }
 
+/// The visual weighting choice: off, cinema or a viewing distance.
+pub fn visual_weighting(ui: &mut Ui, t: &Tokens, value: &mut kdcp_project::VisualWeighting) {
+    use kdcp_project::VisualWeighting as V;
+    row(ui, t, "Visual weighting", |ui| {
+        ui.selectable_value(value, V::Off, "Off");
+        ui.selectable_value(value, V::Cinema, "Cinema");
+        let custom = matches!(value, V::Distance(_));
+        if ui.selectable_label(custom, "Distance").clicked() && !custom {
+            *value = V::Distance(value.distance().unwrap_or(V::CINEMA_DISTANCE));
+        }
+        if let V::Distance(d) = value {
+            let range = V::MIN_DISTANCE..=V::MAX_DISTANCE;
+            hot_number(ui, t, d, range, 0.05, 1, " × height");
+        }
+    })
+}
+
 /// A small colour swatch with a border.
 pub fn swatch(ui: &mut Ui, t: &Tokens, colour: Color32, size: Vec2) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
